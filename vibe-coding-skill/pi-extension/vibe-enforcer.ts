@@ -305,7 +305,15 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
           if (!rule._compiledRegex || !rule._compiledRegex.test(cmd)) return;
 
           // R53: block raw git commit
+          // VIBE_INTERNAL_COMMIT=1 signals that the git commit was
+          // spawned internally by vibe commit / commit.py, not by the
+          // agent directly. Pi extension must allow these through to
+          // avoid deadlocking the vibe commit two-step flow.
           if (id === "R53" && rule.action === "block") {
+            if (process.env.VIBE_INTERNAL_COMMIT === "1" || cmd.includes("VIBE_INTERNAL_COMMIT=1")) {
+              appendEnforcerLog(projectRoot, "R53", "pass", cmd, "Internal vibe commit (VIBE_INTERNAL_COMMIT=1)");
+              return;
+            }
             ctx.ui.notify(`⚠️ ${id}: ${message}`, "warning");
             return blockWithWarning(`${id}: ${message}`);
           }

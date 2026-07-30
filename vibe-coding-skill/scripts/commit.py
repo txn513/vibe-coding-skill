@@ -1171,6 +1171,7 @@ def commit(
         # file diff. This is the most common failure mode observed
         # across multiple projects.
         stat_text = _git_diff_stat(project_root, staged_only=True)
+        changed_files = []
         if stat_text and stat_text != "(no tracked changes)":
             changed_files = _extract_changed_files_from_stat(stat_text)
             if changed_files == []:
@@ -1753,7 +1754,8 @@ def commit(
             continue
         filtered_argv.append(_arg)
     trailer_argv = ["git", "commit", *filtered_argv, "-F", commit_editmsg_path]
-    completed = subprocess.run(trailer_argv, cwd=project_root)
+    commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
+    completed = subprocess.run(trailer_argv, cwd=project_root, env=commit_env)
     # Rule 53c: --quick skips agent self-review AND vibe review won't auto-trigger.
     # Rule 53d: write pending review marker so vibe next/status can remind later.
     if completed.returncode == 0 and (quick or no_verify):
@@ -2101,8 +2103,9 @@ def run(argv: list[str]) -> int:
             augmented_argv.extend([
                 "--trailer", f"Review-Summary={review_summary.strip()}",
             ])
+        commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
         completed = subprocess.run(
-            ["git", "commit", *augmented_argv], cwd=project_root
+            ["git", "commit", *augmented_argv], cwd=project_root, env=commit_env
         )
         # Rule 53d: write pending review marker for --no-verify bypass
         if completed.returncode == 0:
