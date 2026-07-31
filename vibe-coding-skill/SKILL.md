@@ -1518,6 +1518,18 @@ not listed here. Each piece of information has exactly one canonical location
 - `skill-upgrade-candidates/` filenames must include project slug: `skill-upgrade-candidate-YYYYMMDD-<project-slug>.md` (e.g., `skill-upgrade-candidate-20260719-gemkeep.md`). Multiple proposals same day: append letter suffix (`...-gemkeepb.md`, `...-gemkeepc.md`). This avoids filename collisions when multiple projects submit candidates on the same date.
 - `discovery/` files older than 30 days should be archived
 - Only one writer owns each directory (no dual-write)
+- **Candidate lifecycle**: after admin feedback, the agent MUST:
+  1. Update the candidate file's `管理员反馈` section with the admin's decision (已采纳/已拒绝/已归档) and reason
+  2. Move the file to `archive/skill-upgrade-candidates/` when status is 已采纳 or 已拒绝
+  3. Before submitting a new candidate, check whether it matches any previously rejected pattern (same classification, same failure mode, same "no code fix" objection). If it does, do not submit unless there is a concrete distinguishing factor documented in the new candidate
+  The candidate file is the single source of truth for the admin's decision. Do not leave it in the root candidates directory with "待定" status after receiving feedback.
+  ```
+  # After admin feedback, the candidate file should look like:
+  ## 管理员反馈
+  ### 候选 — 状态: 已拒绝
+  - 拒绝原因: 模式观察而非具体代码缺陷，无修复方案
+  ```
+
 
 ## Project-Level Doctor Auto-Discovery (2026-07-20a)
 

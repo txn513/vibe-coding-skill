@@ -136,8 +136,9 @@ def propose_skill_upgrade(project_root: str, title: str) -> str:
 
 ---
 
-> 归档说明: 本提案经管理员评审后，如已采纳或拒绝，请移动到
-> .agents/archive/skill-upgrade-candidates/ 归档。
+> 归档说明: 收到管理员反馈后，agent 必须更新 **管理员反馈** 段（状态 + 原因），
+> 然后移动到 .agents/archive/skill-upgrade-candidates/ 归档。
+> 参见 SKILL.md Candidate lifecycle 规则。
 """
     
     with open(filepath, "w", encoding="utf-8") as f:
