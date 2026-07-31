@@ -94,7 +94,7 @@ artifacts merely because a template exists.
 
 <!-- ENFORCE: id=R5b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+next.*review, action=block_self_review_session, message=reviewer 必须是不同 session 或 sub-agent，禁止同一 session self-review -->
 
-<!-- ENFORCE: id=R5d, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+(advance.*review|commit.*--reviewed), action=block_same_session_review, message=review 必须用独立 session，推荐 pi --print --no-session 或 codex exec 启动 reviewer，禁止同一 session self-review -->
+<!-- ENFORCE: id=R5d, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+(advance.*review|commit.*--reviewed), action=block_same_session_review, message=review 必须用独立 session，推荐 pi --print --no-session --no-skills --no-tools 或 codex exec 启动 reviewer，禁止同一 session self-review -->
 
     5b. **Review session separation (hard gate)**: When advancing
     to review, the reviewer MUST be a different session or
@@ -111,7 +111,7 @@ artifacts merely because a template exists.
     --reviewed`, the current session is checked against the
     builder session. If they match, the operation is blocked
     with the message: "Review 必须用独立 session。推荐用
-    `pi --print --no-session` 或 `codex exec` 启动独立
+    `pi --print --no-session --no-skills --no-tools` 或 `codex exec` 启动独立
     reviewer session。" This gate enforces the principle that
     the implementer cannot review their own code. Projects
     may configure `workflow.json.review.independent_session:
@@ -1142,7 +1142,7 @@ When a review claims `--reviewer independent`, the enforcer-log MUST contain evi
 
 This prevents the failure mode where an agent claims independent review but actually self-reviews in the same session. The enforcer-log is the single source of truth for session identity.
 
-<!-- ENFORCE: id=R-D-59, hook=tool_call, tool=bash, match=(record_review\.py.*--reviewer|vibe(?:\.py)?\s+(commit.*--reviewed|advance.*review)), action=block_fake_independent_review, message=声称独立review但enforcer-log无独立session记录，请先用pi --print --no-session或codex exec启动独立review -->
+<!-- ENFORCE: id=R-D-59, hook=tool_call, tool=bash, match=(record_review\.py.*--reviewer|vibe(?:\.py)?\s+(commit.*--reviewed|advance.*review)), action=block_fake_independent_review, message=声称独立review但enforcer-log无独立session记录，请先用pi --print --no-session --no-skills --no-tools或codex exec启动独立review -->
 
 ## Rule R-D-69: Retro Self-Proof (Substantive Compliance)
 
@@ -1242,15 +1242,15 @@ Source: 2026-07-23 NC6 candidate (csrf-jwt-hardening advance failure).
 
 `record_review.py` is an escape hatch: calling it directly bypasses `vibe commit --reviewed` and `vibe advance review`, which means R5b/R5d/R-D-59 ENFORCE gates (which only match `vibe` CLI commands) do not fire. This rule closes that gap.
 
-When `record_review.py` is called with `--reviewer` containing "independent", the script MUST verify that `.agents/enforcer-log.md` contains evidence of a real independent session (`pi --print --no-session`, `codex exec`, or `spawn_reviewer`). If no evidence is found, the call raises `ValueError` and the review is not recorded.
+When `record_review.py` is called with `--reviewer` containing "independent", the script MUST verify that `.agents/enforcer-log.md` contains evidence of a real independent session (`pi --print --no-session --no-skills --no-tools`, `codex exec`, or `spawn_reviewer`). If no evidence is found, the call raises `ValueError` and the review is not recorded.
 
 This prevents the failure mode where an agent fabricates a reviewer name to claim independence without actually running a separate session.
 
-<!-- ENFORCE: id=R-D-76, hook=tool_call, tool=bash, match=scripts/record_review\.py, action=verify_independent_session, message=record_review 调用前必须先实际跑独立 session (pi --print --no-session / pi agent --print --no-session / codex exec / spawn_reviewer) 并把输出落盘到 .agents/reviews/ -->
+<!-- ENFORCE: id=R-D-76, hook=tool_call, tool=bash, match=scripts/record_review\.py, action=verify_independent_session, message=record_review 调用前必须先实际跑独立 session (pi --print --no-session --no-skills --no-tools / codex exec / spawn_reviewer) 并把输出落盘到 .agents/reviews/ -->
 
 ### R-D-76 Timeout Fallback
 
-`pi --print --no-session` may timeout (>=30s) on long Chinese prompts (>200 chars). The Skill does not control pi-agent performance; projects must choose a documented fallback:
+`pi --print --no-session --no-skills --no-tools` may timeout (>=30s) on long Chinese prompts (>200 chars). The Skill does not control pi-agent performance; projects must choose a documented fallback:
 
 1. **Retry with shorter prompt**: condense the review scope to <=100 chars, retry once
 2. **Grep-based independent review**: use `git ls-files` + `grep` + `codex exec --allowedTools Read,Bash,Grep` instead; review file MUST contain `grep-independent-review-fallback` reviewer identifier (NOT `--reviewer independent` placeholder)
@@ -1267,7 +1267,7 @@ The `grep-independent-review-fallback` path from R-D-76 may NOT be used for medi
 | Spec risk level | Fallback allowed | Required |
 |---|---|---|
 | low | yes (any fallback path) | real session or grep with justification |
-| **medium** | **NO grep fallback** | **must run `pi --print --no-session` or `codex exec`**, output captured to `.agents/reviews/review-<spec>-pi-<date>.md` |
+| **medium** | **NO grep fallback** | **must run `pi --print --no-session --no-skills --no-tools` or `codex exec`**, output captured to `.agents/reviews/review-<spec>-pi-<date>.md` |
 | high | NO fallback | must run >=2 independent sessions, second session must use a different review angle (e.g. first reviews code, second reviews evidence) |
 
 If the medium/high-risk spec cannot run an independent session due to environment failure (pi-agent broken, no network), the spec must be **downgraded to low-risk** with explicit user confirmation, NOT silently downgraded via fallback.
