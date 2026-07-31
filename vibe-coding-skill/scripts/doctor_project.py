@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 
 from common import (
@@ -1082,8 +1083,7 @@ def _audit_retro_gap_candidates(project_root, warnings):
     if not os.path.isdir(retros_dir):
         return
     import retro_gap_scan as _rgs
-    import time as _time
-    _now = _time.time()
+    _now = time.time()
     _window = 30 * 86400  # 30 days
     recent_total = 0
     old_total = 0
@@ -1194,7 +1194,7 @@ def _audit_evidence_commit_freshness(project_root: str, warnings: list[str]) -> 
                     _dt_val = _dt.fromisoformat(_raw)
                     if _dt_val.tzinfo is None:
                         _dt_val = _dt_val.replace(tzinfo=_tz.utc)
-                    if _time.time() - _dt_val.timestamp() > 30 * 86400:
+                    if time.time() - _dt_val.timestamp() > 30 * 86400:
                         continue  # frozen, not reported
                 except (ValueError, OSError):
                     pass

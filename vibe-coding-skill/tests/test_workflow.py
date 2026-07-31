@@ -1131,6 +1131,52 @@ class WorkflowTests(unittest.TestCase):
             any("archive retention" in warning for warning in result["warnings"])
         )
 
+    def test_doctor_evidence_freshness_does_not_raise_nameerror(self) -> None:
+        subprocess.run(
+            ["git", "config", "user.email", "test@test.com"],
+            cwd=str(self.project), check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "Test"],
+            cwd=str(self.project), check=True,
+        )
+        (self.project / "README.md").write_text("v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "init"],
+            cwd=str(self.project), check=True,
+        )
+        old_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(self.project),
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+
+        evidence = self.project / ".agents" / "evidence" / "example" / "verify.md"
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_text(
+            f"# example — verify\n\n"
+            f"> 规格: example | 规格摘要: x | 上下文摘要: y | 阶段: verify | 结果: passed\n"
+            f"> 用途: standard\n"
+            f"> Commit: {old_head} | Snapshot: N/A | 工作区: clean | Actor: t | Role: builder\n"
+            f"> 记录: 2026-07-30 10:00 UTC | 规格状态: in-progress | Exit: 0\n"
+            f"> Command-Digests: abc\n"
+            f"> Created-At: 2026-07-30T10:00:00Z\n\n"
+            f"## 证据\n\nok\n",
+            encoding="utf-8",
+        )
+        (self.project / "README.md").write_text("v2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "second"],
+            cwd=str(self.project), check=True,
+        )
+
+        # Regression: doctor previously raised NameError (_time) in
+        # _audit_evidence_commit_freshness when evidence had a stale
+        # Commit hash and a parseable Created-At.
+        result = doctor_project.doctor(str(self.project))
+        self.assertIn("warnings", result)
+
     def test_review_diff_covers_staged_and_untracked_files_without_head(self) -> None:
         subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         staged = self.project / "staged.txt"
