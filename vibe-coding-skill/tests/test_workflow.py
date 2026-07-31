@@ -10507,6 +10507,56 @@ class CommitEpilogArchiveSubdirectoryTests(unittest.TestCase):
         self.assertIn("归档版本", REVIEW_SUMMARY_TEMPLATE)
 
 
+class AdvanceChecklistChangelogTests(unittest.TestCase):
+    """Cover the 2026-07-31 changelog pre-done advisory.
+
+    When advancing to done/released, the checklist should warn if the spec
+    is not mentioned in any changelog file under .agents/changelogs/.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        os.makedirs(self.project / ".agents" / "specs", exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_warns_when_no_changelogs_dir(self) -> None:
+        from advance_checklist import _check_changelog_pre_done
+        hint = _check_changelog_pre_done(str(self.project), "my-spec", "done")
+        self.assertIsNotNone(hint)
+        self.assertIn("changelogs 目录不存在", hint)
+
+    def test_warns_when_spec_not_in_changelog(self) -> None:
+        from advance_checklist import _check_changelog_pre_done
+        os.makedirs(self.project / ".agents" / "changelogs")
+        (self.project / ".agents" / "changelogs" / "CHANGELOG-v1.0.md").write_text(
+            "# Changelog\n\n## 新增\n\n- other-spec: something\n",
+            encoding="utf-8",
+        )
+        hint = _check_changelog_pre_done(str(self.project), "my-spec", "done")
+        self.assertIsNotNone(hint)
+        self.assertIn("未出现在任何 changelog 中", hint)
+
+    def test_passes_when_spec_in_changelog(self) -> None:
+        from advance_checklist import _check_changelog_pre_done
+        os.makedirs(self.project / ".agents" / "changelogs")
+        (self.project / ".agents" / "changelogs" / "CHANGELOG-v1.0.md").write_text(
+            "# Changelog\n\n## 新增\n\n- my-spec: added feature\n",
+            encoding="utf-8",
+        )
+        hint = _check_changelog_pre_done(str(self.project), "my-spec", "done")
+        self.assertIsNone(hint)
+
+    def test_passes_for_non_done_target(self) -> None:
+        from advance_checklist import _check_changelog_pre_done
+        os.makedirs(self.project / ".agents" / "changelogs")
+        hint = _check_changelog_pre_done(str(self.project), "my-spec", "review")
+        self.assertIsNone(hint)
+
+
 class AdvanceChecklistFrontendBrowserTests(unittest.TestCase):
     """Cover 2026-07-10 candidate 4: `advance_checklist` adds an advisory
     for frontend / browser-affecting specs whose verify evidence lacks
