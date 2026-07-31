@@ -283,6 +283,29 @@ def record_evidence(
                 f"commands={len(all_commands)} -->"
             )
 
+    # Advisory C: reproduction evidence must contain runtime traces.
+    # "grep 函数存在" or "ls 文件存在" does not prove the bug is
+    # reproducible — only a real command execution provides that.
+    if purpose in ("reproduction", "fix-regression") and not command and not configured:
+        print(
+            "⚠️  reproduction 证据缺少运行时痕迹: "
+            "静态检查（grep/ls/代码分析）不证明 bug 可复现。"
+        )
+        print(
+            "   建议: 加 `--command '<实际运行命令>'` 或 "
+            "`--configured` 捕获真实命令输出。"
+        )
+        print(
+            "   例: `vibe evidence <project> <spec> verify passed"
+        )
+        print(
+            "        --purpose reproduction --command 'pytest ...'`"
+        )
+        print(
+            "<!-- vibe:evidence_reproduction_hint: purpose="
+            + purpose + " -->"
+        )
+
     command_output = ""
     exit_codes: list[str] = []
     command_digests: list[str] = []

@@ -12852,6 +12852,56 @@ class EvidenceMissingDigestsDiagnosticTests(unittest.TestCase):
         self.assertIn("--purpose fix-regression", text)
 
 
+class EvidenceReproductionTraceHintTests(unittest.TestCase):
+    """Cover the 2026-07-31 reproduction evidence runtime trace advisory.
+
+    When recording reproduction evidence without --command or --configured,
+    the tool should warn that static checks don't prove reproducibility.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        os.makedirs(self.project / ".agents" / "specs")
+        (self.project / ".agents" / "specs" / "demo.md").write_text(
+            "# demo\n\n> 状态: in-progress\n\n> 风险: low\n", encoding="utf-8",
+        )
+        (self.project / ".agents" / "workflow.json").write_text(
+            '{"commands": {"verify": []}, "roles": {}}', encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_reproduction_evidence_warns_without_runtime_trace(self) -> None:
+        import io, contextlib
+        import record_evidence
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            record_evidence.record_evidence(
+                str(self.project), "demo", "verify", "passed",
+                "bug reproduced by grep",
+                purpose="reproduction",
+            )
+        out = buf.getvalue()
+        self.assertIn("缺少运行时痕迹", out)
+
+    def test_reproduction_evidence_no_warning_with_command(self) -> None:
+        import io, contextlib, sys
+        import record_evidence
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            record_evidence.record_evidence(
+                str(self.project), "demo", "verify", "passed",
+                "bug reproduced",
+                purpose="reproduction",
+                command=[sys.executable, "-c", "print('ok')"],
+            )
+        out = buf.getvalue()
+        self.assertNotIn("缺少运行时痕迹", out)
+
+
 class EvidenceCommandPositionOrderTests(unittest.TestCase):
     """Cover the 2026-07-12 chore-gitignore-aggregator-exclude retro:
     EVIDENCE_EPILOG and argparse error output now make `--command` last
