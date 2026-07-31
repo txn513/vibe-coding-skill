@@ -1431,6 +1431,31 @@ class WorkflowTests(unittest.TestCase):
             "review",
         )
 
+    def test_configured_plus_command_merges_digests(self) -> None:
+        workflow_path = self.project / ".agents" / "workflow.json"
+        workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
+        workflow["commands"]["verify"] = [
+            [sys.executable, "-c", "print('policy-check')"]
+        ]
+        workflow_path.write_text(json.dumps(workflow), encoding="utf-8")
+        self.write_spec(status="in-progress")
+
+        record_evidence.record_evidence(
+            str(self.project), "example", "verify", "passed",
+            "both configured and custom command",
+            configured=True,
+            command=[sys.executable, "-c", "print('custom-check')"],
+        )
+        evidence = (self.project / ".agents" / "evidence" / "example" / "verify.md").read_text(encoding="utf-8")
+        digest_line = next(
+            line for line in evidence.splitlines()
+            if line.startswith("> Command-Digests:")
+        )
+        digest_count = len(digest_line[len("> Command-Digests:"):].split(","))
+        self.assertEqual(digest_count, 2, digest_line)
+        self.assertIn("policy-check", evidence)
+        self.assertIn("custom-check", evidence)
+
     def test_configured_commands_accept_structured_command_objects(self) -> None:
         workflow = {
             "commands": {

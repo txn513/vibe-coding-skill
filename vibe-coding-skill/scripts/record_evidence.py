@@ -201,7 +201,11 @@ def record_evidence(
                 execute_outputs.append(f"$ {cmd_str}\n[ERROR: {e}]")
                 print(f"   ⚠️ 执行失败: {e}")
     if command:
-        commands = [command]
+        # Merge, don't overwrite: --configured captures workflow.json
+        # verify commands while --command captures an additional real
+        # output. Overwriting silently drops configured digests and
+        # causes advance gate "Missing Command-Digests" failures.
+        commands = list(commands) + [command]
 
     # Auto-default actor/role from workflow.json roles (Single-Actor
     # Convenience). Most projects have a single named operator per role
