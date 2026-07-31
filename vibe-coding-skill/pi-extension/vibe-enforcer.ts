@@ -314,6 +314,17 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
               appendEnforcerLog(projectRoot, "R53", "pass", cmd, "Internal vibe commit (VIBE_INTERNAL_COMMIT=1)");
               return;
             }
+            // 2026-07-31: only block commands whose primary intent is a
+            // git commit. Pure queries/compound commands containing the
+            // literal string "git commit" (grep, echo, git log, etc.)
+            // are not bypass attempts and must pass.
+            const isRealCommit =
+              /(?:^|;|&&|\|\|)\s*git\s+commit\b/.test(cmd) &&
+              !/(?:grep|rg|echo|find|sed|awk|cat|less|head|tail|git\s+log|git\s+show|git\s+diff)/.test(cmd);
+            if (!isRealCommit) {
+              appendEnforcerLog(projectRoot, "R53", "pass", cmd, "Query/compound command containing git commit text");
+              return;
+            }
             ctx.ui.notify(`⚠️ ${id}: ${message}`, "warning");
             return blockWithWarning(`${id}: ${message}`);
           }

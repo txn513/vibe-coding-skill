@@ -260,8 +260,17 @@ def _write_review_marker(project_root: str, commit_message: str = "") -> None:
             gi.write(f"{marker_relpath}\n")
 
 
-def _read_and_clear_review_marker(project_root: str) -> str | None:
-    """Read and remove the marker. Returns its content or None.
+def _clear_review_marker(project_root: str) -> None:
+    """Remove the step-1 marker after a successful gate pass."""
+    path = _review_marker_path(project_root)
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _read_review_marker(project_root: str) -> str | None:
+    """Read the marker without consuming it. Returns its content or None.
 
     2026-07-12b (TTL window + cross-project guard): marker payload is
     JSON with created_at + project_root. Step 2 considers the marker
@@ -289,7 +298,6 @@ def _read_and_clear_review_marker(project_root: str) -> str | None:
         # (`.agents/.vibe-review-pending`) so cross-project confusion
         # is impossible: project A's marker never appears under B's root.
         # Returning the raw bytes is enough for the gate to proceed.
-        os.remove(path)
         return raw
     # Cross-project guard (only when JSON carries a project_root)
     marker_proj = payload.get("project_root", "")
@@ -310,7 +318,6 @@ def _read_and_clear_review_marker(project_root: str) -> str | None:
         return None
     with open(path, "r", encoding="utf-8") as handle:
         content = handle.read()
-    os.remove(path)
     return content
 
 
@@ -715,7 +722,7 @@ def _extract_changed_files_from_stat(stat: str) -> list[str]:
         if len(parts) == 2:
             filepath = parts[0].strip()
             if filepath:
-                files.append(filepath)
+                files.append(_decode_git_path(filepath))
                 # Truncated paths: leading `...` or `.../` after stripping.
                 # os.path.basename on e.g. "...reports/foo.md" still
                 # returns "...reports/foo.md" because git inlines parent
@@ -726,6 +733,27 @@ def _extract_changed_files_from_stat(stat: str) -> list[str]:
     if truncated:
         return []  # signal to caller: re-run via _numstat path
     return files
+
+
+def _decode_git_path(path: str) -> str:
+    """Decode git's C-style quoted path escapes (\\NNN octal bytes).
+
+    git prints non-ASCII paths as e.g. "docs/\\344\\270\\273...md"
+    (surrounding quotes + octal UTF-8 byte escapes). Decode them so
+    review-summary matching sees the real Unicode filename.
+    """
+    if not (path.startswith('"') and path.endswith('"')):
+        return path
+    raw = path[1:-1]
+    decoded = re.sub(
+        r"\\(\d{3})",
+        lambda m: chr(int(m.group(1), 8)),
+        raw,
+    )
+    try:
+        return decoded.encode("latin-1").decode("utf-8")
+    except (UnicodeDecodeError, UnicodeEncodeError):
+        return path
 
 
 def _git_diff_full(project_root: str, staged_only: bool = False) -> str:
@@ -1127,7 +1155,7 @@ def commit(
     # Step 2 enforcement: --reviewed must come after a prior step 1
     # (vibe commit without --reviewed) that wrote the marker.
     if reviewed and not quick and not no_verify:
-        marker_content = _read_and_clear_review_marker(project_root)
+        marker_content = _read_review_marker(project_root)
         _marker_commit_message = ""
         if marker_content is not None:
             try:
@@ -1193,7 +1221,7 @@ def commit(
                             if "=>" in path:
                                 new_part = path.split("=>")[-1].strip().rstrip("}")
                                 path = new_part
-                            changed_files.append(path)
+                            changed_files.append(_decode_git_path(path))
             missing_files = []
             for filepath in changed_files:
                 # 2026-07-29: skip governance files (.agents/ specs/plans/
@@ -1753,6 +1781,10 @@ def commit(
             _skip_next = True
             continue
         filtered_argv.append(_arg)
+    # Consume the step-1 marker only now that every gate passed.
+    # Previously the marker was deleted on read, so any step-2 gate
+    # failure forced the agent to rerun step 1 before retrying.
+    _clear_review_marker(project_root)
     trailer_argv = ["git", "commit", *filtered_argv, "-F", commit_editmsg_path]
     commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
     completed = subprocess.run(trailer_argv, cwd=project_root, env=commit_env)

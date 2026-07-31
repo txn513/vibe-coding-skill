@@ -12900,6 +12900,24 @@ class CommitPathTruncationFallbackTests(unittest.TestCase):
         # Returns [] sentinel → caller re-runs --numstat
         self.assertEqual(files, [])
 
+    def test_unicode_path_decoded_from_git_quoted_form(self) -> None:
+        """2026-07-31: git prints non-ASCII paths as quoted C-style
+        octal escapes (e.g. "docs/\\344\\270\\273...md"). The gate
+        must decode them back to the real Unicode filename so a Chinese
+        review-summary entry can match."""
+        import commit
+        escaped = (
+            '"docs/\\344\\270\\273\\346\\265\\201\\347\\250\\213\\350\\207'
+            '\\252\\346\\237\\245\\346\\226\\207\\346\\241\\243.md"'
+        )
+        self.assertEqual(
+            commit._decode_git_path(escaped),
+            'docs/主流程自查文档.md',
+        )
+        stat = f' {escaped} | 1 +\n 1 file changed, 1 insertion(+)'
+        files = commit._extract_changed_files_from_stat(stat)
+        self.assertEqual(files, ['docs/主流程自查文档.md'])
+
 
 class NoVerifyReasonAuditTests(unittest.TestCase):
     """Cover the 2026-07-12b --no-verify audit-trail improvement.
@@ -12976,9 +12994,9 @@ class ReviewMarkerTTLTests(unittest.TestCase):
             "created_at": _time.time() - 300,  # 5 min ago
             "project_root": str(self.project.resolve()),
         }), encoding="utf-8")
-        result = commit_mod._read_and_clear_review_marker(str(self.project))
+        result = commit_mod._read_review_marker(str(self.project))
         self.assertIsNotNone(result)
-        self.assertFalse(marker.exists(), "marker removed after read")
+        self.assertTrue(marker.exists(), "marker preserved for gate retry (2026-07-31)")
 
     def test_marker_outside_ttl_rejected(self) -> None:
         """JSON marker written 33 minutes ago (>TTL) is rejected."""
@@ -12992,7 +13010,7 @@ class ReviewMarkerTTLTests(unittest.TestCase):
             "created_at": _time.time() - 2000,  # ~33 min ago, > 1800s TTL
             "project_root": str(self.project.resolve()),
         }), encoding="utf-8")
-        result = commit_mod._read_and_clear_review_marker(str(self.project))
+        result = commit_mod._read_review_marker(str(self.project))
         self.assertIsNone(result)
         self.assertFalse(marker.exists(), "stale marker removed")
 
@@ -13003,9 +13021,10 @@ class ReviewMarkerTTLTests(unittest.TestCase):
         marker = self.project / ".agents" / ".vibe-review-pending"
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("step1 ok\n", encoding="utf-8")
-        result = commit_mod._read_and_clear_review_marker(str(self.project))
+        result = commit_mod._read_review_marker(str(self.project))
         self.assertIsNotNone(result)
         self.assertIn("step1", result)
+        self.assertTrue(marker.exists(), "old-format marker preserved for gate retry")
 
     def test_marker_cross_project_rejected(self) -> None:
         """JSON marker with project_root != current is rejected and cleared."""
@@ -13019,15 +13038,48 @@ class ReviewMarkerTTLTests(unittest.TestCase):
             "created_at": _time.time() - 30,
             "project_root": "/some/other/project",
         }), encoding="utf-8")
-        result = commit_mod._read_and_clear_review_marker(str(self.project))
+        result = commit_mod._read_review_marker(str(self.project))
         self.assertIsNone(result)
         self.assertFalse(marker.exists(), "wrong-project marker removed")
 
     def test_marker_missing_returns_none(self) -> None:
         """No marker file present → None (gate prompts user to re-run step 1)."""
         import commit as commit_mod
-        result = commit_mod._read_and_clear_review_marker(str(self.project))
+        result = commit_mod._read_review_marker(str(self.project))
         self.assertIsNone(result)
+
+    def test_marker_preserved_after_gate_failure_for_retry(self) -> None:
+        """2026-07-31: a failed step-2 gate must not consume the marker.
+
+        Previously the marker was deleted on read, so a format failure
+        (missing_line_refs / missing_file_review) forced the agent to
+        re-run step 1 before retrying step 2. Now the marker survives
+        until all gates pass and commit actually proceeds.
+        """
+        import json as _json
+        import time as _time
+        import commit as commit_mod
+        marker = self.project / ".agents" / ".vibe-review-pending"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(_json.dumps({
+            "step1": "diff shown",
+            "created_at": _time.time(),
+            "project_root": str(self.project.resolve()),
+        }), encoding="utf-8")
+
+        # First read should not consume the marker.
+        first = commit_mod._read_review_marker(str(self.project))
+        self.assertIsNotNone(first)
+        self.assertTrue(marker.exists())
+
+        # Second read (retry after a gate failure) must also work.
+        second = commit_mod._read_review_marker(str(self.project))
+        self.assertIsNotNone(second)
+        self.assertTrue(marker.exists())
+
+        # Explicit clear is still available after all gates pass.
+        commit_mod._clear_review_marker(str(self.project))
+        self.assertFalse(marker.exists())
 
 
 
