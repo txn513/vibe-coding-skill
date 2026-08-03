@@ -1306,7 +1306,7 @@ def commit(
             r"^(?:"
             r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
             r"Verify|Review|Bypass|Hotfix"
-            r")(?:[\s\u4e00-\u9fff(：])",
+            r")(?:[\s\u4e00-\u9fff(:：])",
             re.UNICODE | re.IGNORECASE,
         )
         _SPEC_TITLE_PATTERN = re.compile(r"^spec[:\s]", re.UNICODE | re.IGNORECASE)

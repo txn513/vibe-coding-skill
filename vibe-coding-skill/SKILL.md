@@ -1250,6 +1250,13 @@ This prevents the failure mode where an agent fabricates a reviewer name to clai
 
 The review command uses `-ne` (`--no-extensions`, prevents vibe-enforcer from intercepting read-only greps) but does NOT use `--no-tools`/`--no-skills`. A reviewer without tools cannot grep call sites, read implementation files, or verify claims against actual code, producing false-negative APPROVED results. The prompt MUST explicitly declare: "只读！不要修改任何文件！只用 grep/read/pytest 验证". 2026-08-03 verified: tool-enabled reviewer modified zero files and caught 5 blocking bugs that tool-less reviews missed.
 
+### Independent Review Checklist (2026-08-03)
+
+The tool-enabled reviewer MUST additionally check:
+
+1. **New module wiring**: any new init/cleanup function (`load_*`, `cleanup_*`, `init_*`) MUST be grep-verified as actually called from the app lifecycle (main.py lifespan, router registration, event hooks). A function that exists + has tests but is never wired does not take effect in production. (`grep -rn "load_cache\|cleanup_stale" app/main.py`)
+2. **TTL/expiry semantics**: any filter like `> now - CACHE_TTL` or `> now` MUST have its storage field semantics confirmed (created_at = past timestamp → `> now - TTL`; expires_at = future timestamp → `> now`). Comment must state semantics ("只保留未过期"), not a raw formula ("只留 7 天内"). If comment and formula disagree, resolve the field semantics first.
+
 ### R-D-76 Timeout Fallback
 
 `pi --print --no-session -ne` may timeout (>=30s) on long Chinese prompts (>200 chars). The Skill does not control pi-agent performance; projects must choose a documented fallback:

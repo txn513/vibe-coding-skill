@@ -6188,6 +6188,38 @@ class ReviewSummaryGateTests(unittest.TestCase):
 
 
 
+    def test_half_width_colon_title_not_treated_as_file_entry(self) -> None:
+        # 2026-08-03: "业务结论: ..." (half-width colon) was split as a
+        # file entry and triggered missing_line_refs. The whitelist now
+        # accepts both half-width and full-width colons.
+        import commit, io, contextlib, subprocess
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+        # Configure verify command so we don't fail on verify gate
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "half colon"],
+                reviewed=True,
+                review_summary=(
+                    "new.txt: L1 新增内容，语义等价\n"
+                    "业务结论: 无回归风险"
+                ),
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"commit failed: rc={rc}\n{out[:2000]}")
+        self.assertNotIn("missing_line_refs", out)
+
+
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'
     section is present but not addressed by either listing concrete call
@@ -12850,6 +12882,19 @@ class EvidenceMissingDigestsDiagnosticTests(unittest.TestCase):
         self.assertIn(expected_digest, text)
         self.assertIn("--configured", text)
         self.assertIn("--purpose fix-regression", text)
+
+
+    def test_misplaced_options_include_actor_role(self) -> None:
+        # 2026-08-03: --command (REMAINDER) swallows --actor/--role too,
+        # not just --purpose/--configured.
+        from record_evidence import misplaced_vibe_options
+        found = misplaced_vibe_options([
+            "python", "-m", "pytest", "--purpose", "fix-regression",
+            "--actor", "lance", "--role", "builder",
+        ])
+        self.assertIn("--purpose", found)
+        self.assertIn("--actor", found)
+        self.assertIn("--role", found)
 
 
 class EvidenceReproductionTraceHintTests(unittest.TestCase):

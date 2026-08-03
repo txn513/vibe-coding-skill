@@ -25,7 +25,7 @@ import retro_gap_scan
 PHASES = {"verify", "release", "observe"}
 RESULTS = {"passed", "failed", "not-applicable"}
 PURPOSES = {"standard", "reproduction", "fix-regression"}
-VIBE_OPTIONS_AFTER_COMMAND = {"--configured", "--purpose"}
+VIBE_OPTIONS_AFTER_COMMAND = {"--actor", "--role", "--configured", "--execute", "--no-execute", "--purpose"}
 
 
 def _check_trigger_path_coverage(spec_content: str, evidence: str) -> None:
