@@ -645,7 +645,7 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
             }
           }
 
-          // R5d: block same-session review — must use independent session (pi --print --no-session / codex exec)
+          // R5d: block same-session review — must use independent session (pi --print --no-session -ne / codex exec)
           if (id === "R5d" && rule.action === "block_same_session_review") {
             // Core logic: the session that built the code cannot review it.
             // If PI_SESSION_FILE/ID is available, check if this session also
@@ -670,7 +670,7 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
               }
             } catch {}
 
-            const reviewTip = "Review 必须用独立 session。推荐用 pi --print --no-session 或 codex exec 启动独立 reviewer，或用 spawn_reviewer.sh。";
+            const reviewTip = "Review 必须用独立 session。推荐用 pi --print --no-session -ne 或 codex exec 启动独立 reviewer，或用 spawn_reviewer.sh。";
 
             if (!currentSession) {
               // No session context (non-Pi agent) — advisory only, cannot enforce
@@ -780,7 +780,7 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
       try {
         if (fs.existsSync(logPath)) {
           const log = fs.readFileSync(logPath, "utf-8");
-          hasIndependentSession = /pi\s+(agent|run)\s+--(print|no-session)/.test(log) ||
+          hasIndependentSession = /pi(?:\s+agent|\s+run)?\s+--print\b/.test(log) ||
                                   /codex\s+exec/.test(log) ||
                                   /spawn_reviewer/.test(log);
         }
@@ -788,7 +788,7 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
 
       if (!hasIndependentSession) {
         const msg = "R-D-59: 声称独立 review (--reviewer independent) 但 enforcer-log 无独立 session 调用记录。" +
-                    "请先用 `pi agent --print --no-session` 或 `codex exec` 启动独立 review session。";
+                    "请先用 `pi --print --no-session -ne` 或 `codex exec` 启动独立 review session。";
         ctx.ui.notify(`🚫 ${msg}`, "warning");
         appendEnforcerLog(projectRoot, "R-D-59", "block", cmd, msg);
         return blockWithWarning(msg);
