@@ -62,6 +62,7 @@ Discovery → Spec → Plan → Execute → Verify → Review → Release → Ob
 **6. Review（审查）**
 - 高风险变更必须独立 reviewer（不同 session / sub-agent）
 - review-summary 必须包含 per-file 行号引用 + 业务结论
+- bug fix 的 review-summary 必须包含同类问题排查证据（`Sibling-Bug-Scan: <grep命令> → 结果`），禁止只修一个位置（R69）
 - 禁止跳过 review 直接 advance released
 
 **7. Release（发布）**

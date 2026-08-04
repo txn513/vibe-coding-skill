@@ -1458,8 +1458,17 @@ def commit(
         print("     第 2 步: vibe commit --reviewed（确认审查完成，跑 verify + 提交）")
         print("   审查要点: 意外修改 / 范围蔓延 / 回归 / 空文件 / 配置泄露")
         print("   如果发现问题: 先修复，再从第 1 步重新开始。")
-        # Write the step-1 marker so a subsequent --reviewed can verify step 1 happened.
+        # R69 proactive hint: bug fixes require sibling-scan evidence in
+        # step 2. Surface it NOW so the agent greps before writing the
+        # review-summary, instead of discovering the gate after retry.
         _step1_msg = _extract_commit_message(commit_argv)
+        if _is_bug_fix_commit(project_root, _step1_msg, commit_argv):
+            print()
+            print("ℹ️  R69: 这是 bug fix，step 2 需要同类问题排查证据。")
+            print("   修复 bug 不能只修一个位置。先 grep 排查同根因/同类模式的其他位置：")
+            print("   Sibling-Bug-Scan: grep -rn '<模式>' src/ → N 处，已排查/无同类")
+            print("   (新功能/文档不需要此项)")
+        # Write the step-1 marker so a subsequent --reviewed can verify step 1 happened.
         _write_review_marker(project_root, commit_message=_step1_msg)
         # 2026-07-22: also write enforcer-log so R53b can verify step 1 happened
         # (previously only marker file was written, enforcer checked enforcer-log
