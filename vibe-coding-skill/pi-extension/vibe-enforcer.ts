@@ -48,6 +48,22 @@ function findProjectRoot(cwd: string): string {
   return cwd;
 }
 
+function hasInProgressBugFixSpec(projectRoot: string): boolean {
+  const specsDir = path.join(projectRoot, ".agents", "specs");
+  try {
+    if (!fs.existsSync(specsDir)) return false;
+    for (const entry of fs.readdirSync(specsDir)) {
+      if (!entry.endsWith(".md") || entry.endsWith("-amendments.md")) continue;
+      const content = fs.readFileSync(path.join(specsDir, entry), "utf-8");
+      if (/^>\s*状态:\s*in-progress/m.test(content) &&
+          /^>\s*类型:\s*(bug-fix|bug)\b/mi.test(content)) {
+        return true;
+      }
+    }
+  } catch {}
+  return false;
+}
+
 function parseEnforceComments(content: string, projectRoot: string): EnforceRule[] {
   const rules: EnforceRule[] = [];
   const regex = /<!--\s*ENFORCE:\s*([^>]+)\s*-->/g;
@@ -425,22 +441,28 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             return blockWithWarning(msg);
           }
 
-          // R69: bug fix requires sibling-bug scan (block raw git commit)
-          if (id === "R69" && rule.action === "block_missing_sibling_scan") {
-            // The ENFORCE match regex already confirmed this is a
-            // git/vibe commit mentioning fix( / fix- / bug-. Here we
-            // only check for sibling-scan evidence.
+          // R70: bug fix requires sibling-bug scan (block raw git commit)
+          if (id === "R70" && rule.action === "block_missing_sibling_scan") {
+            // Detect bug fix by commit message markers OR by an
+            // in-progress spec declaring bug-fix type. The spec check
+            // prevents relabeling a bug fix as feat(...) to bypass.
+            const msgIsBugFix = /fix\(|fix-|bug-/i.test(cmd);
+            const specIsBugFix = hasInProgressBugFixSpec(projectRoot);
+            if (!msgIsBugFix && !specIsBugFix) {
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Not a bug-fix commit");
+              return;
+            }
             const hasScan = /Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling/i.test(cmd);
             if (hasScan) {
-              appendEnforcerLog(projectRoot, "R69", "pass", cmd, "Sibling scan evidence present");
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Sibling scan evidence present");
               return;
             }
             const msg = "Bug fix 必须包含同类问题排查证据 (Sibling-Bug-Scan)。" +
               "修复一个 bug 时，必须 grep 排查同根因/同类模式的其他位置；" +
               "新功能/文档不需要此检查。用 vibe commit --reviewed 并在 " +
               "--review-summary 中加入 `Sibling-Bug-Scan: <grep命令> → 结果`。";
-            ctx.ui.notify(`🚫 R69: ${msg}`, "warning");
-            appendEnforcerLog(projectRoot, "R69", "block", cmd, msg);
+            ctx.ui.notify(`🚫 R70: ${msg}`, "warning");
+            appendEnforcerLog(projectRoot, "R70", "block", cmd, msg);
             return blockWithWarning(msg);
           }
 

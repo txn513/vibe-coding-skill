@@ -6221,7 +6221,7 @@ class ReviewSummaryGateTests(unittest.TestCase):
 
 
     def test_bug_fix_requires_sibling_scan(self) -> None:
-        # R69: fix commits must include sibling-bug scan evidence.
+        # R70: fix commits must include sibling-bug scan evidence.
         import commit, io, contextlib
         self._add_change()
         marker_dir = os.path.join(str(self.project), ".agents")
@@ -6263,7 +6263,7 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertEqual(rc2, 0, f"expected pass, got rc={rc2}\n{out2[:2000]}")
 
     def test_feature_commit_not_blocked_by_sibling_scan(self) -> None:
-        # R69: feature commits must NOT require sibling scan.
+        # R70: feature commits must NOT require sibling scan.
         import commit, io, contextlib
         self._add_change()
         marker_dir = os.path.join(str(self.project), ".agents")
