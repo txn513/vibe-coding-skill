@@ -6362,6 +6362,145 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
         self.assertNotIn("同类问题排查证据", out)
 
+    def test_step2_without_m_uses_marker_message_for_r70(self) -> None:
+        # R70 bypass: step 2 often omits -m. The gate must use the
+        # step-1 marker message, not the empty -m, or the fix commits
+        # without any scan evidence.
+        import commit, io, contextlib, json as _json, time as _time
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        marker_path = os.path.join(marker_dir, ".vibe-review-pending")
+        with open(marker_path, "w") as f:
+            f.write(_json.dumps({
+                "step1": "diff shown",
+                "created_at": _time.time(),
+                "project_root": str(self.project.resolve()),
+                "commit_message": "fix(foo): patch",
+            }))
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), [],  # step 2 omits -m entirely
+                reviewed=True,
+                review_summary="new.txt: L1 改动，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        self.assertIn("同类问题排查证据", out)
+
+    def test_refactor_during_bug_spec_not_blocked(self) -> None:
+        # R70 false-positive guard: auto-add must NOT attach a bug-fix
+        # spec to a refactor commit. Unrelated work while a bug-fix spec
+        # is in progress must not deadlock on the sibling-scan gate.
+        import commit, io, contextlib
+        spec = self.project / ".agents" / "specs" / "fix-parse-bug.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(
+            "# fix-parse-bug\n\n> 状态: in-progress\n\n> 类型: bug-fix\n",
+            encoding="utf-8",
+        )
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "refactor(parse): adjust behavior"],
+                reviewed=True,
+                review_summary="new.txt: L1 重构，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        self.assertNotIn("同类问题排查证据", out)
+
+    def test_fix_commit_during_bug_spec_gets_auto_spec_and_blocks(self) -> None:
+        # Auto-add attaches `spec: fix-parse-bug` to a real fix() commit
+        # while that bug-fix spec is in progress, so it must require scan.
+        import commit, io, contextlib
+        spec = self.project / ".agents" / "specs" / "fix-parse-bug.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(
+            "# fix-parse-bug\n\n> 状态: in-progress\n\n> 类型: bug-fix\n",
+            encoding="utf-8",
+        )
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(parse): handle empty"],
+                reviewed=True,
+                review_summary="new.txt: L1 修复问题，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        self.assertIn("同类问题排查证据", out)
+
+    def test_spec_name_substring_not_blocked(self) -> None:
+        # R70 false-positive: spec "fix-version" must not match
+        # "chore: bump fix-version-notes" via substring.
+        import commit, io, contextlib
+        spec = self.project / ".agents" / "specs" / "fix-version.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(
+            "# fix-version\n\n> 状态: in-progress\n\n> 类型: bug-fix\n",
+            encoding="utf-8",
+        )
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "chore: bump fix-version-notes"],
+                reviewed=True,
+                review_summary="new.txt: L1 版本说明，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        self.assertNotIn("同类问题排查证据", out)
+
+    def test_chinese_sibling_alias_writes_canonical_trailer(self) -> None:
+        # Gate accepts Chinese aliases; the git trailer must still be the
+        # canonical Sibling-Bug-Scan so audits can find it.
+        import commit, io, contextlib
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary=(
+                    "new.txt: L1 修复问题\n"
+                    "同类问题：grep -rn 'pattern' src/ → 2 处，无同类"
+                ),
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        import subprocess as _sp
+        log = _sp.run(
+            ["git", "log", "-1", "--format=%B"],
+            cwd=str(self.project), capture_output=True, text=True,
+        ).stdout
+        self.assertIn("Sibling-Bug-Scan:", log)
+
 
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'

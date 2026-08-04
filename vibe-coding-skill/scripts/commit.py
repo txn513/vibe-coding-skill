@@ -1197,6 +1197,9 @@ def commit(
         # is the most common recurring bug pattern. Only bug fixes block;
         # features and docs are unaffected.
         commit_message_arg = _extract_commit_message(commit_argv)
+        # Step 2 often omits -m; the marker carries the step-1 message.
+        if not commit_message_arg and _marker_commit_message:
+            commit_message_arg = _marker_commit_message
         if _is_bug_fix_commit(project_root, commit_message_arg, commit_argv):
             if not re.search(
                 r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling",
@@ -1772,7 +1775,20 @@ def commit(
     if not re.search(r"spec[:\s]+[a-z0-9-]+", commit_message, re.IGNORECASE):
         in_progress_specs = _get_in_progress_specs(project_root)
         if len(in_progress_specs) == 1:
-            commit_message = commit_message + "\n\nspec: " + in_progress_specs[0]
+            spec_name = in_progress_specs[0]
+            spec_type = _spec_type(project_root, spec_name)
+            _subject_line = (commit_message.split("\n", 1)[0] or "").strip()
+            if spec_type in ("bug-fix", "bug"):
+                if re.match(r"^(?:fix|bug)[:(]", _subject_line, re.IGNORECASE) or re.match(
+                    r"^(?:fix|bug)-[a-z0-9]", _subject_line, re.IGNORECASE,
+                ):
+                    commit_message = commit_message + "\n\nspec: " + spec_name
+            elif spec_type in ("feature", "feat"):
+                if re.match(r"^feat[:(]", _subject_line, re.IGNORECASE):
+                    commit_message = commit_message + "\n\nspec: " + spec_name
+            else:
+                # Generic specs: keep legacy auto-add behavior.
+                commit_message = commit_message + "\n\nspec: " + spec_name
         elif len(in_progress_specs) > 1:
             prefix_match = re.match(r"\w+\(([\w-]+)\)", commit_message)
             if prefix_match:
@@ -1786,7 +1802,7 @@ def commit(
     if reviewed and not quick and not no_verify and review_summary.strip():
         full_message += "Review-Summary: " + review_summary.strip() + "\n"
         _sibling_match = re.search(
-            r"Sibling-Bug-Scan:\s*([^\n]+)",
+            r"(?:Sibling-Bug-Scan|同类问题|同根因|同类位置)\s*[:：]\s*([^\n]+)",
             review_summary,
             re.IGNORECASE,
         )
@@ -1900,6 +1916,20 @@ def _spec_is_bug_fix(project_root: str, spec_name: str) -> bool:
         return False
 
 
+def _spec_type(project_root: str, spec_name: str) -> str:
+    """Return the spec's `> 类型:` value (lowercase) or empty string."""
+    spec_path = os.path.join(
+        project_root, ".agents", "specs", spec_name + ".md"
+    )
+    try:
+        with open(spec_path, encoding="utf-8") as handle:
+            text = handle.read()
+        m = re.search(r">\s*类型:\s*(\S+)", text)
+        return m.group(1).strip().lower() if m else ""
+    except OSError:
+        return ""
+
+
 def _is_bug_fix_commit(
     project_root: str, commit_message: str, commit_argv: list[str],
 ) -> bool:
@@ -1922,11 +1952,19 @@ def _is_bug_fix_commit(
         return True
     in_progress = _get_in_progress_specs(project_root)
     for spec_name in in_progress:
-        if _spec_is_bug_fix(project_root, spec_name) and (
-            spec_name in commit_message or f"spec: {spec_name}" in commit_message
+        if not _spec_is_bug_fix(project_root, spec_name):
+            continue
+        if f"spec: {spec_name}" in commit_message:
+            return True
+        # Exact token match, not substring: "fix-version" must not match
+        # "fix-versioned" or "chore: bump fix-version-notes".
+        if re.search(
+            rf"(?<![a-zA-Z0-9-]){re.escape(spec_name)}(?![a-zA-Z0-9-])",
+            commit_message,
         ):
             return True
     return False
+
 
 
 def _extract_commit_message(commit_argv: list[str]) -> str:

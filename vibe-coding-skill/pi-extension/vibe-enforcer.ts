@@ -442,20 +442,35 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             return blockWithWarning(msg);
           }
 
-          // R70: bug fix requires sibling-bug scan (block raw git commit)
+          // R70: bug fix requires sibling-bug scan.
+          // Only step 2 (`--reviewed`) and raw `git commit` block. Step 1
+          // (`vibe commit` without --reviewed) must pass so the agent can
+          // see the diff and receive the R70 hint; the Python gate enforces
+          // at step 2. --quick/--no-verify are documented escape hatches.
           if (id === "R70" && rule.action === "block_missing_sibling_scan") {
-            // Detect bug fix by commit message markers OR by an
-            // in-progress spec declaring bug-fix type. The spec check
-            // prevents relabeling a bug fix as feat(...) to bypass.
+            const isRawGitCommit = /(?:^|;|&&|\|\|)\s*git\s+commit\b/i.test(cmd);
+            const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|]*--reviewed/.test(cmd);
+            const isBypass = /--quick|--no-verify/.test(cmd);
+            if (!isRawGitCommit && !isReviewedStep2) {
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Step 1 / non-commit");
+              return;
+            }
+            if (isBypass) {
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Documented bypass");
+              return;
+            }
+            // Extract the -m message only; scanning the whole command
+            // string false-matches paths/cwd (e.g. --paths fix-parse-bug.md).
             const subjectMatch = cmd.match(/-m\s+["']?([^"';&|]+)/i);
             const subject = subjectMatch ? subjectMatch[1].trim() : cmd;
             const msgIsBugFix = /^(?:fix|bug)[:(]/i.test(subject) ||
                                 /^(?:fix|bug)-[a-z0-9]/i.test(subject);
-            // Spec-name match prevents sweeping unrelated commits while
-            // a bug-fix spec is in progress. Only commits that mention
-            // that spec (or its spec: trailer) count as the bug fix.
             const bugSpecNames = getInProgressBugFixSpecNames(projectRoot);
-            const specIsBugFix = bugSpecNames.some((name) => cmd.includes(name));
+            const specIsBugFix = bugSpecNames.some((name) => {
+              const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              const tokenRe = new RegExp("(?<![a-zA-Z0-9-])" + escaped + "(?![a-zA-Z0-9-])");
+              return tokenRe.test(subject) || subject.includes("spec: " + name);
+            });
             if (!msgIsBugFix && !specIsBugFix) {
               appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Not a bug-fix commit");
               return;
