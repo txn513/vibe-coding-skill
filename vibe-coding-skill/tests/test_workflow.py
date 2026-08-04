@@ -6286,6 +6286,82 @@ class ReviewSummaryGateTests(unittest.TestCase):
         out = buf.getvalue()
         self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
 
+    def test_feature_commit_not_blocked_when_bug_spec_in_progress(self) -> None:
+        # R70 false-positive guard: a feature commit while a bug-fix spec
+        # is in progress must NOT require sibling scan (otherwise it
+        # deadlocks unrelated work).
+        import commit, io, contextlib
+        spec = self.project / ".agents" / "specs" / "fix-parse-bug.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(
+            "# fix-parse-bug\n\n> 状态: in-progress\n\n> 类型: bug-fix\n",
+            encoding="utf-8",
+        )
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "feat(admin): add panel"],
+                reviewed=True,
+                review_summary="new.txt: L1 新增功能，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        self.assertNotIn("同类问题排查证据", out)
+
+    def test_feature_commit_referencing_bug_spec_is_blocked(self) -> None:
+        # R70: relabeling a bug fix as feat() while keeping its spec name
+        # in the message must still be treated as a bug fix.
+        import commit, io, contextlib
+        spec = self.project / ".agents" / "specs" / "fix-parse-bug.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text(
+            "# fix-parse-bug\n\n> 状态: in-progress\n\n> 类型: bug-fix\n",
+            encoding="utf-8",
+        )
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "feat(parse): spec fix-parse-bug"],
+                reviewed=True,
+                review_summary="new.txt: L1 改动，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        self.assertIn("同类问题排查证据", out)
+
+    def test_docs_commit_mentioning_fix_not_blocked(self) -> None:
+        # R70 false-positive guard: a docs commit whose subject mentions
+        # "fix-" (e.g. a file name) is not a bug fix.
+        import commit, io, contextlib
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "docs: update fix-notes"],
+                reviewed=True,
+                review_summary="new.txt: L1 文档更新，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        self.assertNotIn("同类问题排查证据", out)
+
 
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'

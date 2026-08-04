@@ -1885,31 +1885,47 @@ def _audit_paths_logical_unit(paths):
     return warnings
 
 
+def _spec_is_bug_fix(project_root: str, spec_name: str) -> bool:
+    """True when the spec declares bug-fix / bug type."""
+    spec_path = os.path.join(
+        project_root, ".agents", "specs", spec_name + ".md"
+    )
+    try:
+        with open(spec_path, encoding="utf-8") as handle:
+            text = handle.read()
+        return bool(re.search(
+            r">\s*类型:\s*(bug-fix|bug)\b", text, re.IGNORECASE,
+        ))
+    except OSError:
+        return False
+
+
 def _is_bug_fix_commit(
     project_root: str, commit_message: str, commit_argv: list[str],
 ) -> bool:
-    """True when this commit is a bug fix (not a feature).
+    """True only when this commit is clearly for a bug fix.
 
-    Detection order:
-    1. Commit message matches conventional fix(foo) / fix- / bug- prefixes
-    2. The in-progress spec (when single) declares `> 类型: bug-fix` / bug
+    Deliberately narrow to avoid blocking unrelated commits while a
+    bug-fix spec is in progress. A feature/docs commit that merely
+    mentions "fix-" in a path or runs during a bug-fix spec must NOT
+    be swept in.
+
+    Detection:
+    1. Commit subject starts with fix(...) / fix: / fix-<name> / bug(...)
+    2. The message references an in-progress bug-fix spec by name
+       (catches relabeling a bug fix as feat while keeping its spec)
     """
-    if re.search(r"(?:^|\s)(?:fix\(|fix-|bug-)", commit_message, re.IGNORECASE):
+    subject = (commit_message.split("\n", 1)[0].strip() or " ".join(commit_argv))
+    if re.match(r"^(?:fix|bug)[:(]", subject, re.IGNORECASE):
         return True
-    if re.search(r"(?:^|\s)(?:fix\(|fix-|bug-)", " ".join(commit_argv), re.IGNORECASE):
+    if re.match(r"^(?:fix|bug)-[a-z0-9]", subject, re.IGNORECASE):
         return True
     in_progress = _get_in_progress_specs(project_root)
-    if len(in_progress) == 1:
-        spec_path = os.path.join(
-            project_root, ".agents", "specs", in_progress[0] + ".md"
-        )
-        try:
-            with open(spec_path, encoding="utf-8") as handle:
-                text = handle.read()
-            if re.search(r">\s*类型:\s*(bug-fix|bug)\b", text, re.IGNORECASE):
-                return True
-        except OSError:
-            pass
+    for spec_name in in_progress:
+        if _spec_is_bug_fix(project_root, spec_name) and (
+            spec_name in commit_message or f"spec: {spec_name}" in commit_message
+        ):
+            return True
     return False
 
 

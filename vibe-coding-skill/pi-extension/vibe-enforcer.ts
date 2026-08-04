@@ -48,20 +48,21 @@ function findProjectRoot(cwd: string): string {
   return cwd;
 }
 
-function hasInProgressBugFixSpec(projectRoot: string): boolean {
+function getInProgressBugFixSpecNames(projectRoot: string): string[] {
+  const names: string[] = [];
   const specsDir = path.join(projectRoot, ".agents", "specs");
   try {
-    if (!fs.existsSync(specsDir)) return false;
+    if (!fs.existsSync(specsDir)) return names;
     for (const entry of fs.readdirSync(specsDir)) {
       if (!entry.endsWith(".md") || entry.endsWith("-amendments.md")) continue;
       const content = fs.readFileSync(path.join(specsDir, entry), "utf-8");
       if (/^>\s*状态:\s*in-progress/m.test(content) &&
           /^>\s*类型:\s*(bug-fix|bug)\b/mi.test(content)) {
-        return true;
+        names.push(entry.slice(0, -3));
       }
     }
   } catch {}
-  return false;
+  return names;
 }
 
 function parseEnforceComments(content: string, projectRoot: string): EnforceRule[] {
@@ -446,8 +447,15 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             // Detect bug fix by commit message markers OR by an
             // in-progress spec declaring bug-fix type. The spec check
             // prevents relabeling a bug fix as feat(...) to bypass.
-            const msgIsBugFix = /fix\(|fix-|bug-/i.test(cmd);
-            const specIsBugFix = hasInProgressBugFixSpec(projectRoot);
+            const subjectMatch = cmd.match(/-m\s+["']?([^"';&|]+)/i);
+            const subject = subjectMatch ? subjectMatch[1].trim() : cmd;
+            const msgIsBugFix = /^(?:fix|bug)[:(]/i.test(subject) ||
+                                /^(?:fix|bug)-[a-z0-9]/i.test(subject);
+            // Spec-name match prevents sweeping unrelated commits while
+            // a bug-fix spec is in progress. Only commits that mention
+            // that spec (or its spec: trailer) count as the bug fix.
+            const bugSpecNames = getInProgressBugFixSpecNames(projectRoot);
+            const specIsBugFix = bugSpecNames.some((name) => cmd.includes(name));
             if (!msgIsBugFix && !specIsBugFix) {
               appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Not a bug-fix commit");
               return;
