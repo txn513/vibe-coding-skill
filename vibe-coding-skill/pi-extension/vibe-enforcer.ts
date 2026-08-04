@@ -425,6 +425,25 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             return blockWithWarning(msg);
           }
 
+          // R69: bug fix requires sibling-bug scan (block raw git commit)
+          if (id === "R69" && rule.action === "block_missing_sibling_scan") {
+            // The ENFORCE match regex already confirmed this is a
+            // git/vibe commit mentioning fix( / fix- / bug-. Here we
+            // only check for sibling-scan evidence.
+            const hasScan = /Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling/i.test(cmd);
+            if (hasScan) {
+              appendEnforcerLog(projectRoot, "R69", "pass", cmd, "Sibling scan evidence present");
+              return;
+            }
+            const msg = "Bug fix 必须包含同类问题排查证据 (Sibling-Bug-Scan)。" +
+              "修复一个 bug 时，必须 grep 排查同根因/同类模式的其他位置；" +
+              "新功能/文档不需要此检查。用 vibe commit --reviewed 并在 " +
+              "--review-summary 中加入 `Sibling-Bug-Scan: <grep命令> → 结果`。";
+            ctx.ui.notify(`🚫 R69: ${msg}`, "warning");
+            appendEnforcerLog(projectRoot, "R69", "block", cmd, msg);
+            return blockWithWarning(msg);
+          }
+
           // R59: block --force non-emergency
           if (id === "R59" && rule.action === "block_force_non_emergency") {
             // --force is allowed only with explicit emergency reason

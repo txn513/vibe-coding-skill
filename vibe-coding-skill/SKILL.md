@@ -1054,6 +1054,9 @@ artifacts merely because a template exists.
 
 <!-- ENFORCE: id=R8.43, hook=tool_call, tool=bash, match=VIBE_SKIP_COMMIT_MSG_HOOK, action=block_skip_hook, message=禁止跳过 commit-msg hook (VIBE_SKIP_COMMIT_MSG_HOOK)，hook 是门禁不是可选步骤 -->
 
+<!-- ENFORCE: id=R69, hook=tool_call, tool=bash, match=(?:git\s+commit|vibe(?:\.py)?\s+commit).*\b(?:fix\(|fix-|bug-), action=block_missing_sibling_scan, message=bug fix 必须包含同类问题排查证据 (Sibling-Bug-Scan)，禁止只修一个位置 -->
+69. **Bug fix sibling-bug scan (hard gate for bug fixes only)**: When a commit fixes a bug (commit message matches `fix(...)` / `fix-` / `bug-`, or the in-progress spec declares `> 类型: bug-fix`), the review-summary MUST include sibling-bug scan evidence such as `Sibling-Bug-Scan: grep -rn '<pattern>' ... → N 处，已排查/无同类`. This prevents the recurring pattern of fixing one location while the same root cause exists elsewhere. Features and docs commits are NOT affected. `vibe commit` enforces this as a hard gate (exit 9); the Pi extension blocks raw `git commit` of bug fixes without the scan marker.
+
 <!-- ENFORCE: id=R59, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*--force, action=block_force_non_emergency, message=--force 仅限 emergency，必须声明 emergency reason 或用 override_approver -->
 
 <!-- ENFORCE: id=R30c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence.*observe(?!.*--configured), action=block_observe_no_configured, message=observe evidence 必须带 --configured，否则 Command-Digests 为 N/A -->

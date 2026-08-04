@@ -6220,6 +6220,73 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertNotIn("missing_line_refs", out)
 
 
+    def test_bug_fix_requires_sibling_scan(self) -> None:
+        # R69: fix commits must include sibling-bug scan evidence.
+        import commit, io, contextlib
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+        # Missing sibling scan -> block (rc=9)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary="new.txt: L1 修复问题，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        self.assertIn("同类问题排查证据", out)
+
+        # With sibling scan -> pass
+        marker_path = self.project / ".agents" / ".vibe-review-pending"
+        marker_path.write_text("step1", encoding="utf-8")
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary=(
+                    "new.txt: L1 修复问题，语义等价\n"
+                    "Sibling-Bug-Scan: grep -rn 'pattern' src/ → 2 处，无同类"
+                ),
+            )
+        out2 = buf2.getvalue()
+        self.assertEqual(rc2, 0, f"expected pass, got rc={rc2}\n{out2[:2000]}")
+
+    def test_feature_commit_not_blocked_by_sibling_scan(self) -> None:
+        # R69: feature commits must NOT require sibling scan.
+        import commit, io, contextlib
+        self._add_change()
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "feat(foo): add feature"],
+                reviewed=True,
+                review_summary="new.txt: L1 新增功能，语义等价",
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+
+
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'
     section is present but not addressed by either listing concrete call

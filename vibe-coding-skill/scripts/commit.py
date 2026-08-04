@@ -1192,6 +1192,25 @@ def commit(
         snippet = summary[:60] + ("..." if len(summary) > 60 else "")
         print(f"<!-- vibe:commit_review_summary: {snippet} -->")
 
+        # R69: bug fix requires sibling-bug scan (hard gate).
+        # Fixing one location while the same root cause exists elsewhere
+        # is the most common recurring bug pattern. Only bug fixes block;
+        # features and docs are unaffected.
+        commit_message_arg = _extract_commit_message(commit_argv)
+        if _is_bug_fix_commit(project_root, commit_message_arg, commit_argv):
+            if not re.search(
+                r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling",
+                summary,
+                re.IGNORECASE,
+            ):
+                print("🔒 Bug fix 需要同类问题排查证据 (R69):")
+                print("   修复 bug 不能只修一个位置。必须排查同根因/同类模式的其他位置。")
+                print("   在 --review-summary 中加入类似:")
+                print("   Sibling-Bug-Scan: grep -rn '<模式>' src/ → N 处，已排查/无同类")
+                print("   (新功能/文档不需要此检查)")
+                print("<!-- vibe:commit_review_gate: missing_sibling_scan -->")
+                return 9
+
         # Per-file review-summary validation (Rule 53 hard gate):
         # The review-summary must reference every changed file from the
         # diff. Without this, the Agent can write a generic summary
@@ -1757,6 +1776,13 @@ def commit(
     full_message = commit_message + "\n\n"
     if reviewed and not quick and not no_verify and review_summary.strip():
         full_message += "Review-Summary: " + review_summary.strip() + "\n"
+        _sibling_match = re.search(
+            r"Sibling-Bug-Scan:\s*([^\n]+)",
+            review_summary,
+            re.IGNORECASE,
+        )
+        if _sibling_match:
+            full_message += "Sibling-Bug-Scan: " + _sibling_match.group(1).strip() + "\n"
     full_message += "Vibe-Commit: " + trailer_key
     if verify_exception:
         full_message += "\nVerify-Crash: " + type(verify_exception).__name__
@@ -1848,6 +1874,34 @@ def _audit_paths_logical_unit(paths):
             "; candidate: " + ", ".join(cands)
         )
     return warnings
+
+
+def _is_bug_fix_commit(
+    project_root: str, commit_message: str, commit_argv: list[str],
+) -> bool:
+    """True when this commit is a bug fix (not a feature).
+
+    Detection order:
+    1. Commit message matches conventional fix(foo) / fix- / bug- prefixes
+    2. The in-progress spec (when single) declares `> 类型: bug-fix` / bug
+    """
+    if re.search(r"(?:^|\s)(?:fix\(|fix-|bug-)", commit_message, re.IGNORECASE):
+        return True
+    if re.search(r"(?:^|\s)(?:fix\(|fix-|bug-)", " ".join(commit_argv), re.IGNORECASE):
+        return True
+    in_progress = _get_in_progress_specs(project_root)
+    if len(in_progress) == 1:
+        spec_path = os.path.join(
+            project_root, ".agents", "specs", in_progress[0] + ".md"
+        )
+        try:
+            with open(spec_path, encoding="utf-8") as handle:
+                text = handle.read()
+            if re.search(r">\s*类型:\s*(bug-fix|bug)\b", text, re.IGNORECASE):
+                return True
+        except OSError:
+            pass
+    return False
 
 
 def _extract_commit_message(commit_argv: list[str]) -> str:
