@@ -566,6 +566,56 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertTrue(create_retro.create_retro(str(self.project), "example"))
 
+    def test_review_snapshot_tolerance_after_commit(self) -> None:
+        # 2026-08-05 #5: record review → commit review file → HEAD moves.
+        # _has_approved_review must accept a recent review (30-min
+        # tolerance) instead of forcing an infinite re-record loop.
+        import subprocess as _sp
+        env = dict(os.environ, VIBE_SKIP_COMMIT_MSG_HOOK="1")
+        _sp.run(["git", "config", "user.email", "t@e"], cwd=str(self.project), check=True)
+        _sp.run(["git", "config", "user.name", "T"], cwd=str(self.project), check=True)
+        (self.project / "README.md").write_text("v1\n", encoding="utf-8")
+        _sp.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        _sp.run(["git", "commit", "-q", "-m", "init"], cwd=str(self.project), check=True, env=env)
+
+        self.write_spec(status="spec-ready")
+        generate_plan.generate_plan(str(self.project), "example")
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "in-progress"),
+            "in-progress",
+        )
+        record_evidence.record_evidence(
+            str(self.project), "example", "verify", "passed",
+            f"project checks passed，覆盖 {VALID_SPEC_AC_ALL}"
+        )
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "review"),
+            "review",
+        )
+        generate_review.generate_review(str(self.project), "example")
+        record_review.record_review(
+            str(self.project), "example", "approved",
+            "scope and behavior reviewed at api.py:343 (final-fix path, see .agents/reviews/review.md)",
+            "project checks passed",
+            "reviewer-a",
+        )
+        # Commit the review file so HEAD moves and Snapshot goes stale.
+        _sp.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        _sp.run(
+            ["git", "commit", "-q", "-m", "review files"],
+            cwd=str(self.project), check=True, env=env,
+        )
+        record_evidence.record_evidence(
+            str(self.project), "example", "release", "not-applicable",
+            "this project has no separate release step",
+        )
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "released"),
+            "released",
+        )
+        result = set_status.set_status(str(self.project), "example", "done")
+        self.assertEqual(result, "done")
+
     def test_stale_plan_and_review_evidence_are_rejected(self) -> None:
         # Plan digest auto-refresh (R6.x): stale plan header is silently
         # refreshed before the advance gate checks it. The test below

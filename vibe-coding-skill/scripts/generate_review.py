@@ -46,7 +46,7 @@ def generate_review(
     content = f"""# Code Review — {now}
 
 > 规格: {spec_name or 'N/A'} | 规格摘要: {spec_version} | 上下文摘要: {context_digest} | 结论: pending | 分支: {branch}
-> Commit: {git['commit']} | Snapshot: {git.get('snapshot', 'N/A')} | 工作区: {git['worktree']} | Reviewer: {reviewer or '未记录'} | Role: reviewer
+> Commit: {git['commit']} | Snapshot: {git.get('snapshot', 'N/A')} | Created-At: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} | 工作区: {git['worktree']} | Reviewer: {reviewer or '未记录'} | Role: reviewer
 > Decision-Record: pending
 
 将 `pending` 改为 `approved` 或 `changes-requested`，并在下方记录依据。

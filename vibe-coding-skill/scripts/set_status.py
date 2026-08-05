@@ -710,7 +710,15 @@ def _has_approved_review(
                 r"^-\s*已核对的验证证据:\s*\S.+$", review, re.MULTILINE
             )
             context_ok = f"上下文摘要: {expected_context}" in review
-            snapshot_ok = f"Snapshot: {git.get('snapshot', 'N/A')}" in review
+            # 2026-08-05: mirror evidence-side tolerance. Recording a
+            # review then committing the review file moves HEAD, making
+            # the Snapshot stale and forcing an infinite re-record loop.
+            # A review created within 30 min is accepted, matching
+            # _has_current_evidence.
+            snapshot_ok = (
+                f"Snapshot: {git.get('snapshot', 'N/A')}" in review
+                or _snapshot_recent_enough(review, max_age_seconds=1800)
+            )
             reviewer_match = re.search(r"Reviewer:\s*([^|\n]+)", review)
             reviewer = reviewer_match.group(1).strip() if reviewer_match else ""
             role_match = re.search(r"Role:\s*([^|\n]+)", review)
