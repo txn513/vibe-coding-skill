@@ -668,6 +668,7 @@ if __name__ == "__main__":
     parser.add_argument("--role", default="", help="Workflow role")
     parser.add_argument("--command", nargs=argparse.REMAINDER, help="Run and capture a real command")
     parser.add_argument("--configured", action="store_true", help="Run all configured commands for the phase")
+    parser.add_argument("--no-configured", action="store_true", help="Disable auto-inferred --configured")
     parser.add_argument("--execute", action="store_true", default=None, help="Actually execute configured commands and capture output (default: auto for verify phase)")
     parser.add_argument("--no-execute", action="store_true", help="Disable auto-execute for verify phase")
     parser.add_argument("--purpose", choices=sorted(PURPOSES), default="standard")
@@ -678,6 +679,22 @@ if __name__ == "__main__":
             "Vibe evidence options must appear before --command: "
             + ", ".join(misplaced)
         )
+    # 2026-08-05: auto-infer --configured when the project has commands.
+    # Explicit --no-configured remains the escape hatch. This removes the
+    # most common evidence gate failure (Command-Digests: N/A).
+    if not args.configured and not args.no_configured:
+        _auto_wf, _ = ensure_workflow(os.path.abspath(args.project_root))
+        _auto_cmds = (
+            configured_commands(_auto_wf, args.phase)
+            or configured_commands(_auto_wf, "verify")
+            or []
+        )
+        if _auto_cmds:
+            print(
+                f"ℹ️  自动启用 --configured: 项目配置了 {len(_auto_cmds)} 条 "
+                f"{args.phase} 命令 (显式 --no-configured 可关闭)"
+            )
+            args.configured = True
     record_evidence(
         os.path.abspath(args.project_root),
         args.spec_name,

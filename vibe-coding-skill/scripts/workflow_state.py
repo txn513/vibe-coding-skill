@@ -177,6 +177,19 @@ def configured_commands(workflow: dict, phase: str) -> list[list[str]]:
         else:
             continue
         if argv:
+            # 2026-08-05: shell operators in an argv list are NOT executed
+            # by subprocess.run(shell=False). They become literal arguments
+            # (or the command fails), so a workflow command like
+            # ["pytest && echo done"] silently does not run the whole
+            # pipeline. Print a warning so the project can switch to
+            # ["bash", "-c", "pytest && echo done"].
+            shell_ops = [op for op in ("&&", "||", ";") if any(op in part for part in argv)]
+            if shell_ops:
+                print(
+                    f"⚠️  workflow.json {phase} 命令含 shell 操作符 "
+                    f"({' '.join(shell_ops)})，subprocess 不会解释它们。"
+                    ' 若想执行管道，请写成 ["bash", "-c", "<完整命令>"]。'
+                )
             normalized.append(argv)
     return normalized
 

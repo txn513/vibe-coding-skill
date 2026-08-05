@@ -891,6 +891,49 @@ class WorkflowTests(unittest.TestCase):
             # If shlex split worked, the command ran and produced PROBE-OK.
             self.assertIn("PROBE-OK", evidence_body)
 
+    def test_evidence_cli_auto_enables_configured(self) -> None:
+        # 2026-08-05: `vibe evidence` without --configured should auto-enable
+        # when workflow.json has commands, so Command-Digests is populated.
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+            init_project.init_project(str(tmp_path), "web")
+            spec_path = tmp_path / ".agents" / "specs" / "auto.md"
+            spec_path.write_text(
+                VALID_SPEC.format(status="in-progress") + "\n> 风险: low\n",
+                encoding="utf-8",
+            )
+            workflow_path = tmp_path / ".agents" / "workflow.json"
+            workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
+            workflow["commands"]["verify"] = [
+                [sys.executable, "-c", "print('auto-ok')"]
+            ]
+            workflow_path.write_text(json.dumps(workflow), encoding="utf-8")
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "vibe.py"),
+                    "evidence",
+                    str(tmp_path),
+                    "auto",
+                    "verify",
+                    "passed",
+                    "auto configured",
+                    "--actor",
+                    "tester",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("自动启用 --configured", result.stdout)
+            evidence_body = (
+                tmp_path / ".agents" / "evidence" / "auto" / "verify.md"
+            ).read_text(encoding="utf-8")
+            self.assertNotIn("Command-Digests: N/A", evidence_body)
+            self.assertIn("auto-ok", evidence_body)
+
     def test_proposed_rules_are_inactive_until_adopted(self) -> None:
         self.write_spec(status="spec-ready").write_text(
             VALID_SPEC.format(status="spec-ready") + "\n> 风险: low\n",
@@ -1513,6 +1556,23 @@ class WorkflowTests(unittest.TestCase):
         }
         commands = workflow_state.configured_commands(workflow, "verify")
         self.assertEqual(commands, [[sys.executable, "-c", "print('structured')"]])
+
+    def test_configured_commands_warns_shell_operators(self) -> None:
+        import io, contextlib
+        workflow = {
+            "commands": {
+                "verify": [
+                    ["pytest && echo done"],
+                    [sys.executable, "-c", "print('plain')"],
+                ]
+            }
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            commands = workflow_state.configured_commands(workflow, "verify")
+        out = buf.getvalue()
+        self.assertIn("shell 操作符", out)
+        self.assertEqual(len(commands), 2)
 
     def test_dependency_cycles_block_execution_and_are_diagnosed(self) -> None:
         first = self.write_spec("first", "spec-ready")
@@ -10819,6 +10879,58 @@ class CommitEpilogArchiveSubdirectoryTests(unittest.TestCase):
         self.assertIn("line range", REVIEW_SUMMARY_TEMPLATE.lower())
         # The "归档版本" anti-pattern is mentioned
         self.assertIn("归档版本", REVIEW_SUMMARY_TEMPLATE)
+
+
+class DoctorEvidenceFreshnessCapTests(unittest.TestCase):
+    """Cover the 2026-08-05 O(N) subprocess performance cap.
+
+    _audit_evidence_commit_freshness used to run 2-3 git subprocesses per
+    evidence file, hanging advance/set_status for 150s+ on projects with
+    300+ evidence files. It now dedupes hashes, caps file scanning, and
+    batches existence checks.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
+        subprocess.run(["git", "config", "user.email", "t@e"], cwd=str(self.project), check=True)
+        subprocess.run(["git", "config", "user.name", "T"], cwd=str(self.project), check=True)
+        (self.project / "README.md").write_text("v1\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=str(self.project), check=True)
+        old_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(self.project),
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        # Second commit so old_head is stale.
+        (self.project / "README.md").write_text("v2\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "second"], cwd=str(self.project), check=True)
+        self.old_head = old_head
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_large_evidence_count_is_capped_and_sampled(self) -> None:
+        import doctor_project, io, contextlib
+        for i in range(205):
+            spec_dir = self.project / ".agents" / "evidence" / f"spec{i}"
+            spec_dir.mkdir(parents=True, exist_ok=True)
+            (spec_dir / "verify.md").write_text(
+                f"# spec{i} verify\n\n"
+                f"> Commit: {self.old_head}\n"
+                f"> Created-At: 2026-07-30T10:00:00Z\n",
+                encoding="utf-8",
+            )
+        warnings: list[str] = []
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            doctor_project._audit_evidence_commit_freshness(str(self.project), warnings)
+        self.assertTrue(
+            any("抽样检查" in w for w in warnings),
+            f"expected sampling warning, got {warnings[:3]}",
+        )
 
 
 class AdvanceChecklistChangelogTests(unittest.TestCase):

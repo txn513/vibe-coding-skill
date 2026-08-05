@@ -1161,8 +1161,15 @@ def _audit_evidence_commit_freshness(project_root: str, warnings: list[str]) -> 
     except (OSError, subprocess.TimeoutExpired):
         return
 
+    # 2026-08-05: dedupe + cap. 384 evidence files x 2-3 git subprocess
+    # each hung vibe advance/set_status for 150s+. This is advisory-only,
+    # so bounded work is more important than exhaustive coverage.
+    MAX_EVIDENCE_FILES = 200
+    MAX_UNIQUE_HASHES = 100
     stale = []
     commit_re = re.compile(r"^>\s*Commit:\s*([0-9a-f]{7,40})\b", re.MULTILINE)
+    seen_files = 0
+    hash_to_entry: dict[str, tuple[str, str]] = {}
     for spec_dir in sorted(os.listdir(evidence_root)):
         spec_path = os.path.join(evidence_root, spec_dir)
         if not os.path.isdir(spec_path):
@@ -1170,6 +1177,15 @@ def _audit_evidence_commit_freshness(project_root: str, warnings: list[str]) -> 
         for fname in sorted(os.listdir(spec_path)):
             if not fname.endswith(".md"):
                 continue
+            seen_files += 1
+            if seen_files > MAX_EVIDENCE_FILES:
+                warnings.append(
+                    "evidence 文件数超过 "
+                    f"{MAX_EVIDENCE_FILES}，freshness 审计抽样检查"
+                    " (2026-08-05 性能保护)"
+                )
+                # Fall through to cap below; don't keep scanning.
+                break
             fpath = os.path.join(spec_path, fname)
             try:
                 with open(fpath, encoding="utf-8") as handle:
@@ -1182,47 +1198,49 @@ def _audit_evidence_commit_freshness(project_root: str, warnings: list[str]) -> 
             recorded = m.group(1)
             if recorded == current_head:
                 continue
-            # 2026-07-22: skip evidence created >30 days ago (historical debt)
-            # Use Created-At from content, not mtime (mtime unreliable after git ops)
-            _ev_ca = re.search(r">\s*Created-At:\s*(\S+)", content)
-            if _ev_ca:
-                _raw = _ev_ca.group(1).strip().replace("Z", "+00:00")
-                if _raw.endswith(" UTC"):
-                    _raw = _raw[:-4] + "+00:00"
-                try:
-                    from datetime import datetime as _dt, timezone as _tz
-                    _dt_val = _dt.fromisoformat(_raw)
-                    if _dt_val.tzinfo is None:
-                        _dt_val = _dt_val.replace(tzinfo=_tz.utc)
-                    if time.time() - _dt_val.timestamp() > 30 * 86400:
-                        continue  # frozen, not reported
-                except (ValueError, OSError):
-                    pass
-            # recorded 仍然存在?
-            try:
-                exists = subprocess.run(
-                    ["git", "-C", project_root, "cat-file", "-t", recorded],
-                    capture_output=True, text=True, timeout=3,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if exists.returncode != 0:
-                continue
-            # 落后 N 个 commit?
-            try:
-                behind = subprocess.run(
-                    [
-                        "git", "-C", project_root, "rev-list", "--count",
-                        f"{recorded}..{current_head}",
-                    ],
-                    capture_output=True, text=True, timeout=3,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                continue
-            if behind.returncode == 0 and behind.stdout.strip().isdigit():
-                n = int(behind.stdout.strip())
-                if n > 0:
-                    stale.append((spec_dir, fname, recorded, n))
+            # Dedupe: many evidence files share the same recorded commit.
+            if recorded not in hash_to_entry:
+                hash_to_entry[recorded] = (spec_dir, fname)
+        if seen_files > MAX_EVIDENCE_FILES:
+            break
+
+    # Sample unique hashes if the project is huge.
+    unique_hashes = sorted(hash_to_entry)[:MAX_UNIQUE_HASHES]
+
+    # Batch existence check with a single git cat-file --batch-check call.
+    batch_input = "".join(h + "\n" for h in unique_hashes)
+    existing = set()
+    try:
+        batch = subprocess.run(
+            ["git", "-C", project_root, "cat-file", "--batch-check"],
+            input=batch_input, capture_output=True, text=True, timeout=10,
+        )
+        if batch.returncode == 0:
+            for line in batch.stdout.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] != "missing":
+                    existing.add(parts[0])
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+    for recorded in unique_hashes:
+        if recorded not in existing:
+            continue
+        spec_dir, fname = hash_to_entry[recorded]
+        try:
+            behind = subprocess.run(
+                [
+                    "git", "-C", project_root, "rev-list", "--count",
+                    f"{recorded}..{current_head}",
+                ],
+                capture_output=True, text=True, timeout=3,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if behind.returncode == 0 and behind.stdout.strip().isdigit():
+            n = int(behind.stdout.strip())
+            if n > 0:
+                stale.append((spec_dir, fname, recorded, n))
     if stale:
         sample = ", ".join(f"{s}/{f} (-{n})" for s, f, _, n in stale[:3])
         more = f" (+{len(stale)-3} more)" if len(stale) > 3 else ""

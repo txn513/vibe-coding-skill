@@ -36,6 +36,7 @@ import policy_sources
 import project_status
 import shlex
 import record_evidence
+import workflow_state
 import record_review
 
 # 2026-07-10 (09f candidate 2): surfaced in `vibe evidence --help` so
@@ -503,6 +504,8 @@ def main() -> None:
     )
     evidence.add_argument("--configured", action="store_true",
                           help="Auto-capture digests from workflow.json [commands.<phase>]")
+    evidence.add_argument("--no-configured", action="store_true",
+                          help="Disable auto-inferred --configured (2026-08-05)")
     evidence.add_argument("--purpose", choices=sorted(record_evidence.PURPOSES), default="standard")
     evidence.add_argument("--append", dest="append_mode", action="store_true",
                           help="Append new evidence to existing file")
@@ -875,6 +878,20 @@ def main() -> None:
         exec_command = None
         if args.exec_command:
             exec_command = shlex.split(" ".join(args.exec_command))
+        # 2026-08-05: auto-infer --configured when the project has commands.
+        if not args.configured and not getattr(args, "no_configured", False):
+            _auto_wf, _ = workflow_state.ensure_workflow(root)
+            _auto_cmds = (
+                workflow_state.configured_commands(_auto_wf, args.phase)
+                or workflow_state.configured_commands(_auto_wf, "verify")
+                or []
+            )
+            if _auto_cmds:
+                print(
+                    f"ℹ️  自动启用 --configured: 项目配置了 {len(_auto_cmds)} 条 "
+                    f"{args.phase} 命令 (显式 --no-configured 可关闭)"
+                )
+                args.configured = True
         # description is now nargs="*" (list of tokens); shlex.join to restore the
         # user-typed free-form string. Empty list joins to "" (record_evidence
         # raises ValueError when both evidence and command are empty).
