@@ -388,13 +388,21 @@ def record_evidence(
 {command_output}
 ```
 """
-    # 2026-07-27b: protect manually-written content from --configured overwrite
-    if configured and os.path.exists(evidence_file) and not force_overwrite:
+    # 2026-07-27b: protect manually-written content from --configured overwrite.
+    # 2026-08-05 (#2): upgrade warning-only to a hard block. Silent overwrite
+    # loses manual AC references and causes review-gate churn, so the agent
+    # must explicitly choose --append (preserve) or --force-overwrite.
+    if configured and os.path.exists(evidence_file) and not force_overwrite and not append_mode:
         existing_size = os.path.getsize(evidence_file)
         if existing_size > 500:  # heuristic: substantial manual content
-            print(f"⚠️  evidence 文件已存在 ({existing_size} bytes), --configured 默认会重写内容.")
-            print(f"   如需保留手动内容, 加 --append (追加) 或 --force-overwrite (强制重写)")
-            print(f"   文件路径: {evidence_file}")
+            raise ValueError(
+                "evidence 文件已存在且包含手动内容 "
+                f"({existing_size} bytes): {evidence_file}\n"
+                "   为防覆盖丢失 AC 引用，--configured 已阻止写入。\n"
+                "   请显式选择:\n"
+                "     - --append 保留旧内容追加新记录\n"
+                "     - --force-overwrite 确认覆盖"
+            )
 
     if os.path.exists(evidence_file) and append_mode and not force_overwrite:
         # Append mode: keep existing body, prepend new frontmatter + digest

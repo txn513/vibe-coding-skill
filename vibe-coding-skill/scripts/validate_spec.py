@@ -155,6 +155,21 @@ def validate_spec(spec_path: str) -> dict:
             "msg": "涉及范围未定义（新增/修改/不动文件均为空或占位符）",
         })
 
+    # 4b. 2026-08-05 (#4): Out of Scope tags must be valid at spec-ready.
+    #     Previously this only blocked at done, forcing tag edits that
+    #     changed the spec digest and required re-recording all evidence.
+    from set_status import _untagged_out_of_scope_items
+    invalid_scope = _untagged_out_of_scope_items(content)
+    if invalid_scope:
+        issues.append({
+            "severity": "error",
+            "msg": "Out of Scope 项缺少去向标签: "
+                   + "; ".join(invalid_scope[:5]),
+            "detail": ["每个明确不做什么项必须使用 [included] / "
+                       "[follow-up: spec-id] / [abandoned]，"
+                       "提前到 spec-ready 修复，避免 done 时改 digest 连锁重录"],
+        })
+
     # 5. Check status
     status_m = re.search(r">\s*状态:\s*(\S+)", content)
     current_status = status_m.group(1) if status_m else "draft"

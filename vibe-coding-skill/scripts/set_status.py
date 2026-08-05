@@ -231,6 +231,10 @@ def set_status(
                 return None
         if not force and not _identity_matches(workflow, "builder", actor, role):
             print("❌ 当前 actor 与项目配置的 builder 不一致")
+            print("   修复: 显式传身份，如:")
+            print(f"     set_status.py . {spec_name} {new_status} "
+                  "--actor <你的ID> --role builder")
+            print("   或确认 workflow.json roles.builder 配置的 identity。")
             return None
 
     if new_status == "review" and not force:

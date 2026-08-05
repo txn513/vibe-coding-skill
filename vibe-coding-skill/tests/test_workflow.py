@@ -12825,6 +12825,90 @@ class AggregatorPoolRoutingTests(unittest.TestCase):
             self.assertEqual(len(skill_only), 1)
 
 
+class EvidenceOverwriteProtectionTests(unittest.TestCase):
+    """Cover 2026-08-05 #2: --configured must not silently overwrite
+    a substantial manually-written evidence file."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        spec = self.project / ".agents" / "specs" / "demo.md"
+        spec.write_text("# demo\n\n> 状态: in-progress\n\n> 风险: low\n", encoding="utf-8")
+        import json as _json
+        wf = {"commands": {"verify": [[sys.executable, "-c", "print('ok')"]]}, "roles": {}}
+        (self.project / ".agents" / "workflow.json").write_text(
+            _json.dumps(wf), encoding="utf-8",
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_configured_overwrite_of_large_manual_evidence_raises(self) -> None:
+        import record_evidence
+        ev = self.project / ".agents" / "evidence" / "demo" / "verify.md"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        ev.write_text("AC1: covered\n" * 100, encoding="utf-8")  # >500 bytes
+        with self.assertRaises(ValueError) as ctx:
+            record_evidence.record_evidence(
+                str(self.project), "demo", "verify", "passed",
+                "recorded", configured=True,
+            )
+        self.assertIn("--append", str(ctx.exception))
+        self.assertIn("--force-overwrite", str(ctx.exception))
+
+    def test_configured_overwrite_with_force_allowed(self) -> None:
+        import record_evidence
+        ev = self.project / ".agents" / "evidence" / "demo" / "verify.md"
+        ev.parent.mkdir(parents=True, exist_ok=True)
+        ev.write_text("AC1: covered\n" * 100, encoding="utf-8")
+        result = record_evidence.record_evidence(
+            str(self.project), "demo", "verify", "passed",
+            "recorded", configured=True, force_overwrite=True,
+        )
+        self.assertIsNotNone(result)
+
+
+class SpecReadyOutOfScopeTagTests(unittest.TestCase):
+    """Cover 2026-08-05 #4: untagged Out of Scope must fail spec-ready,
+    before digest changes force evidence re-recording."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_untagged_out_of_scope_fails_validate(self) -> None:
+        import validate_spec
+        spec = self.project / ".agents" / "specs" / "demo.md"
+        spec.write_text(
+            "# demo\n\n> 状态: spec-ready\n\n"
+            "## 明确不做什么 (Out of Scope)\n- 不做 UI 改动\n",
+            encoding="utf-8",
+        )
+        result = validate_spec.validate_spec(str(spec))
+        self.assertTrue(
+            any("缺少去向标签" in (i.get("msg") or "") for i in result.get("issues", [])),
+            str(result.get("issues", [])[:2]),
+        )
+
+    def test_tagged_out_of_scope_passes(self) -> None:
+        import validate_spec
+        spec = self.project / ".agents" / "specs" / "demo.md"
+        spec.write_text(
+            "# demo\n\n> 状态: spec-ready\n\n"
+            "## 明确不做什么 (Out of Scope)\n- [abandoned] 不做 UI 改动\n",
+            encoding="utf-8",
+        )
+        result = validate_spec.validate_spec(str(spec))
+        self.assertFalse(
+            any("缺少去向标签" in (i.get("msg") or "") for i in result.get("issues", []))
+        )
+
+
 class UpgradeSignalsTerminalStateTests(unittest.TestCase):
     """Cover 2026-08-05: upgrade_signals must skip summary/feedback docs
     and terminal-state candidates so vibe next stops re-recommending
