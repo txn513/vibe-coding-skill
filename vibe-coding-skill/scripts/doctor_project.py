@@ -634,6 +634,7 @@ def doctor(project_root: str) -> dict:
     _audit_policy_sources(Path(project_root), issues, warnings)
     _audit_context_freshness(Path(project_root), warnings)
     _audit_retro_gap_candidates(project_root, warnings)
+    _check_skill_candidate_archive_discipline(project_root, warnings)
     _audit_evidence_commit_freshness(project_root, warnings)
     _audit_reproduction_runtime_present(project_root, warnings)
     _audit_inbox_drift(project_root, warnings)
@@ -1126,6 +1127,41 @@ def _audit_retro_gap_candidates(project_root, warnings):
         if old_total > 0:
             msg += f" + {old_total} 个历史 gap（30 天前，不逐一确认）"
         warnings.append(msg
+        )
+
+
+def _check_skill_candidate_archive_discipline(project_root: str, warnings: list[str]) -> None:
+    """2026-08-05: warn when a candidate is marked terminal but still
+    sits in the active skill-upgrade-candidates directory.
+
+    Candidate lifecycle rule requires moving 已采纳/已拒绝 files to
+    archive/. Without this advisory, vibe next/upgrade_signals keep
+    surfacing reviewed candidates as pending (observed with 32 stale
+    entries after a 37-candidate batch review).
+    """
+    candidates_dir = os.path.join(project_root, ".agents", "skill-upgrade-candidates")
+    if not os.path.isdir(candidates_dir):
+        return
+    decided = []
+    for entry in sorted(os.listdir(candidates_dir)):
+        if not entry.endswith(".md") or entry.startswith("SKILL-CANDIDATES-SUMMARY"):
+            continue
+        fpath = os.path.join(candidates_dir, entry)
+        try:
+            with open(fpath, encoding="utf-8") as handle:
+                text = handle.read(4000)
+        except OSError:
+            continue
+        if re.search(
+            r"状态[:：]\s*(?:accepted|rejected|已采纳|已拒绝|已实施|archived)",
+            text, re.IGNORECASE,
+        ) or re.search(r"已归档|batch closed", text, re.IGNORECASE):
+            decided.append(entry)
+    if decided:
+        warnings.append(
+            f"{len(decided)} 个 Skill 候选已标记终态但仍留在活动目录"
+            f"（{', '.join(decided[:5])}...）—— 按 Candidate lifecycle 应移动到 "
+            "archive/skill-upgrade-candidates/"
         )
 
 

@@ -10950,6 +10950,48 @@ class CommitEpilogArchiveSubdirectoryTests(unittest.TestCase):
         self.assertIn("归档版本", REVIEW_SUMMARY_TEMPLATE)
 
 
+class DoctorCandidateArchiveDisciplineTests(unittest.TestCase):
+    """Cover 2026-08-05: doctor warns when terminal candidates stay in
+    the active skill-upgrade-candidates directory."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        cand = self.project / ".agents" / "skill-upgrade-candidates"
+        cand.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_doctor_warns_terminal_candidate_in_active_dir(self) -> None:
+        import doctor_project
+        (self.project / ".agents" / "skill-upgrade-candidates" /
+         "skill-candidate-done.md").write_text(
+            "# Done\n\n> 状态: 已拒绝\n", encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._check_skill_candidate_archive_discipline(
+            str(self.project), warnings,
+        )
+        self.assertTrue(
+            any("候选已标记终态" in w for w in warnings),
+            f"expected archive warning, got {warnings[:2]}",
+        )
+
+    def test_doctor_no_warning_when_no_terminal_candidates(self) -> None:
+        import doctor_project
+        (self.project / ".agents" / "skill-upgrade-candidates" /
+         "skill-candidate-pending.md").write_text(
+            "# Pending\n\n> 状态: proposed\n", encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._check_skill_candidate_archive_discipline(
+            str(self.project), warnings,
+        )
+        self.assertEqual(warnings, [])
+
+
 class DoctorEvidenceFreshnessCapTests(unittest.TestCase):
     """Cover the 2026-08-05 O(N) subprocess performance cap.
 
@@ -12781,6 +12823,45 @@ class AggregatorPoolRoutingTests(unittest.TestCase):
                 if "upgrade_signals" in c["sources"]
             ]
             self.assertEqual(len(skill_only), 1)
+
+
+class UpgradeSignalsTerminalStateTests(unittest.TestCase):
+    """Cover 2026-08-05: upgrade_signals must skip summary/feedback docs
+    and terminal-state candidates so vibe next stops re-recommending
+    already-reviewed batches."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        agents = self.project / ".agents"
+        agents.mkdir(parents=True, exist_ok=True)
+        self.agents = agents
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_skips_summary_feedback_and_terminal_docs(self) -> None:
+        import upgrade_signals
+        cand = self.agents / "skill-upgrade-candidates"
+        cand.mkdir()
+        # Summary doc -> skipped
+        (cand / "SKILL-CANDIDATES-SUMMARY-20260805.md").write_text(
+            "# Summary\n", encoding="utf-8",
+        )
+        # Terminal candidate -> skipped
+        (cand / "skill-candidate-done.md").write_text(
+            "# Done candidate\n\n## 管理员反馈\n\n### 候选 — 状态: 已拒绝\n",
+            encoding="utf-8",
+        )
+        # Real pending candidate -> included
+        (cand / "skill-candidate-pending.md").write_text(
+            "# Pending candidate\n\n> 状态: proposed\n", encoding="utf-8",
+        )
+        files = upgrade_signals._list_candidate_files(str(self.agents))
+        names = [f.split("/")[-1] for f in files]
+        self.assertIn("skill-candidate-pending.md", names)
+        self.assertNotIn("SKILL-CANDIDATES-SUMMARY-20260805.md", names)
+        self.assertNotIn("skill-candidate-done.md", names)
 
 
 class RetroUpgradeCandidateScannerTests(unittest.TestCase):

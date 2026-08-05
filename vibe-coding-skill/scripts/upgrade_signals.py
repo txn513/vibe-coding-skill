@@ -131,8 +131,34 @@ def _list_candidate_files(agents_dir: str) -> list[str]:
         sub = os.path.join(agents_dir, dirname)
         if os.path.isdir(sub):
             for entry in sorted(os.listdir(sub)):
-                if entry.endswith(".md") and entry != ".gitkeep":
-                    found.append(os.path.join(sub, entry))
+                if not entry.endswith(".md") or entry == ".gitkeep":
+                    continue
+                full = os.path.join(sub, entry)
+                # 2026-08-05: summary / feedback / batch docs are not
+                # candidate signals; skip them to stop vibe next from
+                # re-recommending an already-reviewed batch.
+                _upper = entry.upper()
+                if any(
+                    token in _upper
+                    for token in (
+                        "SUMMARY", "FEEDBACK", "BATCH", "REMAINING",
+                        "ADMIN-REVIEW",
+                    )
+                ):
+                    continue
+                # Skip files that already reached a terminal state in the
+                # active dir (they should be archived, not re-surfaced).
+                try:
+                    with open(full, encoding="utf-8") as _fp:
+                        _text = _fp.read(4000)
+                except OSError:
+                    _text = ""
+                if re.search(
+                    r"已归档|batch closed|状态[:：]\s*(accepted|rejected|已采纳|已拒绝|已实施|archived)",
+                    _text, re.IGNORECASE,
+                ):
+                    continue
+                found.append(full)
 
     return found
 
