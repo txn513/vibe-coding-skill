@@ -287,7 +287,11 @@ def _check_retro_upgrade_candidates(project_root: str) -> list[dict]:
 
     # Collect existing candidate names (both active and archived)
     existing_candidates = set()
-    for subdir in [".agents/skill-upgrade-candidates", ".agents/archive/skill-upgrade-candidates"]:
+    for subdir in [
+        ".agents/skill-upgrade-candidates",
+        ".agents/archive/skill-upgrade-candidates",
+        ".agents/project-upgrade-candidates",
+    ]:
         cdir = os.path.join(project_root, subdir)
         if os.path.isdir(cdir):
             for f in os.listdir(cdir):
@@ -325,6 +329,16 @@ def _check_retro_upgrade_candidates(project_root: str) -> list[dict]:
             re.search(r"是否形成 Skill (?:治理)?候选(?:\*\*)?:\s*yes", text, re.IGNORECASE)
         )
         has_project_update = "项目内应更新什么" in text
+        if has_project_update:
+            # 2026-08-05: recognize explicit negation so retros that say
+            # "无需更新" / "none" / "无（...）" are not re-recommended.
+            _negation = re.search(
+                r"项目内应更新什么[^：:]*[：:]\s*(?:无|none|无需|不需要|N/A)",
+                text,
+                re.IGNORECASE,
+            )
+            if _negation:
+                has_project_update = False
 
         if not has_skill_candidate and not has_project_update:
             continue
@@ -366,7 +380,8 @@ def _check_retro_upgrade_candidates(project_root: str) -> list[dict]:
         # convention (skill-candidate-<topic>.md, not <retro-name>.md).
         if not has_file:
             for subdir in [".agents/skill-upgrade-candidates",
-                           ".agents/archive/skill-upgrade-candidates"]:
+                           ".agents/archive/skill-upgrade-candidates",
+                           ".agents/project-upgrade-candidates"]:
                 cdir = os.path.join(project_root, subdir)
                 if not os.path.isdir(cdir):
                     continue

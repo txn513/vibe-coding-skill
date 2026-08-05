@@ -12783,6 +12783,59 @@ class AggregatorPoolRoutingTests(unittest.TestCase):
             self.assertEqual(len(skill_only), 1)
 
 
+class RetroUpgradeCandidateScannerTests(unittest.TestCase):
+    """Cover 2026-08-05 project_status scanner fixes: negation handling
+    and project-upgrade-candidates directory scope."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        retro_dir = self.project / ".agents" / "retros"
+        retro_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_retro(self, name: str, body: str) -> None:
+        (self.project / ".agents" / "retros" / f"{name}.md").write_text(
+            body, encoding="utf-8",
+        )
+
+    def test_negation_project_update_not_recommended(self) -> None:
+        from project_status import _check_retro_upgrade_candidates
+        self._write_retro(
+            "disconnect-summary-session-verify",
+            "## 沉淀落点\n\n- **项目内应更新什么**: 无需更新（AST 测试已锁定逻辑）\n",
+        )
+        result = _check_retro_upgrade_candidates(str(self.project))
+        self.assertEqual(result, [])
+
+    def test_none_skill_candidate_not_recommended(self) -> None:
+        from project_status import _check_retro_upgrade_candidates
+        self._write_retro(
+            "fix-adaptive-poll-interval",
+            "## 沉淀落点\n\n- **是否形成 Skill 治理候选**: no\n"
+            "- **项目内应更新什么**: none\n",
+        )
+        result = _check_retro_upgrade_candidates(str(self.project))
+        self.assertEqual(result, [])
+
+    def test_project_upgrade_candidates_dir_counts_as_existing(self) -> None:
+        from project_status import _check_retro_upgrade_candidates
+        self._write_retro(
+            "feature-x",
+            "## 沉淀落点\n\n- **项目内应更新什么**:\n  - 更新 models.py\n",
+        )
+        target = self.project / ".agents" / "project-upgrade-candidates"
+        target.mkdir(parents=True, exist_ok=True)
+        (target / "feature-x.md").write_text(
+            "# feature-x candidate\n", encoding="utf-8",
+        )
+        result = _check_retro_upgrade_candidates(str(self.project))
+        self.assertEqual(result, [])
+
+
 class AggregatorPostRetroTests(unittest.TestCase):
     """Cover P1+ (2026-07-11): aggregated signals surface after retro write.
 
