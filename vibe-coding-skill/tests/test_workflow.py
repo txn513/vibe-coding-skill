@@ -1624,6 +1624,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("shell 操作符", out)
         self.assertEqual(len(commands), 2)
 
+    def test_configured_commands_no_warning_for_bash_c_wrapper(self) -> None:
+        # 2026-08-05 #37.2 patch: bash -c is the documented fix, so
+        # operators inside the shell string must NOT warn.
+        import io, contextlib
+        workflow = {
+            "commands": {
+                "verify": [
+                    ["bash", "-c", "cd backend && pytest"],
+                    ["sh", "-c", "cd backend; pytest"],
+                ]
+            }
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            commands = workflow_state.configured_commands(workflow, "verify")
+        out = buf.getvalue()
+        self.assertNotIn("shell 操作符", out)
+        self.assertEqual(len(commands), 2)
+
     def test_dependency_cycles_block_execution_and_are_diagnosed(self) -> None:
         first = self.write_spec("first", "spec-ready")
         second = self.write_spec("second", "done")

@@ -183,6 +183,12 @@ def configured_commands(workflow: dict, phase: str) -> list[list[str]]:
             # ["pytest && echo done"] silently does not run the whole
             # pipeline. Print a warning so the project can switch to
             # ["bash", "-c", "pytest && echo done"].
+            # bash -c / sh -c wrappers ARE the documented fix: the operator
+            # lives in the shell string and is interpreted correctly, so do
+            # not warn for them.
+            if argv[:2] == ["bash", "-c"] or argv[:2] == ["sh", "-c"]:
+                normalized.append(argv)
+                continue
             shell_ops = [op for op in ("&&", "||", ";") if any(op in part for part in argv)]
             if shell_ops:
                 print(
