@@ -6631,6 +6631,38 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertIn("Sibling-Bug-Scan:", log)
 
 
+    def test_missing_line_ref_error_shows_entry_index(self) -> None:
+        # 2026-08-05 #3: gate error should tell the agent WHICH entry
+        # lacks a line ref, not just print raw snippets.
+        import commit, io, contextlib
+        (self.project / "new.py").write_text("x = 1\n", encoding="utf-8")
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary=(
+                    "new.py: L1 新增入口\n"
+                    "new.py: 修改逻辑\n"
+                    "Sibling-Bug-Scan: grep -rn `pattern` src/ → 2 处，无同类"
+                ),
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        self.assertIn("第 1 条缺少行号", out)
+        self.assertIn("new.py: 修改逻辑", out)
+
+
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'
     section is present but not addressed by either listing concrete call

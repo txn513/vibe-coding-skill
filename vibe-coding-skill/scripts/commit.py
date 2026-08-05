@@ -1422,11 +1422,12 @@ def commit(
         elif no_line_ref_parts:
             print()
             print("🔒 Review 门禁升级 — review-summary 缺行号引用 (Rule 53 + Rule 55):")
-            print(f"   以下 {len(no_line_ref_parts)} 个文件结论缺少行号/L标识/代码片段引用:")
-            for p in no_line_ref_parts[:5]:
-                print(f"     - {p[:80]}{'...' if len(p) > 80 else ''}")
+            print(f"   以下 {len(no_line_ref_parts)} 个条目缺少行号/L标识/代码片段引用:")
+            for i, p in enumerate(no_line_ref_parts[:5], 1):
+                preview = p[:120] + ("..." if len(p) > 120 else "")
+                print(f"     第 {i} 条缺少行号: {preview}")
             if len(no_line_ref_parts) > 5:
-                print(f"     ... 还有 {len(no_line_ref_parts) - 5} 个")
+                print(f"     ... 还有 {len(no_line_ref_parts) - 5} 条")
             print()
             print("   行号引用格式: L<行号> / line <行号> / :<行号>")
             print("   代码片段格式: ` (反引号) 包住任意 identifier 或代码片段")
