@@ -950,35 +950,10 @@ def main() -> None:
         tier = "verify_full" if getattr(args, "full", False) else ("verify_scope" if getattr(args, "scope", False) else "verify")
         raise SystemExit(verify_only.verify(root, tier))
     elif args.operation == "commit":
-        # Build argv for commit.run() from already-parsed args. Flags
-        # that could be eaten by argparse.REMAINDER (because they
-        # appear inside `git_args`) are pulled out of sys.argv.
-        no_verify = "--no-verify" in sys.argv
-        no_async_gate = "--no-async-gate" in sys.argv
-        full_verify = "--full-verify" in sys.argv
-        reviewed = "--reviewed" in sys.argv
-        quick = "--quick" in sys.argv
-        staged_only = getattr(args, "staged", False)
-        paths = getattr(args, "paths", None) or []
-        review_summary = getattr(args, "review_summary", None) or ""
-        run_argv = [args.project_root, *args.git_args]
-        if staged_only:
-            run_argv = ["--staged", *run_argv]
-        if paths:
-            run_argv = ["--paths", ",".join(paths), *run_argv]
-        if full_verify:
-            run_argv = ["--full-verify", *run_argv]
-        if reviewed:
-            run_argv = ["--reviewed", *run_argv]
-        if quick:
-            run_argv = ["--quick", *run_argv]
-        if no_verify:
-            run_argv = ["--no-verify", *run_argv]
-        if no_async_gate:
-            run_argv = ["--no-async-gate", *run_argv]
-        if review_summary:
-            run_argv = ["--review-summary", review_summary, *run_argv]
-        raise SystemExit(commit.run(run_argv))
+        # Pass the raw CLI tail directly to commit.run. argparse
+        # REMAINDER + manual flag reconstruction made `--no-verify`
+        # swallow the project root as its inline reason (2026-08-06).
+        raise SystemExit(commit.run(sys.argv[2:]))
     elif args.operation == "rule-status":
         rule_status.set_rule_status(root, args.rule_name, args.status, args.reason)
     elif args.operation == "policy-scan":

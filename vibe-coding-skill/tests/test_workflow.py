@@ -13814,6 +13814,44 @@ class NoVerifyReasonAuditTests(unittest.TestCase):
         # `-m x` must be in cleaned (passed through to git commit)
         self.assertEqual(cleaned, ["proj", "-m", "x"])
 
+    def test_vibe_cli_no_verify_keeps_project_root(self) -> None:
+        """2026-08-06: vibe.py commit CLI swallowed project_root as reason."""
+        import subprocess
+        import sys as _sys
+        import tempfile
+        from pathlib import Path
+        import init_project
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp)
+            init_project.init_project(str(proj), "web")
+            subprocess.run(["git", "init", "-q"], cwd=str(proj), check=True)
+            subprocess.run(["git", "config", "user.email", "t@e"], cwd=str(proj), check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=str(proj), check=True)
+            (proj / "new.txt").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "-A"], cwd=str(proj), check=True)
+
+            skill_root = Path(__file__).resolve().parents[1]
+            vibe_script = skill_root / "scripts" / "vibe.py"
+            result = subprocess.run(
+                [
+                    _sys.executable, str(vibe_script),
+                    "commit", str(proj),
+                    "--no-verify", "cli-root-swallow-regression",
+                    "-m", "bypass",
+                ],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(
+                result.returncode, 0,
+                msg=result.stdout + "\n" + result.stderr,
+            )
+            log = subprocess.run(
+                ["git", "log", "-1", "--format=%B"],
+                cwd=str(proj), capture_output=True, text=True, check=True,
+            ).stdout
+            self.assertIn("Vibe-Commit: no-verify: cli-root-swallow-regression", log)
+
 
 class ReviewMarkerTTLTests(unittest.TestCase):
     """Cover the 2026-07-12b step 2 marker TTL upgrade.
