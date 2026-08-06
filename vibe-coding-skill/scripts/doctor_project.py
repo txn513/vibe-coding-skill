@@ -13,6 +13,7 @@ from pathlib import Path
 from common import (
     RULE_STATUSES,
     assess_context_freshness,
+    candidate_terminal_status_search,
     project_context_digest,
     project_rule_status,
     spec_digest,
@@ -1209,10 +1210,7 @@ def _check_skill_candidate_archive_discipline(project_root: str, warnings: list[
                 text = handle.read(4000)
         except OSError:
             continue
-        if re.search(
-            r"状态[:：]\s*(?:accepted|rejected|已采纳|已拒绝|已实施|archived)",
-            text, re.IGNORECASE,
-        ) or re.search(r"已归档|batch closed", text, re.IGNORECASE):
+        if candidate_terminal_status_search(text):
             decided.append(entry)
     if decided:
         warnings.append(

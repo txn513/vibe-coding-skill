@@ -28,6 +28,8 @@ import os
 import re
 from collections import Counter
 
+from common import candidate_terminal_status_search
+
 from common import atomic_write
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -153,10 +155,7 @@ def _list_candidate_files(agents_dir: str) -> list[str]:
                         _text = _fp.read(4000)
                 except OSError:
                     _text = ""
-                if re.search(
-                    r"已归档|batch closed|状态[:：]\s*(accepted|rejected|已采纳|已拒绝|已实施|archived)",
-                    _text, re.IGNORECASE,
-                ):
+                if candidate_terminal_status_search(_text):
                     continue
                 found.append(full)
 

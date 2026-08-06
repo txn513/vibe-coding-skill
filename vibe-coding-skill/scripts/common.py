@@ -16,6 +16,38 @@ from pathlib import Path
 RULE_STATUSES = {"proposed", "adopted", "deprecated"}
 CONTEXT_STALE_AFTER = timedelta(days=7)
 
+# Shared terminal-state semantics for skill-upgrade candidates.
+# upgrade_signals and doctor_project must agree on which status lines
+# mean "already decided" so closed docs stop being re-surfaced.
+CANDIDATE_TERMINAL_WORDS = (
+    "accepted",
+    "rejected",
+    "archived",
+    "已归档",
+    "batch closed",
+    "已采纳",
+    "已拒绝",
+    "已实施",
+    "已修复",
+    "已闭环",
+)
+CANDIDATE_TERMINAL_STATUS_RE = re.compile(
+    r"^>\s*\*{0,2}\s*状态\s*\*{0,2}\s*[:：][^\n]*?(?:"
+    + "|".join(re.escape(word) for word in CANDIDATE_TERMINAL_WORDS)
+    + r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def candidate_terminal_status_search(text: str) -> bool:
+    """True when a candidate doc's status line reached a terminal word.
+
+    Fenced code examples are stripped first so quoted terminal words in
+    illustrative snippets do not trigger archive/skip logic.
+    """
+    without_code = re.sub(r"`{3,}[^\n]*\n[\s\S]*?`{3,}", "", text)
+    return bool(CANDIDATE_TERMINAL_STATUS_RE.search(without_code))
+
 
 def validate_artifact_name(name: str, label: str = "名称") -> str:
     """Reject path traversal and names unsafe for generated filenames."""

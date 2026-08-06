@@ -11211,6 +11211,40 @@ class DoctorCandidateArchiveDisciplineTests(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
 
+    def test_doctor_warns_prefixed_terminal_status(self) -> None:
+        """2026-08-06: ✅ 已修复 / adopted — 已实施 must count as terminal."""
+        import doctor_project
+        for entry, body in [
+            ("skill-candidate-fixed.md", "# Fixed\n\n> **状态**: ✅ 已修复（Skill 9ad115d）\n"),
+            ("skill-candidate-adopted.md", "# Adopted\n\n> **状态**: adopted — 已实施（Skill 63002d0）\n"),
+        ]:
+            (self.project / ".agents" / "skill-upgrade-candidates" / entry).write_text(
+                body, encoding="utf-8",
+            )
+        warnings: list[str] = []
+        doctor_project._check_skill_candidate_archive_discipline(
+            str(self.project), warnings,
+        )
+        self.assertTrue(
+            any("候选已标记终态" in w for w in warnings),
+            f"expected archive warning, got {warnings[:2]}",
+        )
+
+    def test_doctor_ignores_terminal_words_in_code_example(self) -> None:
+        """Terminal words inside code blocks should not flag pending docs."""
+        import doctor_project
+        (self.project / ".agents" / "skill-upgrade-candidates" /
+         "skill-candidate-pending.md").write_text(
+            "# Pending\n\n> 状态: proposed\n\n"
+            "```text\n> 状态: 已实施\n```\n",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._check_skill_candidate_archive_discipline(
+            str(self.project), warnings,
+        )
+        self.assertEqual(warnings, [])
+
 
 class DoctorEvidenceFreshnessCapTests(unittest.TestCase):
     """Cover the 2026-08-05 O(N) subprocess performance cap.
@@ -13154,7 +13188,7 @@ class UpgradeSignalsTerminalStateTests(unittest.TestCase):
         )
         # Terminal candidate -> skipped
         (cand / "skill-candidate-done.md").write_text(
-            "# Done candidate\n\n## 管理员反馈\n\n### 候选 — 状态: 已拒绝\n",
+            "# Done candidate\n\n> 状态: 已拒绝\n",
             encoding="utf-8",
         )
         # Real pending candidate -> included
@@ -13166,6 +13200,38 @@ class UpgradeSignalsTerminalStateTests(unittest.TestCase):
         self.assertIn("skill-candidate-pending.md", names)
         self.assertNotIn("SKILL-CANDIDATES-SUMMARY-20260805.md", names)
         self.assertNotIn("skill-candidate-done.md", names)
+
+    def test_skips_status_line_with_prefix_and_fixed_word(self) -> None:
+        """2026-08-06: terminal words may follow ✅ / adopted prefixes."""
+        import upgrade_signals
+        cand = self.agents / "skill-upgrade-candidates"
+        cand.mkdir()
+        (cand / "skill-candidate-fixed.md").write_text(
+            "# Fixed\n\n> **状态**: ✅ 已修复（Skill 9ad115d）\n",
+            encoding="utf-8",
+        )
+        (cand / "skill-candidate-adopted.md").write_text(
+            "# Adopted\n\n> **状态**: adopted — 已实施（Skill 63002d0）\n",
+            encoding="utf-8",
+        )
+        files = upgrade_signals._list_candidate_files(str(self.agents))
+        names = [f.split("/")[-1] for f in files]
+        self.assertNotIn("skill-candidate-fixed.md", names)
+        self.assertNotIn("skill-candidate-adopted.md", names)
+
+    def test_code_example_terminal_words_do_not_skip_pending(self) -> None:
+        """Terminal words in a code example must not count as status."""
+        import upgrade_signals
+        cand = self.agents / "skill-upgrade-candidates"
+        cand.mkdir()
+        (cand / "skill-candidate-pending-with-example.md").write_text(
+            "# Pending\n\n> 状态: proposed\n\n"
+            "```text\n> 状态: 已实施\n```\n",
+            encoding="utf-8",
+        )
+        files = upgrade_signals._list_candidate_files(str(self.agents))
+        names = [f.split("/")[-1] for f in files]
+        self.assertIn("skill-candidate-pending-with-example.md", names)
 
 
 class RetroUpgradeCandidateScannerTests(unittest.TestCase):
