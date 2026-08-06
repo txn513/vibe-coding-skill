@@ -733,6 +733,44 @@ class WorkflowTests(unittest.TestCase):
             )
         self.assertNotIn("幽灵证据防护", output.getvalue())
 
+    def test_evidence_warns_ui_ac_without_ui_evidence(self) -> None:
+        """2026-08-06: UI AC backed only by backend output should warn."""
+        self.write_spec(status="in-progress")
+        spec_path = self.project / ".agents" / "specs" / "example.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8").replace(
+                "1. 给定合法输入时返回预期结果",
+                "1. 用户点击按钮后页面显示结果",
+            ),
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "后端 pytest 全部通过",
+            )
+        self.assertIn("UI/前端行为", output.getvalue())
+
+    def test_evidence_no_ui_warning_with_ui_evidence(self) -> None:
+        """UI AC backed by browser/playwright evidence should not warn."""
+        self.write_spec(status="in-progress")
+        spec_path = self.project / ".agents" / "specs" / "example.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8").replace(
+                "1. 给定合法输入时返回预期结果",
+                "1. 用户点击按钮后页面显示结果",
+            ),
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "playwright 点击按钮后截图显示页面结果",
+            )
+        self.assertNotIn("UI/前端行为", output.getvalue())
+
     def test_out_of_scope_items_must_be_tagged(self) -> None:
         content = VALID_SPEC.format(status="review").replace(
             "- [abandoned] 不修改无关模块",

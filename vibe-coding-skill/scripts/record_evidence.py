@@ -132,6 +132,38 @@ def _check_ghost_test_refs(project_root: str, evidence: str) -> None:
         print()
 
 
+def _check_ui_evidence_mismatch(spec_content: str, evidence: str) -> None:
+    """2026-08-06: UI ACs need user-visible evidence, not backend-only output."""
+    ac_match = re.search(
+        r"##\s*(?:验收标准|Acceptance Criteria)[\s\S]*?(?=\n##\s|\Z)",
+        spec_content,
+        re.IGNORECASE,
+    )
+    if not ac_match:
+        return
+    ac_text = ac_match.group(0)
+    ui_ac = re.search(
+        r"UI|界面|页面|前端|点击|显示|渲染|交互|弹窗|表单|按钮|"
+        r"列表|视图|screenshot|playwright|browser",
+        ac_text,
+        re.IGNORECASE,
+    )
+    if not ui_ac:
+        return
+    ui_evidence = re.search(
+        r"截图|screenshot|playwright|browser|浏览器|页面|DOM|window|"
+        r"viewport|element|locator|click|cy\.|page\.|渲染|显示|UI",
+        evidence,
+        re.IGNORECASE,
+    )
+    if ui_evidence:
+        return
+    print("⚠️  AC 声明 UI/前端行为，但 evidence 未出现 UI 证据信号（截图/playwright/浏览器/页面/DOM 等）:")
+    print("   建议: 补充用户可感知的 UI 证据，不要用后端 curl/pytest 输出代替 UI 行为验证。")
+    print("<!-- vibe:evidence_ui_mismatch: advisory -->")
+    print()
+
+
 def record_evidence(
     project_root: str,
     spec_name: str,
@@ -202,6 +234,8 @@ def record_evidence(
     # only shows pytest pass, remind agent to test the real trigger path
     if evidence and phase == "verify":
         _check_trigger_path_coverage(spec_content, evidence)
+    if evidence:
+        _check_ui_evidence_mismatch(spec_content, evidence)
 
     status_match = re.search(r">\s*状态:\s*(\S+)", spec_content)
     status = status_match.group(1) if status_match else "draft"
