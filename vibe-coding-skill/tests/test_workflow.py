@@ -698,6 +698,41 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("缺少验收标准引用", output.getvalue())
         self.assertIn("AC1, AC2, AC3", output.getvalue())
 
+    def test_evidence_warns_on_ghost_test_name_ref(self) -> None:
+        """2026-08-06: backticked test refs missing from project are warned."""
+        self.write_spec(status="in-progress")
+        (self.project / "tests").mkdir(exist_ok=True)
+        (self.project / "tests" / "test_x.py").write_text(
+            "def test_real_name():\n    pass\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "AC1: `test_real_name` + `test_missing_name`",
+            )
+        text = output.getvalue()
+        self.assertIn("幽灵证据防护", text)
+        self.assertIn("`test_missing_name`", text)
+        self.assertNotIn("`test_real_name` 未", text)
+
+    def test_evidence_no_warning_when_test_name_exists(self) -> None:
+        """A real backticked test ref should not trigger the ghost advisory."""
+        self.write_spec(status="in-progress")
+        (self.project / "tests").mkdir(exist_ok=True)
+        (self.project / "tests" / "test_x.py").write_text(
+            "def test_real_name():\n    pass\n",
+            encoding="utf-8",
+        )
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "AC1: `test_real_name`",
+            )
+        self.assertNotIn("幽灵证据防护", output.getvalue())
+
     def test_out_of_scope_items_must_be_tagged(self) -> None:
         content = VALID_SPEC.format(status="review").replace(
             "- [abandoned] 不修改无关模块",
@@ -6630,6 +6665,35 @@ class ReviewSummaryGateTests(unittest.TestCase):
         ).stdout
         self.assertIn("Sibling-Bug-Scan:", log)
 
+    def test_sibling_scan_lines_are_not_line_ref_entries(self) -> None:
+        """2026-08-06: Sibling-Bug-Scan meta lines must not need line refs."""
+        import commit, io, contextlib
+        (self.project / "new.py").write_text("x = 1\n", encoding="utf-8")
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as f:
+            f.write("step1")
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary=(
+                    "new.py: L1 修复问题\n"
+                    "Sibling-Bug-Scan: grep -rn pattern src/ → 2 处，无同类\n"
+                    "同类问题：grep -rn pattern src/ → 2 处，无同类"
+                ),
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 0, f"expected pass, got rc={rc}\n{out[:2000]}")
+        self.assertNotIn("缺少行号", out)
+
 
     def test_missing_line_ref_error_shows_entry_index(self) -> None:
         # 2026-08-05 #3: gate error should tell the agent WHICH entry
@@ -9554,6 +9618,39 @@ class AdvanceChecklistTests(unittest.TestCase):
         # require_verify=False for draft transition (it's not relevant yet)
         self.assertNotIn("证据缺失", out)
         self.assertNotIn("<!-- vibe:advance_checklist:", out)
+
+    def test_fund_spec_plan_eval_rounds_hint(self) -> None:
+        """2026-08-06: fund spec needs >=2 plan eval rounds before in-progress."""
+        self._write_spec("spec-ready", "medium")
+        spec_path = self.project / ".agents" / "specs" / "demo.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
+            encoding="utf-8",
+        )
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertIn("至少 2 轮独立方案评估", out)
+        self.assertIn("review-<spec>-plan", out)
+
+    def test_fund_spec_two_plan_reviews_no_hint(self) -> None:
+        """Two plan evaluation review files satisfy the advisory."""
+        self._write_spec("spec-ready", "medium")
+        spec_path = self.project / ".agents" / "specs" / "demo.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
+            encoding="utf-8",
+        )
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text("v1\n", encoding="utf-8")
+        (reviews_dir / "review-demo-plan-v2.md").write_text("v2\n", encoding="utf-8")
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertNotIn("至少 2 轮独立方案评估", out)
+
+    def test_non_fund_spec_no_plan_eval_hint(self) -> None:
+        """Non-fund specs should not get the fund evaluation hint."""
+        self._write_spec("spec-ready", "medium")
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertNotIn("至少 2 轮独立方案评估", out)
 
 
 class AdvanceChecklistBugSpecTests(unittest.TestCase):

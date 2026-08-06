@@ -1327,6 +1327,7 @@ def commit(
         _NON_FILE_TITLE_PATTERNS = re.compile(
             r"^(?:"
             r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
+            r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling|"
             r"Verify|Review|Bypass|Hotfix"
             r")(?:[\s\u4e00-\u9fff(:：])",
             re.UNICODE | re.IGNORECASE,

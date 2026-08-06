@@ -84,6 +84,54 @@ def _check_trigger_path_coverage(spec_content: str, evidence: str) -> None:
         print()
 
 
+def _check_ghost_test_refs(project_root: str, evidence: str) -> None:
+    """2026-08-06: backticked `test_*` refs in evidence must exist."""
+    names = sorted({
+        m.strip("`")
+        for m in re.findall(r"`test_[A-Za-z0-9_]+`", evidence)
+    })
+    if not names:
+        return
+    skip_dirs = {
+        ".git", ".venv", "venv", "node_modules", "__pycache__",
+        "dist", "build", ".tox",
+    }
+    py_files = []
+    for dirpath, dirnames, filenames in os.walk(project_root):
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in skip_dirs and not d.startswith(".")
+        ]
+        py_files.extend(
+            os.path.join(dirpath, f)
+            for f in filenames
+            if f.endswith(".py")
+        )
+    if not py_files:
+        return
+    defined = set()
+    for path in py_files:
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as handle:
+                defined.update(
+                    re.findall(
+                        r"^def\s+(test_[A-Za-z0-9_]+)",
+                        handle.read(),
+                        re.MULTILINE,
+                    )
+                )
+        except OSError:
+            continue
+    missing = [name for name in names if name not in defined]
+    if missing:
+        print("⚠️  evidence 引用了不存在的测试名（幽灵证据防护，2026-08-06）:")
+        for name in missing:
+            print(f"   - `{name}` 未在项目 .py 文件中找到 `def {name}`")
+        print("   建议: grep 验证测试名真实存在；如果测试已改名/删除，请同步修正 evidence 引用。")
+        print(f"<!-- vibe:evidence_ghost_test_refs: missing={','.join(missing)} -->")
+        print()
+
+
 def record_evidence(
     project_root: str,
     spec_name: str,
@@ -140,6 +188,7 @@ def record_evidence(
             print("⚠️  evidence 描述缺少执行输出标记 (exit code/测试结果)。")
             print("   建议: 包含实际执行输出而非仅代码逻辑推断。")
             print()
+        _check_ghost_test_refs(project_root, evidence)
 
     spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
     if not os.path.exists(spec_file):

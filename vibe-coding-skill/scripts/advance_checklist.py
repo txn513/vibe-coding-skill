@@ -35,6 +35,13 @@ _PHASE_TO_ROLE = {
 }
 
 
+FUND_SPEC_KEYWORDS = re.compile(
+    r"积分|余额|充值|扣费|迁移|删除|价格|支付|退款|"
+    r"credit|balance|refund|payment|price",
+    re.IGNORECASE,
+)
+
+
 def _evidence_file(project_root: str, spec_name: str, phase: str) -> str:
     return os.path.join(
         project_root, ".agents", "evidence", spec_name, f"{phase}.md"
@@ -204,6 +211,37 @@ def _check_plan_digest(
     return (
         f"advance 前确认: 实施计划 (.agents/plans/{spec_name}.md) 摘要已过期，"
         f"重新生成后再 advance（`vibe plan <project_root> {spec_name}`）"
+    )
+
+
+def _check_fund_spec_plan_eval_rounds(
+    project_root: str,
+    spec_name: str,
+    spec_content: str,
+    target_status: str,
+) -> str | None:
+    """2026-08-06: fund-related specs should have >=2 plan evaluation rounds."""
+    if target_status != "in-progress":
+        return None
+    if not FUND_SPEC_KEYWORDS.search(spec_content):
+        return None
+    risk_match = re.search(r">\s*风险:\s*(low|medium|high)", spec_content)
+    if risk_match and risk_match.group(1) == "low":
+        return None
+    reviews_dir = os.path.join(project_root, ".agents", "reviews")
+    rounds = 0
+    if os.path.isdir(reviews_dir):
+        prefix = f"review-{spec_name.lower()}-plan"
+        for filename in os.listdir(reviews_dir):
+            lowered = filename.lower()
+            if lowered.startswith(prefix) or f"-plan-v" in lowered:
+                rounds += 1
+    if rounds >= 2:
+        return None
+    return (
+        f"资金类 spec（积分/余额/扣费/支付/退款等）进入 in-progress 前建议至少 2 轮独立方案评估；"
+        f"当前识别到 {rounds} 个 {spec_name} plan 评估记录。"
+        f"若已评估请确认文件命名含 review-<spec>-plan，避免遗漏。"
     )
 
 
@@ -616,6 +654,13 @@ def build_advance_checklist(
     # 11. Impact analysis table (Rule 44): modification specs.
     hint = _check_impact_analysis_table(
         spec_content, target_status,
+    )
+    if hint:
+        hints.append(hint)
+
+    # 12. Fund-related plan evaluation depth (2026-08-06).
+    hint = _check_fund_spec_plan_eval_rounds(
+        project_root, spec_name, spec_content, target_status,
     )
     if hint:
         hints.append(hint)
