@@ -217,7 +217,7 @@ def suggested_mini_paragraph(
 
 _ACTION_ITEM_RE = re.compile(
     r"^\s*[-*]\s+"
-    r"\[(?P<state>\s|active:|deferred:|superseded:)"
+    r"\[(?P<state>\s|active:|follow-up:|deferred:|superseded:)"
     r"(?P<rest>[^\]]*)\]"
     r"(?P<text>.*)$"
 )
@@ -265,6 +265,8 @@ def _iter_action_items(content: str) -> list[tuple[str, str]]:
             state = "open"
         elif state_token == "active:":
             state = "active"
+        elif state_token == "follow-up:":
+            state = "follow-up"
         elif state_token == "deferred:":
             state = "deferred"
         elif state_token == "superseded:":
@@ -364,9 +366,10 @@ def format_stale_items(items: list[ActionItem]) -> str:
     for idx, item in enumerate(items, start=1):
         lines.append(f"   [{idx}] {item.retro_name}: {item.text}")
         lines.append(
-            "       → 升级为 [active: <rule-id>] / [deferred: <reason>] / [superseded: <id>]"
+            "       → 升级为 [active: <spec-id>]（或 [follow-up: <spec-id>]）/"
+            "[deferred: <reason>] / [superseded: <id>]"
         )
-    lines.append("")
+        lines.append("")
     lines.append("Rule 60 要求: 行动项必须达到 terminal state，不可停留在 `[ ]`。")
     return "\n".join(lines)
 

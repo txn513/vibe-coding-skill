@@ -677,6 +677,7 @@ def doctor(project_root: str) -> dict:
     _audit_policy_sources(Path(project_root), issues, warnings)
     _audit_context_freshness(Path(project_root), warnings)
     _audit_retro_gap_candidates(project_root, warnings)
+    _audit_retro_followup_review(project_root, warnings)
     _check_skill_candidate_archive_discipline(project_root, warnings)
     _audit_evidence_commit_freshness(project_root, warnings)
     _audit_reproduction_runtime_present(project_root, warnings)
@@ -1125,6 +1126,12 @@ def _smoke_commands(project_root: str) -> list[dict] | None:
 
 
 
+_ACTIONABLE_GAP_RE = re.compile(
+    r"^\s*[-*]\s+\[(?:\s|active:|follow-up:|deferred:)[^\]]*\]",
+    re.IGNORECASE,
+)
+
+
 def _audit_retro_gap_candidates(project_root, warnings):
     """P2 advisory: surface retro gap candidates as a doctor warning.
 
@@ -1174,7 +1181,7 @@ def _audit_retro_gap_candidates(project_root, warnings):
                 pass
         for _title, body, _ in _rgs._iter_gap_sections(content):
             for line in body.splitlines():
-                if line.lstrip().startswith(("-", "*")):
+                if _ACTIONABLE_GAP_RE.match(line):
                     if is_recent:
                         recent_total += 1
                     else:
@@ -1185,6 +1192,52 @@ def _audit_retro_gap_candidates(project_root, warnings):
         if old_total > 0:
             msg += f" + {old_total} 个历史 gap（30 天前，不逐一确认）"
         warnings.append(msg
+        )
+
+
+def _audit_retro_followup_review(project_root: str, warnings: list[str]) -> None:
+    """2026-08-06: follow-up/deferred retro items need periodic review."""
+    retros_dir = os.path.join(project_root, ".agents", "retros")
+    if not os.path.isdir(retros_dir):
+        return
+    import retro_gap_scan as _rgs
+    missing_specs: set[str] = set()
+    stale_deferred = 0
+    for entry in sorted(os.listdir(retros_dir)):
+        if not entry.endswith(".md"):
+            continue
+        path = os.path.join(retros_dir, entry)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read()
+        except OSError:
+            continue
+        age_days = (time.time() - os.path.getmtime(path)) / 86400
+        for line in content.splitlines():
+            match = _rgs._ACTION_ITEM_RE.match(line)
+            if not match:
+                continue
+            state = match.group("state").strip().lower().rstrip(":")
+            payload = match.group("rest").strip()
+            if state in {"active", "follow-up"} and payload:
+                spec_path = os.path.join(
+                    project_root, ".agents", "specs", f"{payload}.md"
+                )
+                if not os.path.exists(spec_path):
+                    missing_specs.add(payload)
+            elif state == "deferred" and age_days > 90:
+                stale_deferred += 1
+    if missing_specs:
+        preview = ", ".join(sorted(missing_specs)[:5])
+        more = f" (+{len(missing_specs) - 5})" if len(missing_specs) > 5 else ""
+        warnings.append(
+            f"{len(missing_specs)} 条 retro follow-up/active 条目引用的 spec 不存在"
+            f"（{preview}{more}）— 建 spec 或改 [deferred:]/[superseded:]"
+        )
+    if stale_deferred:
+        warnings.append(
+            f"{stale_deferred} 条 retro deferred 条目超过 90 天未复盘"
+            " — 检查原因是否过时，推进或关闭"
         )
 
 

@@ -154,7 +154,7 @@
 ```
 
 **tag 四选一**:
-- `[active: <spec-id>]` → 已建 / 待建 follow-up spec
+- `[active: <spec-id>]` → 已建 / 待建 follow-up spec（等价别名 `[follow-up: <spec-id>]`）
 - `[deferred: <触发条件>]` → 推迟, 触发条件必明示
 - `[superseded: <replaced-by>]` → 被哪个 spec / commit 替代
 - `[永不: <justification>]` → 明确放弃 + 理由
@@ -166,6 +166,7 @@
 ### 示例
 
 - [active: fix-parser-bug] (项目级) parser 在空输入时崩溃 → 已建 spec, 待 advance
+- [follow-up: fix-parser-bug] (项目级) 同上等价写法, 解析器兼容
 - [deferred: next spec cycle] (项目级) 性能优化 → 等当前 batch 完成后启动
 - [superseded: 62603de] (skill 级) doctor parser 扩展 keywords → 已合并到 Skill
 - [永不: 业务上不需要] (项目级) 支持 IE11 → 明确放弃

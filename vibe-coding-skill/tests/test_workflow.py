@@ -6981,6 +6981,7 @@ class Rule60RetroActionItemStateMachineTests(unittest.TestCase):
             "old",
             [
                 "- [active: rule-59] promoted",
+                "- [follow-up: rule-59-alias] promoted alias",
                 "- [deferred: waiting on next spec] parked",
                 "- [superseded: rule-60] replaced",
             ],
@@ -7439,6 +7440,77 @@ class DoctorStaleRetroActionItemsTests(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("3 retro action item", warnings[0])
 
+
+class DoctorRetroGapFollowupTests(unittest.TestCase):
+    """Cover 2026-08-06: gap stats and follow-up review semantics."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        self.retros = self.project / ".agents" / "retros"
+        self.retros.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_gap_stats_only_count_actionable_items(self) -> None:
+        import doctor_project
+        (self.retros / "r1.md").write_text(
+            "# r1\n\n## 开放 gap\n\n"
+            "- [ ] open item\n"
+            "- [active: spec-a] active\n"
+            "- [follow-up: spec-b] follow\n"
+            "- [deferred: reason] parked\n"
+            "- [superseded: spec-c] done\n"
+            "- 观察类描述\n",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._audit_retro_gap_candidates(str(self.project), warnings)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("retro gap 候选 4 个未确认", warnings[0])
+
+    def test_followup_missing_spec_warns(self) -> None:
+        import doctor_project
+        (self.project / ".agents" / "specs" / "present-spec.md").write_text(
+            "# present-spec\n\n> 状态: draft\n",
+            encoding="utf-8",
+        )
+        (self.retros / "r2.md").write_text(
+            "# r2\n\n## 行动项\n\n"
+            "- [follow-up: missing-spec] needs work\n"
+            "- [active: present-spec] already exists\n",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._audit_retro_followup_review(str(self.project), warnings)
+        self.assertTrue(
+            any("missing-spec" in w for w in warnings),
+            warnings,
+        )
+        self.assertFalse(
+            any("present-spec" in w and "不存在" in w for w in warnings),
+            warnings,
+        )
+
+    def test_deferred_older_than_90_days_warns(self) -> None:
+        import doctor_project
+        import os as _os
+        import time as _time
+        path = self.retros / "old.md"
+        path.write_text(
+            "# old\n\n## 行动项\n\n- [deferred: waiting] parked\n",
+            encoding="utf-8",
+        )
+        old = _time.time() - 91 * 86400
+        _os.utime(path, (old, old))
+        warnings: list[str] = []
+        doctor_project._audit_retro_followup_review(str(self.project), warnings)
+        self.assertTrue(
+            any("超过 90 天" in w for w in warnings),
+            warnings,
+        )
 
 
 class SkillUpgradeCommandTests(unittest.TestCase):
