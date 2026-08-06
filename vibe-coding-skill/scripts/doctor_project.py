@@ -50,6 +50,48 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 
 
+RISK_ALIASES = {
+    "medium-high": "medium",
+    "high-medium": "high",
+    "low-medium": "low",
+    "medium-low": "medium",
+}
+
+
+def _looks_like_spec_ref(value: str) -> bool:
+    """Conservative check: plausible spec name, not free-text/status noise."""
+    if not value or len(value) < 3:
+        return False
+    if re.search(r"[\u4e00-\u9fff\s:：,，;；（）()]", value):
+        return False
+    return bool(
+        re.fullmatch(r"[A-Za-z][A-Za-z0-9._-]*", value)
+        and re.search(r"[a-z]", value)
+    )
+
+
+def _regression_source_resolves(project_root: str, regression: str) -> bool:
+    """Accept spec, inbox, rule, or free-text regression sources."""
+    if os.path.exists(
+        os.path.join(project_root, ".agents", "specs", f"{regression}.md")
+    ):
+        return True
+    bug_inbox = os.path.join(project_root, ".agents", "bug-inbox.md")
+    if regression.lower() in {"bug-inbox", "bug_inbox", "inbox", "bug inbox"}:
+        return os.path.exists(bug_inbox)
+    if regression.startswith(("project-rule", "rule-", "P-", "R-")):
+        return True
+    if re.search(r"\s|[:：,，;；\-—]", regression):
+        return True  # free-text source description
+    rules_dir = os.path.join(project_root, ".agents", "rules")
+    if os.path.isdir(rules_dir):
+        lowered = regression.lower()
+        for filename in os.listdir(rules_dir):
+            if filename.lower().startswith(lowered) or lowered in filename.lower():
+                return True
+    return False
+
+
 def _read_project_skill_version(project_root: str) -> str:
     """Return the Skill version recorded in the project's .agents/.
 
@@ -675,7 +717,16 @@ def doctor(project_root: str) -> dict:
             name = filename[:-3]
             metadata = spec_metadata(content)
             if metadata["risk"] not in workflow["risk_profiles"]:
-                issues.append(f"{name}: unknown risk {metadata['risk']}")
+                alias = RISK_ALIASES.get(metadata["risk"])
+                if alias and alias in workflow["risk_profiles"]:
+                    warnings.append(
+                        f"{name}: risk '{metadata['risk']}' is a legacy alias; "
+                        f"normalize to '{alias}' (advisory)"
+                    )
+                else:
+                    warnings.append(
+                        f"{name}: unknown risk '{metadata['risk']}' (advisory)"
+                    )
             if metadata.get("risk_confirmation") != "confirmed":
                 warnings.append(f"{name}: risk requires confirmation")
             # Rule 47: spec frontmatter should carry a Prompt version.
@@ -705,18 +756,24 @@ def doctor(project_root: str) -> dict:
                     adjacent_stats["skipped"] += stats["skipped"]
             for dependency in metadata["dependencies"]:
                 dependency_path = os.path.join(specs_dir, f"{dependency}.md")
-                if not os.path.exists(dependency_path):
-                    issues.append(f"{name}: missing dependency {dependency}")
+                if not os.path.exists(dependency_path) and _looks_like_spec_ref(dependency):
+                    warnings.append(
+                        f"{name}: missing dependency {dependency} "
+                        "(verify this is a spec name; advisory)"
+                    )
             regression = metadata.get("regression_from", "")
             if regression:
                 regression_path = os.path.join(specs_dir, f"{regression}.md")
-                if not os.path.exists(regression_path):
-                    issues.append(f"{name}: regression source spec {regression} not found")
-                else:
+                if os.path.exists(regression_path):
                     with open(regression_path, encoding="utf-8") as rh:
                         reg_status = re.search(r">\s*状态:\s*(\S+)", rh.read())
                     if reg_status and reg_status.group(1) != "done":
                         warnings.append(f"{name}: regression source {regression} is not marked done")
+                elif not _regression_source_resolves(project_root, regression):
+                    warnings.append(
+                        f"{name}: regression source {regression} not found "
+                        "(verify source reference; advisory)"
+                    )
             # Rule 57: read-path impact type annotation advisory.
             _audit_read_path_impact(name, content, warnings)
 

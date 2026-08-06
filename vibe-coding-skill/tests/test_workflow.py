@@ -2193,6 +2193,74 @@ class DoctorAuxiliaryTests(unittest.TestCase):
         self.assertEqual(aux_warnings, [])
 
 
+class DoctorSpecMetadataParsingTests(unittest.TestCase):
+    """Cover 2026-08-06: doctor must not treat free-text metadata as errors."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_spec(self, extra_meta: str) -> None:
+        spec = self.project / ".agents" / "specs" / "demo.md"
+        spec.write_text(
+            VALID_SPEC.format(status="done") + "\n" + extra_meta + "\n",
+            encoding="utf-8",
+        )
+
+    def test_legacy_risk_alias_is_warning_not_issue(self) -> None:
+        import doctor_project
+        self._write_spec("> 风险: medium-high")
+        result = doctor_project.doctor(str(self.project))
+        self.assertFalse(
+            any("unknown risk" in m and "medium-high" in m for m in result["issues"]),
+            result["issues"],
+        )
+        self.assertTrue(
+            any("legacy alias" in w and "medium" in w for w in result["warnings"]),
+            result["warnings"],
+        )
+
+    def test_natural_language_dependency_is_not_missing_spec(self) -> None:
+        import doctor_project
+        self._write_spec("> 依赖: P0 已全部 released")
+        result = doctor_project.doctor(str(self.project))
+        messages = result["issues"] + result["warnings"]
+        self.assertFalse(
+            any("missing dependency P0" in m for m in messages),
+            messages,
+        )
+
+    def test_regression_non_spec_sources_accepted(self) -> None:
+        import doctor_project
+        (self.project / ".agents" / "bug-inbox.md").write_text(
+            "# bug inbox\n",
+            encoding="utf-8",
+        )
+        self._write_spec("> 回归来源: bug-inbox")
+        result = doctor_project.doctor(str(self.project))
+        self.assertFalse(
+            any("regression source bug-inbox not found" in m for m in result["issues"] + result["warnings"]),
+            result["issues"] + result["warnings"],
+        )
+
+    def test_missing_plausible_dependency_is_advisory_warning(self) -> None:
+        import doctor_project
+        self._write_spec("> 依赖: missing-spec-abc")
+        result = doctor_project.doctor(str(self.project))
+        self.assertFalse(
+            any("missing dependency missing-spec-abc" in m for m in result["issues"]),
+            result["issues"],
+        )
+        self.assertTrue(
+            any("missing dependency missing-spec-abc" in w for w in result["warnings"]),
+            result["warnings"],
+        )
+
+
 class ArchiveStatusTests(unittest.TestCase):
     """Cover stale .agents/ artifact detection and explicit archive."""
 

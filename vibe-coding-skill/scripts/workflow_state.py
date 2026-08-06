@@ -245,12 +245,19 @@ def spec_metadata(content: str) -> dict:
     dependencies = []
     for item in field("依赖", "无").replace("，", ",").split(","):
         item = item.strip()
-        if not item or item == "无":
+        if not item or item.lower() in {"无", "无依赖", "none", "n/a"}:
             continue
         # Trim parenthetical status annotations: "foo (done)" → "foo"
         m = re.match(r"^(\S+?)\s*[（(].*$", item)
         if m:
             item = m.group(1)
+        # Trim trailing status phrases: "foo 已 done" / "foo 已全部 released"
+        item = re.sub(
+            r"\s*(?:已\s*)?(?:全部\s*)?(?:done|released|完成|上线|交付)\s*$",
+            "",
+            item,
+            flags=re.IGNORECASE,
+        ).strip()
         dependencies.append(item)
     return {
         "risk": field("风险", "medium"),
