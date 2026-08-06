@@ -960,10 +960,10 @@ class WorkflowTests(unittest.TestCase):
                     "quote",
                     "verify",
                     "passed",
-                    "--command",
-                    f"sh {probe}",
                     "--actor",
                     "tester",
+                    "--command",
+                    f"sh {probe}",
                 ],
                 capture_output=True,
                 text=True,
@@ -1943,8 +1943,9 @@ class DebuggerWrapperTests(unittest.TestCase):
             [sys.executable, str(self._wrapper()),
              str(proj), "demo", "reproduction",
              "pytest tests/test_x.py::test_bug FAILED",
+             "--actor", "debugger-bot", "--role", "debugger",
              "--command", "pytest", "tests/test_x.py::test_bug",
-             "--actor", "debugger-bot", "--role", "debugger"],
+             ],
             capture_output=True, text=True, timeout=15,
             env={**os.environ, "VIBE_SKILL_ROOT": str(self.suite / "vibe-coding-skill")},
         )
@@ -1969,8 +1970,9 @@ class DebuggerWrapperTests(unittest.TestCase):
             [sys.executable, str(self._wrapper()),
              str(proj), "demo", "fix-regression",
              "pytest tests/test_x.py::test_bug PASSED",
+             "--actor", "debugger-bot", "--role", "debugger",
              "--command", "pytest", "tests/test_x.py::test_bug",
-             "--actor", "debugger-bot", "--role", "debugger"],
+             ],
             capture_output=True, text=True, timeout=15,
             env={**os.environ, "VIBE_SKILL_ROOT": str(self.suite / "vibe-coding-skill")},
         )
@@ -2941,6 +2943,11 @@ _SPEC_CONTENT = """# {name}
 - [abandoned] 不重构已有模块
 - [abandoned] 不修改数据库 schema
 - [abandoned] 不改变现有 API 契约
+
+## Fix Scope
+
+- 修复位置: 待实现时填写
+- 有意不改的相邻位置: 无
 
 ## 验收标准 (Acceptance Criteria)
 
@@ -9562,7 +9569,14 @@ class AdvanceChecklistTests(unittest.TestCase):
     def test_no_hints_when_all_evidence_present(self) -> None:
         """With verify+release evidence AND valid plan, checklist is empty."""
         from common import spec_digest, project_context_digest
-        spec_content = (self.project / ".agents" / "specs" / "demo.md").read_text(encoding="utf-8")
+        spec_path = self.project / ".agents" / "specs" / "demo.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8")
+            .replace("不修改无关模块", "不涉及无关模块")
+            .replace("**修改文件**", "**变更文件**"),
+            encoding="utf-8",
+        )
+        spec_content = spec_path.read_text(encoding="utf-8")
         ev_dir = self.project / ".agents" / "evidence" / "demo"
         ev_dir.mkdir(parents=True, exist_ok=True)
         (ev_dir / "verify.md").write_text(
@@ -9578,6 +9592,12 @@ class AdvanceChecklistTests(unittest.TestCase):
         plans_dir.mkdir(parents=True, exist_ok=True)
         (plans_dir / "demo.md").write_text(
             f"# demo plan\n\n> 规格摘要: {spec_digest(spec_content)} | 上下文摘要: {project_context_digest(str(self.project))}\n",
+            encoding="utf-8",
+        )
+        changelogs_dir = self.project / ".agents" / "changelogs"
+        changelogs_dir.mkdir(parents=True, exist_ok=True)
+        (changelogs_dir / "CHANGELOG-demo.md").write_text(
+            "# demo\n",
             encoding="utf-8",
         )
         out = self._hint("done")
@@ -10556,8 +10576,8 @@ class EvidenceCommitFreshnessDoctorTests(unittest.TestCase):
                 r = subprocess.CompletedProcess(cmd, 0, "", "")
                 if "rev-parse" in cmd and "HEAD" in cmd:
                     r.stdout = "ffffffff\n"
-                elif "cat-file" in cmd:
-                    r.stdout = "commit\n"  # aaaaaaa still exists
+                elif "cat-file" in cmd and "--batch-check" in cmd:
+                    r.stdout = "aaaaaaa commit 100\n"  # aaaaaaa still exists
                 elif "rev-list" in cmd and "--count" in cmd:
                     r.stdout = "3\n"  # 3 commits on top of aaaaaaa
                 return r
@@ -10591,8 +10611,11 @@ class EvidenceCommitFreshnessDoctorTests(unittest.TestCase):
                 r = subprocess.CompletedProcess(cmd, 0, "", "")
                 if "rev-parse" in cmd and "HEAD" in cmd:
                     r.stdout = "deadbeef\n"
-                elif "cat-file" in cmd:
-                    r.stdout = "commit\n"
+                elif "cat-file" in cmd and "--batch-check" in cmd:
+                    r.stdout = "".join(
+                        f"{sha} commit 100\n"
+                        for sha in kw.get("input", "").split()
+                    )
                 elif "rev-list" in cmd and "--count" in cmd:
                     r.stdout = "1\n"
                 return r

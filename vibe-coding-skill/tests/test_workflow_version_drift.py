@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
@@ -47,7 +48,7 @@ class SkillVersionDriftTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def _commit(self, msg: str, paths: list[str] | None = None) -> None:
+    def _commit(self, msg: str, paths: Optional[list[str]] = None) -> None:
         if paths:
             subprocess.run(
                 ["git", "-C", str(self.repo), "add", "--", *paths],
