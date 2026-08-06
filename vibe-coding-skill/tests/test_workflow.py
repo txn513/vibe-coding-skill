@@ -7486,7 +7486,8 @@ class DoctorRetroGapFollowupTests(unittest.TestCase):
         warnings: list[str] = []
         doctor_project._audit_retro_gap_candidates(str(self.project), warnings)
         self.assertEqual(len(warnings), 1)
-        self.assertIn("retro gap 候选 4 个未确认", warnings[0])
+        self.assertIn("retro gap 候选 3 个未确认", warnings[0])
+        self.assertNotIn("deferred", warnings[0])
 
     def test_followup_missing_spec_warns(self) -> None:
         import doctor_project

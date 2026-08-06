@@ -1127,7 +1127,7 @@ def _smoke_commands(project_root: str) -> list[dict] | None:
 
 
 _ACTIONABLE_GAP_RE = re.compile(
-    r"^\s*[-*]\s+\[(?:\s|active:|follow-up:|deferred:)[^\]]*\]",
+    r"^\s*[-*]\s+\[(?:\s|active:|follow-up:)[^\]]*\]",
     re.IGNORECASE,
 )
 
