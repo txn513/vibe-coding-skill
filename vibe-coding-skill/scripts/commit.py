@@ -972,6 +972,28 @@ def _is_git_repo(project_root: str) -> bool:
     return rc == 0
 
 
+def _resolve_commit_editmsg_path(project_root: str) -> str:
+    """Resolve COMMIT_EDITMSG through git for subdir/worktree repos.
+
+    Hard-coding project_root/.git/COMMIT_EDITMSG breaks when project_root
+    is a subdirectory of the git repo (the real .git lives in a parent).
+    """
+    try:
+        import subprocess as _sp
+        result = _sp.run(
+            ["git", "-C", project_root, "rev-parse", "--git-path", "COMMIT_EDITMSG"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            git_path = result.stdout.strip()
+            if os.path.isabs(git_path):
+                return git_path
+            return os.path.normpath(os.path.join(project_root, git_path))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return os.path.join(project_root, ".git", "COMMIT_EDITMSG")
+
+
 
 def _force_add_ignored_agents_files(project_root: str) -> None:
     """Auto git-add -f any .agents/ files that are modified but gitignored.
@@ -1815,7 +1837,7 @@ def commit(
         full_message += "\nVerify-Crash: " + type(verify_exception).__name__
 
     # Write COMMIT_EDITMSG (lets pre-commit hooks read the full message)
-    commit_editmsg_path = os.path.join(project_root, ".git", "COMMIT_EDITMSG")
+    commit_editmsg_path = _resolve_commit_editmsg_path(project_root)
     try:
         with open(commit_editmsg_path, "w", encoding="utf-8") as f:
             f.write(full_message + "\n")

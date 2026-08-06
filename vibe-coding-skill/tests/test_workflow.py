@@ -13973,6 +13973,25 @@ class NoVerifyReasonAuditTests(unittest.TestCase):
             self.assertIn("Vibe-Commit: no-verify: cli-root-swallow-regression", log)
 
 
+class CommitEditMsgPathTests(unittest.TestCase):
+    """Cover 2026-08-06: COMMIT_EDITMSG must resolve through git."""
+
+    def test_subdir_repo_resolves_parent_git_path(self) -> None:
+        """project_root below repo root should point at real .git."""
+        import commit
+        import subprocess as _sp
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            subdir = root / "subdir"
+            subdir.mkdir(parents=True)
+            _sp.run(["git", "init", "-q", str(root)], check=True)
+            resolved = commit._resolve_commit_editmsg_path(str(subdir))
+            self.assertEqual(Path(resolved), root / ".git" / "COMMIT_EDITMSG")
+
+
 class ReviewMarkerTTLTests(unittest.TestCase):
     """Cover the 2026-07-12b step 2 marker TTL upgrade.
 
