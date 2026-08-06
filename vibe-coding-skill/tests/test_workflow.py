@@ -2443,6 +2443,23 @@ class ArchiveStatusTests(unittest.TestCase):
         self.assertIn("archive-stale", output)
 
 
+class ProjectNextOnboardingTests(unittest.TestCase):
+    """Cover 2026-08-07: `vibe next` on an empty dir must guide init."""
+
+    def test_next_on_empty_dir_prints_init_guidance(self) -> None:
+        import contextlib as _cl
+        import io as _io
+        import project_status
+        with tempfile.TemporaryDirectory() as tmp:
+            output = _io.StringIO()
+            with _cl.redirect_stdout(output):
+                project_status.project_next(tmp, args=None)
+            text = output.getvalue()
+            self.assertIn("接入已有项目或初始化新项目", text)
+            self.assertNotIn("Traceback", text)
+            self.assertNotIn("UnboundLocalError", text)
+
+
 class PostVerifyHintTests(unittest.TestCase):
     """Cover the compact next-action hint printed after a passing verify."""
 

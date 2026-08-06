@@ -494,6 +494,7 @@ def project_next(project_root: str, args=None) -> dict:
     project_root = os.path.abspath(project_root)
     print(f"📍 项目: {project_root}")
     if not os.path.exists(os.path.join(project_root, ".agents")):
+        specs = []
         recommendation = _recommendation(
             "接入已有项目或初始化新项目",
             "当前项目还没有 Vibe Coding 工作流状态。",
