@@ -88,6 +88,10 @@ def default_workflow(project_name: str) -> dict:
             "inbox": False,
             "ledger": False,
         },
+        "plan_eval": {
+            "required": False,
+            "max_rounds": 5,
+        },
     }
 
 
@@ -111,7 +115,7 @@ def migrate(value: dict, project_name: str) -> bool:
     for key in (
         "project_id", "roles", "risk_profiles", "commands", "model_tiers",
         "repositories", "archive", "stage_stall_sla", "risk_required_rules",
-        "review_separation", "bugs",
+        "review_separation", "bugs", "plan_eval",
     ):
         if key not in value:
             value[key] = defaults[key]

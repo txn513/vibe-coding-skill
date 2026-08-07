@@ -1,6 +1,7 @@
 # {{SPEC_NAME}} — 实施计划
 
 > 基于规格: {{SPEC_FILE}} | 规格摘要: {{SPEC_DIGEST}} | 上下文摘要: {{CONTEXT_DIGEST}} | 生成: {{CREATED_AT}}
+> Plan-Version: v1 | Plan-Status: draft
 
 ## 前置检查
 

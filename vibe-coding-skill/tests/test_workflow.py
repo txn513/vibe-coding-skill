@@ -9836,37 +9836,115 @@ class AdvanceChecklistTests(unittest.TestCase):
         self.assertNotIn("<!-- vibe:advance_checklist:", out)
 
     def test_fund_spec_plan_eval_rounds_hint(self) -> None:
-        """2026-08-06: fund spec needs >=2 plan eval rounds before in-progress."""
+        """2026-08-07: high/medium plan needs independent eval loop."""
         self._write_spec("spec-ready", "medium")
         spec_path = self.project / ".agents" / "specs" / "demo.md"
         spec_path.write_text(
             spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
             encoding="utf-8",
         )
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v1\n",
+            encoding="utf-8",
+        )
         out = self._hint("in-progress", current="spec-ready")
-        self.assertIn("至少 2 轮独立方案评估", out)
-        self.assertIn("review-<spec>-plan", out)
+        self.assertIn("独立方案评估循环", out)
+        self.assertIn("Plan-Version v1", out)
 
     def test_fund_spec_two_plan_reviews_no_hint(self) -> None:
-        """Two plan evaluation review files satisfy the advisory."""
+        """Approved eval at current Plan-Version satisfies Rule 71."""
         self._write_spec("spec-ready", "medium")
         spec_path = self.project / ".agents" / "specs" / "demo.md"
         spec_path.write_text(
             spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
+            encoding="utf-8",
+        )
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v2\n",
             encoding="utf-8",
         )
         reviews_dir = self.project / ".agents" / "reviews"
         reviews_dir.mkdir(parents=True, exist_ok=True)
         (reviews_dir / "review-demo-plan-v1.md").write_text("v1\n", encoding="utf-8")
-        (reviews_dir / "review-demo-plan-v2.md").write_text("v2\n", encoding="utf-8")
+        (reviews_dir / "review-demo-plan-v2.md").write_text(
+            "APPROVED no changes\n", encoding="utf-8",
+        )
         out = self._hint("in-progress", current="spec-ready")
-        self.assertNotIn("至少 2 轮独立方案评估", out)
+        self.assertNotIn("独立方案评估循环", out)
 
     def test_non_fund_spec_no_plan_eval_hint(self) -> None:
-        """Non-fund specs should not get the fund evaluation hint."""
-        self._write_spec("spec-ready", "medium")
+        """Low-risk non-fund specs should not get the eval loop hint."""
+        self._write_spec("spec-ready", "low")
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v1\n",
+            encoding="utf-8",
+        )
         out = self._hint("in-progress", current="spec-ready")
-        self.assertNotIn("至少 2 轮独立方案评估", out)
+        self.assertNotIn("独立方案评估循环", out)
+
+    def test_medium_non_fund_plan_eval_hint(self) -> None:
+        """Medium-risk non-fund plans are also mandatory under Rule 71."""
+        self._write_spec("spec-ready", "medium")
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v1\n",
+            encoding="utf-8",
+        )
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertIn("独立方案评估循环", out)
+
+
+class PlanEvalHardGateTests(unittest.TestCase):
+    """Cover Rule 71 hard gate when workflow.plan_eval.required is true."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=False, capture_output=True)
+        spec = self.project / ".agents" / "specs" / "demo.md"
+        spec.write_text(
+            VALID_SPEC.format(status="spec-ready") + "\n> 风险: medium\n",
+            encoding="utf-8",
+        )
+        import generate_plan
+        generate_plan.generate_plan(str(self.project), "demo")
+        import workflow_state
+        from common import atomic_write_json
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("plan_eval", {})["required"] = True
+        atomic_write_json(str(self.project / ".agents" / "workflow.json"), workflow)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_blocks_without_approved_plan_eval(self) -> None:
+        import set_status
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertIsNone(result)
+
+    def test_passes_with_approved_plan_eval(self) -> None:
+        import set_status
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text(
+            "APPROVED no changes\n", encoding="utf-8",
+        )
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertEqual(result, "in-progress")
 
 
 class AdvanceChecklistBugSpecTests(unittest.TestCase):

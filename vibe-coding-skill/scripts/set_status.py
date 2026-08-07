@@ -229,6 +229,14 @@ def set_status(
             if not context_match or context_match.group(1) != project_context_digest(project_root):
                 print("❌ 项目规则或上下文已变化，请重新生成计划")
                 return None
+            plan_eval_cfg = workflow.get("plan_eval", {}) or {}
+            if plan_eval_cfg.get("required") and advance_checklist.plan_eval_required(
+                project_root, spec_name, content, plan_content,
+            ):
+                print("❌ high/medium-risk spec 需要完成独立方案评估循环 (Rule 71)")
+                print("   至少 1 轮独立 APPROVED；如有修改必须升 Plan-Version 后重评，")
+                print("   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md")
+                return None
         if not force and not _identity_matches(workflow, "builder", actor, role):
             print("❌ 当前 actor 与项目配置的 builder 不一致")
             print("   修复: 显式传身份，如:")

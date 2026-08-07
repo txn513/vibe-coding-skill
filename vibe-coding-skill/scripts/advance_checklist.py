@@ -214,34 +214,85 @@ def _check_plan_digest(
     )
 
 
+def _plan_version(content: str) -> int:
+    """Return numeric Plan-Version, defaulting to 1 for legacy plans."""
+    match = re.search(r"Plan-Version:\s*v?(\d+)", content, re.IGNORECASE)
+    return int(match.group(1)) if match else 1
+
+
+def _plan_eval_files(project_root: str, spec_name: str) -> dict[int, str]:
+    """Return {version: filename} for review-<spec>-plan-vN files."""
+    reviews_dir = os.path.join(project_root, ".agents", "reviews")
+    if not os.path.isdir(reviews_dir):
+        return {}
+    prefix = f"review-{spec_name.lower()}-plan"
+    versions: dict[int, str] = {}
+    for filename in os.listdir(reviews_dir):
+        lowered = filename.lower()
+        if not (lowered.startswith(prefix) or "-plan-v" in lowered):
+            continue
+        match = re.search(r"-plan-v?(\d+)", lowered)
+        if match:
+            versions[int(match.group(1))] = filename
+    return versions
+
+
+def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> bool:
+    """True when the latest plan eval file matches Plan-Version and is APPROVED."""
+    versions = _plan_eval_files(project_root, spec_name)
+    if not versions:
+        return False
+    latest_version = max(versions)
+    if latest_version < _plan_version(plan_content):
+        return False
+    path = os.path.join(project_root, ".agents", "reviews", versions[latest_version])
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return False
+    lowered = text.lower()
+    return "approved" in lowered and "changes_requested" not in lowered
+
+
+def plan_eval_required(
+    project_root: str,
+    spec_name: str,
+    spec_content: str,
+    plan_content: str,
+) -> bool:
+    """Rule 71: high/medium-risk plans need approved independent eval."""
+    risk_match = re.search(r">\s*风险:\s*(low|medium|high)", spec_content)
+    risk = risk_match.group(1) if risk_match else "medium"
+    if risk == "low" and not FUND_SPEC_KEYWORDS.search(spec_content):
+        return False
+    return not plan_eval_approved(project_root, spec_name, plan_content)
+
+
 def _check_fund_spec_plan_eval_rounds(
     project_root: str,
     spec_name: str,
     spec_content: str,
     target_status: str,
 ) -> str | None:
-    """2026-08-06: fund-related specs should have >=2 plan evaluation rounds."""
+    """Rule 71: high/medium plans require independent eval until approved."""
     if target_status != "in-progress":
         return None
-    if not FUND_SPEC_KEYWORDS.search(spec_content):
+    plan_file = os.path.join(project_root, ".agents", "plans", f"{spec_name}.md")
+    if not os.path.exists(plan_file):
         return None
-    risk_match = re.search(r">\s*风险:\s*(low|medium|high)", spec_content)
-    if risk_match and risk_match.group(1) == "low":
+    with open(plan_file, encoding="utf-8") as handle:
+        plan_content = handle.read()
+    if not plan_eval_required(project_root, spec_name, spec_content, plan_content):
         return None
-    reviews_dir = os.path.join(project_root, ".agents", "reviews")
-    rounds = 0
-    if os.path.isdir(reviews_dir):
-        prefix = f"review-{spec_name.lower()}-plan"
-        for filename in os.listdir(reviews_dir):
-            lowered = filename.lower()
-            if lowered.startswith(prefix) or f"-plan-v" in lowered:
-                rounds += 1
-    if rounds >= 2:
-        return None
+    versions = _plan_eval_files(project_root, spec_name)
+    latest = max(versions) if versions else 0
+    plan_ver = _plan_version(plan_content)
     return (
-        f"资金类 spec（积分/余额/扣费/支付/退款等）进入 in-progress 前建议至少 2 轮独立方案评估；"
-        f"当前识别到 {rounds} 个 {spec_name} plan 评估记录。"
-        f"若已评估请确认文件命名含 review-<spec>-plan，避免遗漏。"
+        f"high/medium-risk spec 进入 in-progress 前需完成独立方案评估循环："
+        f"当前 Plan-Version v{plan_ver}，识别到 {len(versions)} 个 plan 评估文件"
+        f"（最新 v{latest}）。请用独立 session 评估；如有修改则升 Plan-Version 后重评，"
+        f"直到 APPROVED 且无修改 (Rule 71)"
     )
 
 
