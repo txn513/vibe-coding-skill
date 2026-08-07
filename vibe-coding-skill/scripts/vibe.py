@@ -101,6 +101,7 @@ Position order (REQUIRED — argparse nargs=REMAINDER on --command 吞掉后续 
   vibe evidence <project_root> <spec_name> <phase> <result> [description...]
         [before --command flags]
         --actor <name> --role <role> --purpose <purpose> --configured
+        --append --force-overwrite
         --command "<cmd>"        <- must come LAST (REMAINDER swallows later flags)
 
 常见错误 (retro-empirical 2026-07-12):
@@ -109,6 +110,9 @@ Position order (REQUIRED — argparse nargs=REMAINDER on --command 吞掉后续 
        → 修复: 调整顺序, --command 放最末
   ❌ vibe evidence . <spec> verify passed --command "..." --purpose reproduction
        → 同样 R36 反模式; --purpose 必须放 --command 前面
+  ❌ vibe evidence . <spec> verify passed --command "pytest -v" --append
+       → --append 被 REMAINDER 吞进 command, 不生效且反复报“请显式选择 --append/--force-overwrite”
+  ✅ vibe evidence . <spec> verify passed --append --command "pytest -v"
   ❌ --command 写了两次 (两个独立命令)
        → bash 把第二个 --command 当成前一个命令的参数吞掉
        → 修复: 用 `bash -c 'cmd1 && cmd2'` 合并到单 --command

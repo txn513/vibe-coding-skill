@@ -13986,10 +13986,13 @@ class EvidenceMissingDigestsDiagnosticTests(unittest.TestCase):
         found = misplaced_vibe_options([
             "python", "-m", "pytest", "--purpose", "fix-regression",
             "--actor", "lance", "--role", "builder",
+            "--append", "--force-overwrite",
         ])
         self.assertIn("--purpose", found)
         self.assertIn("--actor", found)
         self.assertIn("--role", found)
+        self.assertIn("--append", found)
+        self.assertIn("--force-overwrite", found)
 
 
 class EvidenceReproductionTraceHintTests(unittest.TestCase):
@@ -14068,11 +14071,16 @@ class EvidenceCommandPositionOrderTests(unittest.TestCase):
         purpose_idx = pos_section.find("--purpose", role_idx)
         configured_idx = pos_section.find("--configured", purpose_idx)
         command_idx = pos_section.find("--command", configured_idx)
+        append_idx = pos_section.find("--append", configured_idx)
+        force_idx = pos_section.find("--force-overwrite", append_idx)
         self.assertGreater(actor_idx, 0)
         self.assertGreater(role_idx, actor_idx)
         self.assertGreater(purpose_idx, role_idx)
         self.assertGreater(configured_idx, purpose_idx)
+        self.assertGreater(append_idx, configured_idx)
+        self.assertGreater(force_idx, append_idx)
         self.assertGreater(command_idx, configured_idx)
+        self.assertGreater(command_idx, force_idx)
 
     def test_epilog_lists_2_common_errors(self) -> None:
         """EVIDENCE_EPILOG surfaces the two retro-empirical wrong-order
@@ -14084,6 +14092,8 @@ class EvidenceCommandPositionOrderTests(unittest.TestCase):
         # Second empirical error: --purpose after --command
         self.assertIn("--command", text)
         self.assertIn("--purpose reproduction", text)
+        self.assertIn("--command \"pytest -v\" --append", text)
+        self.assertIn("--append --command \"pytest -v\"", text)
         # At least one ❌ marker for each
         self.assertGreaterEqual(text.count("❌"), 2)
 
