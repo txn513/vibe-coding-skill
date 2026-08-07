@@ -119,5 +119,9 @@
   "bugs": {
     "inbox": false,
     "ledger": false
+  },
+  "plan_eval": {
+    "required": false,
+    "max_rounds": 5
   }
 }
