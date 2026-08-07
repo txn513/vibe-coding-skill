@@ -225,13 +225,12 @@ def _plan_eval_files(project_root: str, spec_name: str) -> dict[int, str]:
     reviews_dir = os.path.join(project_root, ".agents", "reviews")
     if not os.path.isdir(reviews_dir):
         return {}
-    prefix = f"review-{spec_name.lower()}-plan"
     versions: dict[int, str] = {}
     for filename in os.listdir(reviews_dir):
-        lowered = filename.lower()
-        if not (lowered.startswith(prefix) or "-plan-v" in lowered):
-            continue
-        match = re.search(r"-plan-v?(\d+)", lowered)
+        match = re.fullmatch(
+            rf"review-{re.escape(spec_name.lower())}-plan-v(\d+)\.md",
+            filename.lower(),
+        )
         if match:
             versions[int(match.group(1))] = filename
     return versions
@@ -243,7 +242,7 @@ def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> 
     if not versions:
         return False
     latest_version = max(versions)
-    if latest_version < _plan_version(plan_content):
+    if latest_version != _plan_version(plan_content):
         return False
     path = os.path.join(project_root, ".agents", "reviews", versions[latest_version])
     try:
@@ -252,7 +251,13 @@ def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> 
     except OSError:
         return False
     lowered = text.lower()
-    return "approved" in lowered and "changes_requested" not in lowered
+    approved_re = re.search(
+        r"(?:VERDICT\s*[-:：]\s*|结论\s*[:：]\s*)?APPROVED(?:\s|$)",
+        text,
+        re.IGNORECASE,
+    )
+    not_approved_re = re.search(r"NOT\s+APPROVED|未通过|未批准", text, re.IGNORECASE)
+    return bool(approved_re) and not not_approved_re and "changes_requested" not in lowered
 
 
 def plan_eval_required(
@@ -264,7 +269,7 @@ def plan_eval_required(
     """Rule 71: high/medium-risk plans need approved independent eval."""
     risk_match = re.search(r">\s*风险:\s*(low|medium|high)", spec_content)
     risk = risk_match.group(1) if risk_match else "medium"
-    if risk == "low" and not FUND_SPEC_KEYWORDS.search(spec_content):
+    if risk == "low":
         return False
     return not plan_eval_approved(project_root, spec_name, plan_content)
 
@@ -274,6 +279,7 @@ def _check_fund_spec_plan_eval_rounds(
     spec_name: str,
     spec_content: str,
     target_status: str,
+    max_rounds: int = 5,
 ) -> str | None:
     """Rule 71: high/medium plans require independent eval until approved."""
     if target_status != "in-progress":
@@ -288,11 +294,14 @@ def _check_fund_spec_plan_eval_rounds(
     versions = _plan_eval_files(project_root, spec_name)
     latest = max(versions) if versions else 0
     plan_ver = _plan_version(plan_content)
+    limit_msg = ""
+    if max_rounds and len(versions) >= max_rounds:
+        limit_msg = "；已达评估轮次上限，请上报管理员处理"
     return (
         f"high/medium-risk spec 进入 in-progress 前需完成独立方案评估循环："
         f"当前 Plan-Version v{plan_ver}，识别到 {len(versions)} 个 plan 评估文件"
         f"（最新 v{latest}）。请用独立 session 评估；如有修改则升 Plan-Version 后重评，"
-        f"直到 APPROVED 且无修改 (Rule 71)"
+        f"直到 APPROVED 且无修改 (Rule 71){limit_msg}"
     )
 
 
@@ -712,6 +721,7 @@ def build_advance_checklist(
     # 12. Fund-related plan evaluation depth (2026-08-06).
     hint = _check_fund_spec_plan_eval_rounds(
         project_root, spec_name, spec_content, target_status,
+        max_rounds=(workflow.get("plan_eval", {}) or {}).get("max_rounds", 5),
     )
     if hint:
         hints.append(hint)

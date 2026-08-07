@@ -9946,6 +9946,76 @@ class PlanEvalHardGateTests(unittest.TestCase):
         )
         self.assertEqual(result, "in-progress")
 
+    def _set_plan_version(self, version: str) -> None:
+        plan = self.project / ".agents" / "plans" / "demo.md"
+        plan.write_text(f"> Plan-Version: {version}\n", encoding="utf-8")
+
+    def test_blocks_when_plan_version_ahead_of_approved_eval(self) -> None:
+        import set_status
+        self._set_plan_version("v2")
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text(
+            "APPROVED no changes\n", encoding="utf-8",
+        )
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertIsNone(result)
+
+    def test_blocks_when_latest_eval_changes_requested(self) -> None:
+        import set_status
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text(
+            "CHANGES_REQUESTED fix edge case\n", encoding="utf-8",
+        )
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertIsNone(result)
+
+    def test_ignores_other_spec_eval_file(self) -> None:
+        import set_status
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-other-plan-v3.md").write_text(
+            "APPROVED no changes\n", encoding="utf-8",
+        )
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertIsNone(result)
+
+    def test_not_approved_text_not_accepted(self) -> None:
+        import set_status
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text(
+            "VERDICT - NOT APPROVED\n", encoding="utf-8",
+        )
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertIsNone(result)
+
+    def test_does_not_block_when_required_false(self) -> None:
+        import json as _json
+        import set_status
+        wf_path = self.project / ".agents" / "workflow.json"
+        wf = _json.loads(wf_path.read_text(encoding="utf-8"))
+        wf["plan_eval"]["required"] = False
+        wf_path.write_text(_json.dumps(wf), encoding="utf-8")
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertEqual(result, "in-progress")
+
 
 class AdvanceChecklistBugSpecTests(unittest.TestCase):
     """Bug spec needs dual reproduction + fix-regression evidence at
