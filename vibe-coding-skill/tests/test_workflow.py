@@ -164,6 +164,15 @@ class WorkflowTests(unittest.TestCase):
         for embedded_project_decision in ("不引入新依赖", "一个 Phase 一个提交"):
             self.assertNotIn(embedded_project_decision, prompt_generator)
 
+    def test_testing_template_covers_db_session_dynamic_import(self) -> None:
+        """2026-08-08: DB session tests must fetch globals at runtime."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("DB session 必须函数内动态获取", content)
+        self.assertIn("db_mod.async_session", content)
+        self.assertIn("asyncio.run", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
