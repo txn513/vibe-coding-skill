@@ -167,6 +167,35 @@ def _check_ui_evidence_mismatch(spec_content: str, evidence: str) -> None:
     print()
 
 
+def _check_evidence_authenticity(purpose: str, evidence: str) -> None:
+    """2026-08-09: evidence must show real output, not placeholders."""
+    if not evidence:
+        return
+    placeholder = re.search(
+        r"占位|placeholder|TODO|待补充|未运行|未记录|"
+        r"待填|\.\.\.|\bN/A\b",
+        evidence,
+        re.IGNORECASE,
+    )
+    runtime_signal = re.search(
+        r"\$\s|Exit\s*[:：]|PASSED|FAILED|AssertionError|Traceback|"
+        r"HTTP/\d|curl|pytest|returncode|status\s*[:：]",
+        evidence,
+        re.IGNORECASE,
+    )
+    if placeholder:
+        print("⚠️  evidence 包含占位符/未运行标记，不能作为真实验证证据：")
+        print("   请补充真实命令输出或删除占位内容。")
+        print("<!-- vibe:evidence_authenticity: placeholder -->")
+        print()
+        return
+    if purpose in ("reproduction", "fix-regression") and not runtime_signal:
+        print("⚠️  reproduction/fix-regression evidence 缺少真实运行输出（exit code / 异常 / HTTP 状态 / pytest 结果）:")
+        print("   静态描述或“已记录”不证明行为真实发生，请补实际命令输出。")
+        print("<!-- vibe:evidence_authenticity: missing_runtime -->")
+        print()
+
+
 def record_evidence(
     project_root: str,
     spec_name: str,
@@ -224,6 +253,7 @@ def record_evidence(
             print("   建议: 包含实际执行输出而非仅代码逻辑推断。")
             print()
         _check_ghost_test_refs(project_root, evidence)
+        _check_evidence_authenticity(purpose, evidence)
 
     spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
     if not os.path.exists(spec_file):

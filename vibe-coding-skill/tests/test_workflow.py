@@ -173,6 +173,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("db_mod.async_session", content)
         self.assertIn("asyncio.run", content)
 
+    def test_testing_template_covers_real_behavior_assertions(self) -> None:
+        """2026-08-09: rollback/idempotency assertions need real data."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("回滚/幂等/降级断言必须证明行为真实发生", content)
+        self.assertIn("空事务", content)
+        self.assertIn("mock 只能替换被测方法的依赖", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
@@ -779,6 +788,44 @@ class WorkflowTests(unittest.TestCase):
                 "playwright 点击按钮后截图显示页面结果",
             )
         self.assertNotIn("UI/前端行为", output.getvalue())
+
+    def test_evidence_authenticity_warns_placeholder(self) -> None:
+        """2026-08-09: placeholder evidence must not count as real."""
+        self.write_spec(status="in-progress")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "AC1 占位 未运行",
+                purpose="reproduction",
+            )
+        self.assertIn("占位符/未运行标记", output.getvalue())
+
+    def test_evidence_authenticity_warns_missing_runtime(self) -> None:
+        """Static-only reproduction evidence should warn about no runtime."""
+        self.write_spec(status="in-progress")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "passed",
+                "复现: grep 代码确认存在",
+                purpose="reproduction",
+            )
+        self.assertIn("缺少真实运行输出", output.getvalue())
+
+    def test_evidence_authenticity_no_warning_with_runtime(self) -> None:
+        """Reproduction evidence with exit code/output should not warn."""
+        self.write_spec(status="in-progress")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "verify", "failed",
+                "复现: pytest FAILED AssertionError at api.py:42 Exit: 1",
+                purpose="reproduction",
+            )
+        text = output.getvalue()
+        self.assertNotIn("缺少真实运行输出", text)
+        self.assertNotIn("占位符/未运行标记", text)
 
     def test_out_of_scope_items_must_be_tagged(self) -> None:
         content = VALID_SPEC.format(status="review").replace(
