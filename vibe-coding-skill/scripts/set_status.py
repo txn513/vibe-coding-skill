@@ -1108,6 +1108,8 @@ def _untagged_out_of_scope_items(spec_content: str) -> list[str]:
         stripped = line.strip()
         if not stripped.startswith(("-", "*")):
             continue
+        if re.fullmatch(r"[-*_]{3,}", stripped):
+            continue  # horizontal rule, not a list item
         if "{{" in stripped or "(请" in stripped or not re.search(r"\S", stripped[1:]):
             continue
         if not tag_pattern.match(stripped):

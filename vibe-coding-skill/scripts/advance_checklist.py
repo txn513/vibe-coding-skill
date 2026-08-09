@@ -236,6 +236,26 @@ def _plan_eval_files(project_root: str, spec_name: str) -> dict[int, str]:
     return versions
 
 
+def _near_plan_eval_files(project_root: str, spec_name: str) -> list[str]:
+    """Return plan-eval-looking files that do not match the strict name."""
+    reviews_dir = os.path.join(project_root, ".agents", "reviews")
+    if not os.path.isdir(reviews_dir):
+        return []
+    prefix = f"review-{spec_name.lower()}-plan"
+    result = []
+    for filename in os.listdir(reviews_dir):
+        lowered = filename.lower()
+        if not lowered.startswith(prefix) or not re.search(r"plan-v", lowered):
+            continue
+        exact = re.fullmatch(
+            rf"review-{re.escape(spec_name.lower())}-plan-v\d+\.md",
+            lowered,
+        )
+        if not exact:
+            result.append(filename)
+    return sorted(result)
+
+
 def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> bool:
     """True when the latest plan eval file matches Plan-Version and is APPROVED."""
     versions = _plan_eval_files(project_root, spec_name)
@@ -251,13 +271,29 @@ def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> 
     except OSError:
         return False
     lowered = text.lower()
-    approved_re = re.search(
-        r"(?:VERDICT\s*[-:：]\s*|结论\s*[:：]\s*)?APPROVED(?:\s|$)",
-        text,
-        re.IGNORECASE,
-    )
     not_approved_re = re.search(r"NOT\s+APPROVED|未通过|未批准", text, re.IGNORECASE)
-    return bool(approved_re) and not not_approved_re and "changes_requested" not in lowered
+    approved_positions = [
+        m.end()
+        for m in re.finditer(
+            r"(?:VERDICT\s*[-:：]\s*|结论\s*[:：]\s*)?APPROVED\b",
+            text,
+            re.IGNORECASE,
+        )
+    ]
+    changes_positions = [
+        m.end()
+        for m in re.finditer(
+            r"(?:VERDICT\s*[-:：]\s*|结论\s*[:：]\s*)?CHANGES_REQUESTED\b",
+            text,
+            re.IGNORECASE,
+        )
+    ]
+    if not approved_positions and not changes_positions:
+        return False
+    last_verdict = max(approved_positions + changes_positions)
+    if last_verdict in changes_positions:
+        return False
+    return not bool(not_approved_re)
 
 
 def plan_eval_required(
@@ -294,6 +330,14 @@ def _check_fund_spec_plan_eval_rounds(
     versions = _plan_eval_files(project_root, spec_name)
     latest = max(versions) if versions else 0
     plan_ver = _plan_version(plan_content)
+    near = _near_plan_eval_files(project_root, spec_name)
+    near_msg = ""
+    if near:
+        near_msg = (
+            "；发现相似但命名不合规的文件: "
+            + ", ".join(near[:3])
+            + "（正确格式: review-<spec>-plan-vN.md，版本纯数字、无后缀）"
+        )
     limit_msg = ""
     if max_rounds and len(versions) >= max_rounds:
         limit_msg = "；已达评估轮次上限，请上报管理员处理"
@@ -301,7 +345,7 @@ def _check_fund_spec_plan_eval_rounds(
         f"high/medium-risk spec 进入 in-progress 前需完成独立方案评估循环："
         f"当前 Plan-Version v{plan_ver}，识别到 {len(versions)} 个 plan 评估文件"
         f"（最新 v{latest}）。请用独立 session 评估；如有修改则升 Plan-Version 后重评，"
-        f"直到 APPROVED 且无修改 (Rule 71){limit_msg}"
+        f"直到 APPROVED 且无修改 (Rule 71){near_msg}{limit_msg}"
     )
 
 

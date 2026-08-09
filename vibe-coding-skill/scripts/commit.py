@@ -455,6 +455,24 @@ def _check_rule53b_runtime_bypass(project_root: str, quick: bool, no_verify: boo
     print()
 
 
+def _check_frontend_cache_bump(changed_files: list[str]) -> None:
+    """2026-08-09: frontend source changes need index/sw cache bump."""
+    frontend_source = [
+        f for f in changed_files
+        if f.startswith("frontend/") and f.endswith((".js", ".css"))
+    ]
+    cache_manifest = [
+        f for f in changed_files
+        if f.endswith(("index.html", "sw.js"))
+    ]
+    if frontend_source and not cache_manifest:
+        print("⚠️  前端 JS/CSS 改动未同时 bump 缓存版本（advisory, Rule frontend-cache-bump）:")
+        print("   - index.html 资源版本号（app.js?v=YYYYMMDD / styles.css?v=YYYYMMDD）")
+        print("   - sw.js CACHE_NAME 递增，否则浏览器/service worker 继续加载旧前端")
+        print("<!-- vibe:commit_frontend_cache_bump: advisory -->")
+        print()
+
+
 # Rule 53d: pending review marker for gate bypass tracking.
 # When --quick or --no-verify commits succeed, a marker is written so
 # vibe next/status can remind the agent to run vibe review later.
@@ -1266,6 +1284,7 @@ def commit(
                                 new_part = path.split("=>")[-1].strip().rstrip("}")
                                 path = new_part
                             changed_files.append(_decode_git_path(path))
+            _check_frontend_cache_bump(changed_files)
             missing_files = []
             for filepath in changed_files:
                 # 2026-07-29: skip governance files (.agents/ specs/plans/

@@ -192,6 +192,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("启动时间 > 代码 commit 时间", content)
         self.assertIn("缓存清理", content)
 
+    def test_frontend_template_covers_cache_bump(self) -> None:
+        """2026-08-09: frontend source changes require cache version bump."""
+        content = (SKILL_DIR / "templates" / "rules" / "frontend.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("bump 缓存版本", content)
+        self.assertIn("index.html", content)
+        self.assertIn("CACHE_NAME", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
@@ -874,6 +883,12 @@ class WorkflowTests(unittest.TestCase):
 
         intent_path = Path(create_intent.create_intent(str(self.project), "idea"))
         self.assertIn("成功信号与基线", intent_path.read_text(encoding="utf-8"))
+
+    def test_out_of_scope_ignores_horizontal_rule(self) -> None:
+        """2026-08-10: `---` after Out of Scope is not a list item."""
+        content = VALID_SPEC.format(status="review") + "\n---\n"
+        invalid = set_status._untagged_out_of_scope_items(content)
+        self.assertNotIn("---", invalid)
 
     def test_real_command_evidence_records_exit_output_and_snapshot(self) -> None:
         self.write_spec(status="in-progress")
@@ -9988,6 +10003,24 @@ class AdvanceChecklistTests(unittest.TestCase):
         out = self._hint("in-progress", current="spec-ready")
         self.assertIn("独立方案评估循环", out)
 
+    def test_plan_eval_near_filename_reported_in_hint(self) -> None:
+        """Nonstandard plan eval filenames should be called out."""
+        self._write_spec("spec-ready", "medium")
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v1\n",
+            encoding="utf-8",
+        )
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1-pi-20260809.md").write_text(
+            "APPROVED no changes\n", encoding="utf-8",
+        )
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertIn("命名不合规", out)
+        self.assertIn("review-<spec>-plan-vN.md", out)
+
 
 class PlanEvalHardGateTests(unittest.TestCase):
     """Cover Rule 71 hard gate when workflow.plan_eval.required is true."""
@@ -10098,6 +10131,21 @@ class PlanEvalHardGateTests(unittest.TestCase):
         wf = _json.loads(wf_path.read_text(encoding="utf-8"))
         wf["plan_eval"]["required"] = False
         wf_path.write_text(_json.dumps(wf), encoding="utf-8")
+        result = set_status.set_status(
+            str(self.project), "demo", "in-progress",
+            actor="builder", role="builder",
+        )
+        self.assertEqual(result, "in-progress")
+
+    def test_history_changes_requested_but_final_approved_passes(self) -> None:
+        """Historical CHANGES_REQUESTED must not reject final APPROVED."""
+        import set_status
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v1.md").write_text(
+            "previous CHANGES_REQUESTED\nVERDICT - APPROVED\n",
+            encoding="utf-8",
+        )
         result = set_status.set_status(
             str(self.project), "demo", "in-progress",
             actor="builder", role="builder",
@@ -14498,6 +14546,26 @@ class CommitEditMsgPathTests(unittest.TestCase):
             _sp.run(["git", "init", "-q", str(root)], check=True)
             resolved = commit._resolve_commit_editmsg_path(str(subdir))
             self.assertEqual(Path(resolved), root / ".git" / "COMMIT_EDITMSG")
+
+
+class FrontendCacheBumpAdvisoryTests(unittest.TestCase):
+    """Cover 2026-08-09: commit advisory for frontend cache bumps."""
+
+    def test_warns_when_frontend_source_without_manifest(self) -> None:
+        import commit, io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            commit._check_frontend_cache_bump(["frontend/app.js"])
+        self.assertIn("前端 JS/CSS 改动未同时 bump 缓存版本", buf.getvalue())
+
+    def test_silent_when_manifest_updated(self) -> None:
+        import commit, io, contextlib
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            commit._check_frontend_cache_bump(
+                ["frontend/app.js", "frontend/index.html", "frontend/sw.js"]
+            )
+        self.assertNotIn("未同时 bump", buf.getvalue())
 
 
 class ReviewMarkerTTLTests(unittest.TestCase):
