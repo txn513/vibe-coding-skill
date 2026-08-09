@@ -182,6 +182,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("空事务", content)
         self.assertIn("mock 只能替换被测方法的依赖", content)
 
+    def test_deployment_template_covers_verify_code_effective(self) -> None:
+        """2026-08-09: deployment template must require code-effective proof."""
+        content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("verify-code-effective", content)
+        self.assertIn("重启对应环境服务", content)
+        self.assertIn("启动时间 > 代码 commit 时间", content)
+        self.assertIn("缓存清理", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
@@ -826,6 +836,28 @@ class WorkflowTests(unittest.TestCase):
         text = output.getvalue()
         self.assertNotIn("缺少真实运行输出", text)
         self.assertNotIn("占位符/未运行标记", text)
+
+    def test_observe_evidence_warns_health_check_only(self) -> None:
+        """2026-08-09: health-check-only observe evidence must warn."""
+        self.write_spec(status="in-progress")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "observe", "passed",
+                "curl 首页返回 200",
+            )
+        self.assertIn("健康检查", output.getvalue())
+
+    def test_observe_evidence_no_warning_with_effect_signal(self) -> None:
+        """Observe evidence tied to restarted new code should not warn."""
+        self.write_spec(status="in-progress")
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            record_evidence.record_evidence(
+                str(self.project), "example", "observe", "passed",
+                "重启 dev 后 curl 短链接解析出 title/media/cover，新代码生效",
+            )
+        self.assertNotIn("健康检查", output.getvalue())
 
     def test_out_of_scope_items_must_be_tagged(self) -> None:
         content = VALID_SPEC.format(status="review").replace(

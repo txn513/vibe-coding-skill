@@ -196,6 +196,28 @@ def _check_evidence_authenticity(purpose: str, evidence: str) -> None:
         print()
 
 
+def _check_observe_effectiveness(evidence: str) -> None:
+    """2026-08-09: observe evidence must prove the new code is live."""
+    if not evidence:
+        return
+    effect_signal = re.search(
+        r"重启|restart|启动时间|start time|lstart|commit|git log|"
+        r"缓存|cache|clear|清缓存|新代码|new code|解析|行为|生效",
+        evidence,
+        re.IGNORECASE,
+    )
+    health_only = re.search(
+        r"HTTP/\d|200|OK|curl|健康|health",
+        evidence,
+        re.IGNORECASE,
+    )
+    if health_only and not effect_signal:
+        print("⚠️  observe evidence 看起来只有健康检查，未证明服务运行新代码：")
+        print("   请记录重启/启动时间对比/依赖新代码的请求/缓存清理等生效证据。")
+        print("<!-- vibe:observe_effectiveness: health_check_only -->")
+        print()
+
+
 def record_evidence(
     project_root: str,
     spec_name: str,
@@ -254,6 +276,8 @@ def record_evidence(
             print()
         _check_ghost_test_refs(project_root, evidence)
         _check_evidence_authenticity(purpose, evidence)
+        if phase == "observe":
+            _check_observe_effectiveness(evidence)
 
     spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
     if not os.path.exists(spec_file):
