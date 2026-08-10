@@ -211,6 +211,24 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("核心功能测试全 mock 时必须声明测试盲区", content)
         self.assertIn("逐行审查核心实现", content)
 
+    def test_api_template_covers_anti_hotlinking(self) -> None:
+        """2026-08-10: external downloads must reuse referer/UA patterns."""
+        content = (SKILL_DIR / "templates" / "rules" / "api.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("外部媒体下载与防盗链", content)
+        self.assertIn("get_platform_cdn_config", content)
+        self.assertIn("禁止裸", content)
+
+    def test_deployment_template_covers_local_functional_smoke(self) -> None:
+        """2026-08-10: local deps and real feature calls are required."""
+        content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("本地开发环境也要按文档安装依赖", content)
+        self.assertIn("真实功能调用", content)
+        self.assertIn("/opt/homebrew/bin", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",

@@ -20,3 +20,9 @@
 - 错误结构与错误码: 待确认
 - 可暴露给调用方的信息: 待确认
 - 重试与幂等策略: 待确认
+
+## 外部媒体下载与防盗链
+
+- 新增服务端下载/访问外部媒体 URL 的代码，必须复用项目已有防盗链模式（referer + UA，如 `get_platform_cdn_config(platform)` / `download_file` / `_safe_request`），禁止裸 `httpx.get` / `requests.get` 下载平台 CDN 链接。
+- Code Review 必须 grep 项目是否已有同类访问逻辑并复用，不能另起一套。
+- 平台 CDN 防盗链是常态不是特例；403 应显式处理或告警，不能静默失败。
