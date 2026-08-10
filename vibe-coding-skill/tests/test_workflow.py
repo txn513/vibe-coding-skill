@@ -229,6 +229,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("真实功能调用", content)
         self.assertIn("/opt/homebrew/bin", content)
 
+    def test_db_template_covers_sqlite_time_comparison(self) -> None:
+        """2026-08-11: SQLite time comparisons must use SQL-side cutoff."""
+        content = (SKILL_DIR / "templates" / "rules" / "db.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("SQLite 时间比较", content)
+        self.assertIn("datetime('now'", content)
+        self.assertIn("isoformat", content)
+
+    def test_testing_template_covers_combo_baseline(self) -> None:
+        """2026-08-11: combo failures should stash first."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("组合测试失败先 stash 对比基线", content)
+        self.assertIn("teardown 恢复", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",

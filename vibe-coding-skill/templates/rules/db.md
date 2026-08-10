@@ -21,3 +21,9 @@
 - 索引与性能预算: 待确认
 - 批量与分页策略: 待确认
 - 事务边界: 待确认
+
+## SQLite 时间比较
+
+- 比较 `func.now()` / `CURRENT_TIMESTAMP` 生成的时间列，必须在 SQL 侧计算 cutoff（如 `datetime('now', '-N minutes')`），格式与存储天然一致。
+- 禁止用 Python 侧 `datetime.utcnow().isoformat()` 传参比较：`T` 分隔 / 微秒 / `Z` 后缀与 SQLite naive 空格格式错位。
+- 边界测试：cutoff 前后各 1 条数据，验证未超时 / 超时两态。

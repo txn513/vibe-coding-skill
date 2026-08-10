@@ -37,6 +37,7 @@
 - **DB session 必须函数内动态获取**（2026-08-08）：测试代码不要模块顶部 `from app.database import async_session`，否则会绑定 fixture 替换前的旧 session；应使用 `import app.database as db_mod; async with db_mod.async_session() as s:`。TestClient 场景不要用 `asyncio.run()` 包 async 代码，优先 pytest-asyncio auto 模式直接 async 测试 + await。
 - **回滚/幂等/降级断言必须证明行为真实发生**（2026-08-09）：先写入真实数据再断言回滚/幂等/降级结果，禁止空事务/空 mock 让断言恒真；mock 只能替换被测方法的依赖，不能替换被测行为本身。
 - **核心功能测试全 mock 时必须声明测试盲区**（2026-08-10）：当核心逻辑没有真实 API/模型/二进制调用时，verify evidence 必须显式列出哪些行为未真实验证；reviewer 必须逐行审查核心实现（mock 测试通过 ≠ 逻辑正确），部署后补至少 1 个真实 e2e。
+- **组合测试失败先 stash 对比基线**（2026-08-11）：新测试与既有测试同跑失败时，先 `git stash` 跑原始状态再恢复，快速判断是否自己引入；原始状态也失败 = 既有测试顺序缺陷，不归因自己。fixture 替换全局 engine/session 必须 teardown 恢复。
 - **核心路径改动先跑基线再验证**（2026-08-05 #7）：改动解析/核心逻辑时，先用 `git stash` 跑一次改动前测试作为基线，再恢复改动跑一次，对比差异。防止"预存在失败被误判为回归"或"回归被当成预存在"。证据中记录基线结果。
 - 如果项目存在 `A -> B -> C` 式 fallback，不仅要验证每一级能工作，还要验证上一级失败时是否真的切到下一级。
 - 如果项目依赖缓存、TTL、过期或刷新机制，至少定义有效态、失效态、恢复态三类验证。
