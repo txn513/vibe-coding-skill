@@ -198,6 +198,18 @@ def _check_worktree_state(project_root: str) -> str | None:
     return None
 
 
+def _check_done_clean_worktree(project_root: str, target: str) -> str | None:
+    """2026-08-10: done before clean worktree causes snapshot/review loops."""
+    if target != "done":
+        return None
+    if _worktree_state(project_root) != "dirty":
+        return None
+    return (
+        "advance 前确认: done 前工作区应 clean；先提交 evidence/修复文件，"
+        "再确认最新 review-decision Snapshot 与当前 HEAD 匹配，避免反复重录审查"
+    )
+
+
 def _check_plan_digest(
     project_root: str, spec_name: str, spec_content: str,
     current_status: str,
@@ -767,6 +779,11 @@ def build_advance_checklist(
         project_root, spec_name, spec_content, target_status,
         max_rounds=(workflow.get("plan_eval", {}) or {}).get("max_rounds", 5),
     )
+    if hint:
+        hints.append(hint)
+
+    # 13. Done-before-clean-worktree guard (2026-08-10).
+    hint = _check_done_clean_worktree(project_root, target_status)
     if hint:
         hints.append(hint)
 

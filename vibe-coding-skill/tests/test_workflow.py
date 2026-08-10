@@ -191,6 +191,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("重启对应环境服务", content)
         self.assertIn("启动时间 > 代码 commit 时间", content)
         self.assertIn("缓存清理", content)
+        self.assertIn("release-readiness", content)
+        self.assertIn("真实链路验证", content)
 
     def test_frontend_template_covers_cache_bump(self) -> None:
         """2026-08-09: frontend source changes require cache version bump."""
@@ -200,6 +202,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("bump 缓存版本", content)
         self.assertIn("index.html", content)
         self.assertIn("CACHE_NAME", content)
+
+    def test_testing_template_covers_mock_blind_spots(self) -> None:
+        """2026-08-10: all-mock core tests must declare blind spots."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("核心功能测试全 mock 时必须声明测试盲区", content)
+        self.assertIn("逐行审查核心实现", content)
 
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
@@ -9899,6 +9909,12 @@ class AdvanceChecklistTests(unittest.TestCase):
             "# demo\n",
             encoding="utf-8",
         )
+        import subprocess as _sp
+        _sp.run(["git", "init", "-q", str(self.project)], check=False, capture_output=True)
+        _sp.run(["git", "config", "user.email", "t@e"], cwd=str(self.project), check=False, capture_output=True)
+        _sp.run(["git", "config", "user.name", "T"], cwd=str(self.project), check=False, capture_output=True)
+        _sp.run(["git", "add", "-A"], cwd=str(self.project), check=False, capture_output=True)
+        _sp.run(["git", "commit", "-q", "-m", "fixture"], cwd=str(self.project), check=False, capture_output=True)
         out = self._hint("done")
         self.assertNotIn("证据缺失", out)
         self.assertNotIn("<!-- vibe:advance_checklist:", out)
@@ -10002,6 +10018,14 @@ class AdvanceChecklistTests(unittest.TestCase):
         )
         out = self._hint("in-progress", current="spec-ready")
         self.assertIn("独立方案评估循环", out)
+
+    def test_done_dirty_worktree_hint(self) -> None:
+        """2026-08-10: done advance should warn about dirty worktree."""
+        import subprocess as _sp
+        _sp.run(["git", "init", "-q", str(self.project)], check=False, capture_output=True)
+        (self.project / "dirty.txt").write_text("x\n", encoding="utf-8")
+        out = self._hint("done")
+        self.assertIn("done 前工作区应 clean", out)
 
     def test_plan_eval_near_filename_reported_in_hint(self) -> None:
         """Nonstandard plan eval filenames should be called out."""
