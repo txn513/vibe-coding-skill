@@ -244,6 +244,16 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("commit-claims-code-anchor", content)
         self.assertIn("grep", content)
 
+    def test_debugging_template_covers_verify_and_poll_audit(self) -> None:
+        """2026-08-12: verify-before-fix and poll-loop audit rules."""
+        content = (SKILL_DIR / "templates" / "rules" / "debugging.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("verify-before-fix", content)
+        self.assertIn("git blame", content)
+        self.assertIn("poll-loop-audit", content)
+        self.assertIn("setInterval", content)
+
     def test_deployment_template_covers_local_functional_smoke(self) -> None:
         """2026-08-10: local deps and real feature calls are required."""
         content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
