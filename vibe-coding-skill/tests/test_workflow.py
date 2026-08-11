@@ -246,6 +246,30 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("组合测试失败先 stash 对比基线", content)
         self.assertIn("teardown 恢复", content)
 
+    def test_security_template_covers_log_sanitization(self) -> None:
+        """2026-08-11: response-safe is not log-safe."""
+        content = (SKILL_DIR / "templates" / "rules" / "security.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("响应 + 日志双出口都要脱敏", content)
+        self.assertIn("caplog", content)
+
+    def test_testing_template_covers_regex_real_forms(self) -> None:
+        """2026-08-11: regex tests must cover dict/JSON/query forms."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("正则/解析类测试必须覆盖真实数据形态", content)
+        self.assertIn("dict repr", content)
+
+    def test_review_template_covers_changes_requested_loop(self) -> None:
+        """2026-08-11: CHANGES_REQUESTED must be re-reviewed."""
+        content = (SKILL_DIR / "templates" / "rules" / "review.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("CHANGES_REQUESTED 必须重评审", content)
+        self.assertIn("fresh session", content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
