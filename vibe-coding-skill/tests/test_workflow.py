@@ -278,6 +278,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("响应 + 日志双出口都要脱敏", content)
         self.assertIn("caplog", content)
 
+    def test_security_template_covers_identity_deps(self) -> None:
+        """2026-08-12: auth changes must audit identity readers and keys."""
+        content = (SKILL_DIR / "templates" / "rules" / "security.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("身份依赖与限流 key", content)
+        self.assertIn("get_user_key", content)
+        self.assertIn("token[:12]", content)
+
     def test_testing_template_covers_regex_real_forms(self) -> None:
         """2026-08-11: regex tests must cover dict/JSON/query forms."""
         content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(

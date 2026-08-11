@@ -26,3 +26,10 @@
 - 日志侧用 token-only 脱敏（保留 URL / 路径可调试，只脱 token / 密钥）。
 - 测试必须断言日志行（`caplog`）不含敏感值，不只断言响应体。
 - 自检：每个 `logger.info` / `logger.exception` 调用点检查是否可能含 token 字段值。
+
+## 身份依赖与限流 key
+
+- 登录机制变更（Authorization → cookie → 新 token 格式）时，必须 grep 所有“读身份”的组件：限流 `get_user_key`、middleware、日志、审计；不能只看 auth.py 自身。
+- 变更前列清单：哪些代码假设身份在 X 位置，逐个验证与当前登录机制一致。
+- 设计任何 identity key 时必须验证“每个用户唯一”：token 前缀 / 哈希片段 ≠ 用户标识（JWT header 恒定、盐前缀恒定），必须 decode 出真实唯一字段（user_id / jti）。
+- 自检：构造 2 个不同用户 token，断言 key 不同；禁止 `token[:12]` / `md5(token)[:8]` 类实现。
