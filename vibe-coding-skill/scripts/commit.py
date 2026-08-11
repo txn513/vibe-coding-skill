@@ -473,6 +473,43 @@ def _check_frontend_cache_bump(changed_files: list[str]) -> None:
         print()
 
 
+def _check_commit_claims_code_anchor(
+    project_root: str,
+    commit_message: str,
+    changed_files: list[str],
+) -> None:
+    """2026-08-11: backticked symbols in the message must exist in code."""
+    if not commit_message or not changed_files:
+        return
+    symbols = sorted(set(
+        re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", commit_message)
+    ))
+    if not symbols:
+        return
+    missing = []
+    for symbol in symbols:
+        found = False
+        for filepath in changed_files:
+            full = os.path.join(project_root, filepath)
+            if not os.path.isfile(full):
+                continue
+            try:
+                with open(full, encoding="utf-8", errors="ignore") as handle:
+                    if symbol in handle.read():
+                        found = True
+                        break
+            except OSError:
+                continue
+        if not found:
+            missing.append(symbol)
+    if missing:
+        print("⚠️  commit message 声称的技术符号未在本次改动代码中找到（advisory, commit-claims-code-anchor）:")
+        print("   " + ", ".join(missing))
+        print("   自检: grep -n '<symbol>' 本次改动文件；找不到 = 先补代码或改 message，不许带病提交。")
+        print("<!-- vibe:commit_claims_code_anchor: missing=" + ",".join(missing) + " -->")
+        print()
+
+
 # Rule 53d: pending review marker for gate bypass tracking.
 # When --quick or --no-verify commits succeed, a marker is written so
 # vibe next/status can remind the agent to run vibe review later.
@@ -1285,6 +1322,9 @@ def commit(
                                 path = new_part
                             changed_files.append(_decode_git_path(path))
             _check_frontend_cache_bump(changed_files)
+            _check_commit_claims_code_anchor(
+                project_root, commit_message_arg or "", changed_files,
+            )
             missing_files = []
             for filepath in changed_files:
                 # 2026-07-29: skip governance files (.agents/ specs/plans/

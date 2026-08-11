@@ -236,6 +236,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("新测试必须覆盖真实 HTTP 入口", content)
         self.assertIn("TestClient", content)
 
+    def test_commit_template_covers_code_anchor(self) -> None:
+        """2026-08-11: commit claims must have code anchors."""
+        content = (SKILL_DIR / "templates" / "rules" / "commit.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("commit-claims-code-anchor", content)
+        self.assertIn("grep", content)
+
     def test_deployment_template_covers_local_functional_smoke(self) -> None:
         """2026-08-10: local deps and real feature calls are required."""
         content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
@@ -14665,6 +14673,39 @@ class FrontendCacheBumpAdvisoryTests(unittest.TestCase):
                 ["frontend/app.js", "frontend/index.html", "frontend/sw.js"]
             )
         self.assertNotIn("未同时 bump", buf.getvalue())
+
+
+class CommitClaimsCodeAnchorTests(unittest.TestCase):
+    """Cover 2026-08-11: commit message symbols must exist in changed code."""
+
+    def test_warns_when_claimed_symbol_missing(self) -> None:
+        import commit, io, contextlib, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                commit._check_commit_claims_code_anchor(
+                    tmp, "feat: implement `AI_SUMMARY_WHISPER_MAX_SECONDS`", ["app.py"],
+                )
+            self.assertIn("未在本次改动代码中找到", buf.getvalue())
+            self.assertIn("AI_SUMMARY_WHISPER_MAX_SECONDS", buf.getvalue())
+
+    def test_silent_when_claimed_symbol_exists(self) -> None:
+        import commit, io, contextlib, tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "app.py").write_text(
+                "AI_SUMMARY_WHISPER_MAX_SECONDS = 900\n", encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                commit._check_commit_claims_code_anchor(
+                    tmp, "feat: implement `AI_SUMMARY_WHISPER_MAX_SECONDS`", ["app.py"],
+                )
+            self.assertNotIn("未在本次改动代码中找到", buf.getvalue())
 
 
 class ReviewMarkerTTLTests(unittest.TestCase):
