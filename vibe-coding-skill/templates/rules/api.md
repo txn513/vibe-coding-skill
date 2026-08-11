@@ -26,3 +26,10 @@
 - 新增服务端下载/访问外部媒体 URL 的代码，必须复用项目已有防盗链模式（referer + UA，如 `get_platform_cdn_config(platform)` / `download_file` / `_safe_request`），禁止裸 `httpx.get` / `requests.get` 下载平台 CDN 链接。
 - Code Review 必须 grep 项目是否已有同类访问逻辑并复用，不能另起一套。
 - 平台 CDN 防盗链是常态不是特例；403 应显式处理或告警，不能静默失败。
+
+## 路由与装饰器绑定
+
+- 新增函数定义禁止插入 `@decorator` 与 `def` 之间：装饰器绑定紧随的 def，插入即劫持路由。
+- 新增 helper 必须放在被装饰函数之后（模块级位置）或独立模块。
+- 核心端点改动必须加 HTTP 级路由测试：按 `(method, path)` 匹配路由，断言 `endpoint is 目标函数`。
+- 自检：改动后 `grep -B 2 "async def <fn>"` 确认 decorator 仍直接绑定。

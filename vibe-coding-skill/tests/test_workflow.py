@@ -220,6 +220,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("get_platform_cdn_config", content)
         self.assertIn("禁止裸", content)
 
+    def test_api_template_covers_decorator_route_binding(self) -> None:
+        """2026-08-11: helpers must not sit between decorator and def."""
+        content = (SKILL_DIR / "templates" / "rules" / "api.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("路由与装饰器绑定", content)
+        self.assertIn("endpoint is 目标函数", content)
+
+    def test_testing_template_covers_http_entry(self) -> None:
+        """2026-08-11: tests must exercise real HTTP entry points."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("新测试必须覆盖真实 HTTP 入口", content)
+        self.assertIn("TestClient", content)
+
     def test_deployment_template_covers_local_functional_smoke(self) -> None:
         """2026-08-10: local deps and real feature calls are required."""
         content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
