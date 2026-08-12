@@ -254,6 +254,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("poll-loop-audit", content)
         self.assertIn("setInterval", content)
 
+    def test_testing_template_covers_actual_run(self) -> None:
+        """2026-08-12: new code must be actually executed."""
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("写完必须实际运行验证", content)
+        self.assertIn("NameError", content)
+
+    def test_error_template_covers_retry_dedup(self) -> None:
+        """2026-08-12: retry paths must bypass normal dedup guards."""
+        content = (SKILL_DIR / "templates" / "rules" / "error.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("重试与补偿路径", content)
+        self.assertIn("去重", content)
+        self.assertIn("force", content)
+
     def test_deployment_template_covers_local_functional_smoke(self) -> None:
         """2026-08-10: local deps and real feature calls are required."""
         content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
