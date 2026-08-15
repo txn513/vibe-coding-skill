@@ -202,6 +202,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("bump 缓存版本", content)
         self.assertIn("index.html", content)
         self.assertIn("CACHE_NAME", content)
+        self.assertIn("后缀区分", content)
+
+    def test_markdown_template_covers_frontmatter_trap(self) -> None:
+        """2026-08-15: bare --- must not appear in markdown bodies."""
+        content = (SKILL_DIR / "templates" / "rules" / "markdown.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("frontmatter-trap", content)
+        self.assertIn("裸 `---`", content)
 
     def test_testing_template_covers_mock_blind_spots(self) -> None:
         """2026-08-10: all-mock core tests must declare blind spots."""
@@ -2528,6 +2537,48 @@ class DoctorSpecMetadataParsingTests(unittest.TestCase):
         self.assertTrue(
             any("missing dependency missing-spec-abc" in w for w in result["warnings"]),
             result["warnings"],
+        )
+
+
+class DoctorMarkdownFrontmatterTrapTests(unittest.TestCase):
+    """Cover 2026-08-15: doctor flags bare --- in .agents markdown."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_warns_on_more_than_two_bare_separators(self) -> None:
+        import doctor_project
+        notes = self.project / ".agents" / "notes"
+        notes.mkdir(parents=True, exist_ok=True)
+        (notes / "x.md").write_text(
+            "# x\n\n---\n\n## body\n\n---\n\ntext\n\n---\n",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._audit_markdown_frontmatter_trap(str(self.project), warnings)
+        self.assertTrue(
+            any("裸 `---`" in w for w in warnings),
+            warnings,
+        )
+
+    def test_silent_with_standard_frontmatter(self) -> None:
+        import doctor_project
+        specs = self.project / ".agents" / "specs"
+        specs.mkdir(parents=True, exist_ok=True)
+        (specs / "x.md").write_text(
+            "# x\n\n> 状态: draft\n",
+            encoding="utf-8",
+        )
+        warnings: list[str] = []
+        doctor_project._audit_markdown_frontmatter_trap(str(self.project), warnings)
+        self.assertFalse(
+            any("裸 `---`" in w for w in warnings),
+            warnings,
         )
 
 

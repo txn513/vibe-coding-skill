@@ -26,5 +26,6 @@
 - **修改 `frontend/*.js` / `frontend/*.css` 时，提交/发布前必须 bump 缓存版本**：
   - `index.html` 中对应资源版本号（`app.js?v=YYYYMMDD` / `styles.css?v=YYYYMMDD`）。
   - `sw.js` 的 `CACHE_NAME` 递增（触发旧缓存清理）。
+  - 同一天多次改动用后缀区分（`?v=20260815a` / `?v=20260815b`），避免同日覆盖导致缓存判断失效。
   - 验证：curl 首页确认新版本号 + e2e 确认加载新资源。
 - 服务端/行为修复不等于前端用户可见修复：浏览器与 service worker 缓存可能继续返回旧前端。

@@ -447,6 +447,37 @@ def _audit_directory_structure(project_root: str, warnings: list[str]) -> None:
 
 
 
+def _audit_markdown_frontmatter_trap(project_root: str, warnings: list[str]) -> None:
+    """2026-08-15: bare --- in .agents markdown can break frontmatter."""
+    agents_dir = os.path.join(project_root, ".agents")
+    if not os.path.isdir(agents_dir):
+        return
+    trap_files = []
+    for dirpath, _, filenames in os.walk(agents_dir):
+        if ".git" in dirpath:
+            continue
+        for filename in filenames:
+            if not filename.endswith(".md"):
+                continue
+            path = os.path.join(dirpath, filename)
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    lines = handle.read().splitlines()
+            except OSError:
+                continue
+            bare_lines = [i + 1 for i, line in enumerate(lines) if line.strip() == "---"]
+            if len(bare_lines) > 2:
+                rel = os.path.relpath(path, project_root)
+                trap_files.append(f"{rel}:{','.join(map(str, bare_lines))}")
+    if trap_files:
+        sample = ", ".join(trap_files[:5])
+        more = f" (+{len(trap_files) - 5})" if len(trap_files) > 5 else ""
+        warnings.append(
+            f"{len(trap_files)} 个 .agents markdown 含裸 `---` 分隔线，可能截断 frontmatter"
+            f"（{sample}{more}）。改用 *** 或标题分隔。"
+        )
+
+
 def _audit_unbound_rules(project_root: str, warnings: list[str]) -> None:
     """Check .agents/rules/ for TBD/TODO markers and stale proposed rules.
 
@@ -683,6 +714,7 @@ def doctor(project_root: str) -> dict:
     _audit_reproduction_runtime_present(project_root, warnings)
     _audit_inbox_drift(project_root, warnings)
     _audit_directory_structure(project_root, warnings)
+    _audit_markdown_frontmatter_trap(project_root, warnings)
     _audit_docs(project_root, warnings)
     _audit_unbound_rules(project_root, warnings)
     _audit_spec_status_drift(project_root, warnings)
