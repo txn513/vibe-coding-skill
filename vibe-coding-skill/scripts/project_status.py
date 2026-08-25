@@ -580,6 +580,7 @@ def _print_untagged_precipitation_hint(project_root: str) -> None:
     (those lacking [active:]/[deferred:]/[superseded:]/[永不:] tags).
     """
 
+    import time
     retros_dir = os.path.join(project_root, ".agents", "retros")
     if not os.path.isdir(retros_dir):
         return
@@ -622,7 +623,7 @@ def _print_untagged_precipitation_hint(project_root: str) -> None:
                 old_content = f.read()
             if "## 沉淀清单" not in old_content:
                 continue
-            old_section = re.search(r"## 沉淀清单.*?(?=\\n## |\\Z)", old_content, re.DOTALL)
+            old_section = re.search(r"## 沉淀清单.*?(?=\n## |\Z)", old_content, re.DOTALL)
             if not old_section:
                 continue
             old_bullets = re.findall(r"^-\s+(.+)$", old_section.group(0), re.MULTILINE)

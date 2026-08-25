@@ -2726,6 +2726,34 @@ class ArchiveStatusTests(unittest.TestCase):
         self.assertIn("archive-stale", output)
 
 
+class UntaggedPrecipitationHintTests(unittest.TestCase):
+    """Cover Rule 60/65 precipitation hint without NameError (20260820)."""
+
+    def test_old_active_entry_is_flagged_without_nameerror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            retros = Path(tmp) / ".agents" / "retros"
+            retros.mkdir(parents=True, exist_ok=True)
+            recent = retros / "recent.md"
+            recent.write_text(
+                "## 沉淀清单\n- [deferred: demo] recent demo (项目级)\n",
+                encoding="utf-8",
+            )
+            old = retros / "old.md"
+            old.write_text(
+                "## 沉淀清单\n- [active: R12] 治理提示必须可用 (skill 级)\n",
+                encoding="utf-8",
+            )
+            old_ts = time.time() - 8 * 86400
+            os.utime(old, (old_ts, old_ts))
+
+            output = io.StringIO()
+            with redirect_stdout(output):
+                project_status._print_untagged_precipitation_hint(tmp)
+
+            self.assertIn("old.md", output.getvalue())
+            self.assertIn("1 条 [active: ...] 沉淀在旧 retro", output.getvalue())
+            self.assertNotIn("Traceback", output.getvalue())
+
 class ProjectNextOnboardingTests(unittest.TestCase):
     """Cover 2026-08-07: `vibe next` on an empty dir must guide init."""
 
