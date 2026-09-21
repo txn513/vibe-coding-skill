@@ -872,6 +872,15 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
   let r66ToolCallCount = 0;
   let r66StatusSeen = false;
   let r66Warned = false;
+
+  // Strip single/double-quoted segments before matching command intent.
+  // Without this, text *inside* a quoted argument masquerades as a command:
+  // `grep -rn "vibe commit" SKILL.md` (pure read) looks mutating, and
+  // `git commit -m "x; vibe status"` self-certifies recovery. Quoted
+  // content never invokes anything, so it must not participate in matching.
+  const stripQuotedSegments = (cmd: string): string =>
+    cmd.replace(/'[^']*'|"[^"]*"/g, " ");
+
   pi.on("tool_call", async (event, ctx) => {
     // recovery state can also be established by reading the state files
     // directly (the extension cannot see the agent's intent, so a Read of
@@ -886,12 +895,13 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
     // Only count bash tool calls — vibe status can only run via bash
     if (event.toolName !== "bash") return;
     const cmd = event.input?.command ?? "";
+    const probe = stripQuotedSegments(cmd);
     // Check if this is a vibe recovery command — counts as compliance, not business operation
     // (vibe resume is the read-only recovery brief; status/next cover authoritative gate verdicts)
     // Anchor to a command position so a commit message that merely
     // mentions the phrase (e.g. `git commit -m "vibe status"`) cannot
     // self-certify recovery.
-    if (/(?:^|;|&&|\|\|)\s*(?:python3?\s+\S*vibe\.py|vibe)\s+(resume|status|next)\b/.test(cmd)) {
+    if (/(?:^|;|&&|\|\|)\s*(?:python3?\s+\S*vibe\.py|vibe)\s+(resume|status|next)\b/.test(probe)) {
       r66StatusSeen = true;
       return; // recovery command itself doesn't count as a "business" bash call
     }
@@ -899,8 +909,8 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
     // Block only when the agent tries a *mutating* governance action without
     // ever recovering. Pure exploration (git status / grep / pytest / ls)
     // must never block — that is legitimate work, not a skipped recovery.
-    const isMutating = /vibe(?:\.py)?\s+(commit|advance|amend|evidence|review-decision)\b/.test(cmd)
-      || /(?:^|;|&&|\|\|)\s*git\s+commit\b/.test(cmd);
+    const isMutating = /(?:^|;|&&|\|\|)\s*(?:python3?\s+\S*vibe\.py|vibe)\s+(commit|advance|amend|evidence|review-decision)\b/.test(probe)
+      || /(?:^|;|&&|\|\|)\s*git\s+commit\b(?!.*(?:--dry-run))/.test(probe);
     if (!r66StatusSeen && isMutating) {
       const msg = `R66: 修改性操作前必须先恢复上下文：跑 \`vibe resume .\`（只读恢复简报；需要权威门禁结论时再跑 \`vibe status .\` + \`vibe next .\`）。`;
       ctx.ui.notify(`🚫 ${msg}`, "warning");
