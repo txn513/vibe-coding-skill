@@ -172,3 +172,32 @@ class VersionBumpTests(unittest.TestCase):
             after_first, after_second,
             "second bump must be a no-op when HEAD is already a bump commit",
         )
+
+    def test_bump_commit_carries_vibe_commit_trailer(self) -> None:
+        """The bump commit must carry `Vibe-Commit:` so it does not
+        pollute the Rule 53 'recent commits missing trailer' advisory.
+
+        Regression for 2026-09-21: `vibe version-bump` used a raw
+        `git commit --no-verify` with no trailer, so every bump landed
+        an untrailered commit and doctor/status flagged the Skill for
+        bypassing its own gate.
+        """
+        import version_bump
+        self._commit("feat: trailer regression")
+        (self.repo / "VERSION").write_text("placeholder\n", encoding="utf-8")
+        subprocess.run(
+            ["git", "-C", str(self.repo), "add", "VERSION"],
+            check=False, capture_output=True,
+        )
+        original_dir = version_bump._SKILL_DIR
+        version_bump._SKILL_DIR = str(self.repo)
+        try:
+            rc = version_bump.bump()
+        finally:
+            version_bump._SKILL_DIR = original_dir
+        self.assertEqual(rc, 0)
+        body = self._run_git("log", "-1", "--format=%B")
+        self.assertIn(
+            "Vibe-Commit:", body,
+            "bump commit must carry a Vibe-Commit trailer (Rule 53)",
+        )

@@ -193,8 +193,18 @@ def bump() -> int:
         return 1
 
     commit_msg = BUMP_SUBJECT_PREFIX
+    # Carry the Rule 53 trailer even though this is a --no-verify commit.
+    # The bump touches only VERSION (no code, no verify scope), so the
+    # two-step review gate would be pure overhead — but the *trailer*
+    # is not overhead: doctor_project.py and project_status.py both scan
+    # recent commit bodies for `^Vibe-Commit:`, and install_precommit_hook
+    # blocks any commit lacking it. Omitting it made every bump pollute
+    # the "recent commits missing trailer" advisory and left the Skill
+    # bypassing its own gate. The trailer records *how* the commit was
+    # made: a Skill self-maintenance bump, not ordinary business code.
+    commit_body = commit_msg + "\n\nVibe-Commit: skill-version-bump"
     commit_proc = _run_git(
-        "commit", "-m", commit_msg,
+        "commit", "-m", commit_body,
         "--no-verify",
         cwd=git_root,
     )
