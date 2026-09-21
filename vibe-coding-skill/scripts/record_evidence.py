@@ -322,7 +322,7 @@ def record_evidence(
             try:
                 proc = _sp.run(
                     cmd, cwd=project_root,
-                    capture_output=True, text=True, timeout=120,
+                    capture_output=True, text=True, timeout=1800,
                 )
                 output = proc.stdout[-2000:] if len(proc.stdout) > 2000 else proc.stdout
                 stderr = proc.stderr[-500:] if len(proc.stderr) > 500 else proc.stderr
@@ -335,8 +335,8 @@ def record_evidence(
                 execute_outputs.append(captured)
                 print(f"   ✅ {exit_info}")
             except _sp.TimeoutExpired:
-                execute_outputs.append(f"$ {cmd_str}\n[TIMEOUT after 120s]")
-                print(f"   ⚠️ 超时 (120s)")
+                execute_outputs.append(f"$ {cmd_str}\n[TIMEOUT after 1800s]")
+                print(f"   ⚠️ 超时 (1800s)")
             except (OSError, FileNotFoundError) as e:
                 execute_outputs.append(f"$ {cmd_str}\n[ERROR: {e}]")
                 print(f"   ⚠️ 执行失败: {e}")
@@ -484,7 +484,31 @@ def record_evidence(
             # 2026-07-22: also capture into execute_outputs when --execute is on
             if execute:
                 execute_outputs.append(f"$ {_redact_output(shlex.join(argv))}\n{output}")
+        declared = result
         result = "passed" if passed else "failed"
+        if result != declared:
+            # 2026-09-21 (candidate D): the configured command's exit code
+            # overrides the declared passed/failed. Previously this was
+            # silent, so an agent that wrote `passed` was confused when
+            # the gate later rejected the evidence as `failed`. Make the
+            # override explicit and point at the fix.
+            bad = [
+                code
+                for code in exit_codes
+                if code not in ("0",)
+            ]
+            print(
+                f"\u2139\ufe0f  证据结果被配置命令覆盖: 声明={declared}, "
+                f"实际={result} (Exit: {','.join(exit_codes) or 'N/A'})"
+            )
+            print(
+                "   配置的 verify 命令退出码非 0 时，evidence 结果会强制为 failed，"
+                "advance/release gate 会拒绝。"
+            )
+            if any(code == "timeout" for code in bad):
+                print("   超时: 缩短命令或提高超时（--configured 上限 1800s）。")
+            print("<!-- vibe:evidence_result_override: "
+                  f"declared={declared} actual={result} -->")
         command_output = "\n\n".join(outputs)
         evidence = evidence or f"执行 {len(commands)} 个项目命令"
 

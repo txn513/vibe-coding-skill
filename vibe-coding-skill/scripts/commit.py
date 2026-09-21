@@ -971,6 +971,35 @@ def _print_expected_file_list(project_root: str) -> None:
           f"{len(staged)} untracked={len(untracked)} -->")
 
 
+def _print_review_summary_template(project_root: str) -> None:
+    """Print a copy-pasteable review-summary template at step 1.
+
+    2026-09-21: previously only the untracked-file pre-print existed, and
+    only when no --paths/--staged was used. The missing_file_review gate
+    (exit 8) then fired at step 2, forcing the agent to rewrite the whole
+    summary. Printing the exact required shape (one part per staged file,
+    each carrying a line reference) at step 1 lets the agent write it
+    correctly the first time.
+    """
+    staged = _staged_files(project_root)
+    if not staged:
+        return
+    # Rule 53: governance files are exempt from the per-file gate.
+    reviewable = [f for f in staged if not _is_governance_file(f)]
+    if not reviewable:
+        return
+    print()
+    print("\U0001f4cb Step 2 review-summary 模板 (逐文件审查结论 — 复制后填入实际观察):")
+    print(f"   必须覆盖全部 {len(reviewable)} 个非治理变更文件；每个 part 用换行分隔，")
+    print("   格式为 `<文件名>: L<行号> <你在 diff 里实际观察到的内容>`。")
+    for path in reviewable[:20]:
+        print(f"     {os.path.basename(path)}: L<n> <conclusion>")
+    if len(reviewable) > 20:
+        print(f"     ... 还有 {len(reviewable) - 20} 个文件")
+    print("<!-- vibe:commit_review_template: "
+          f"files={len(reviewable)} -->")
+
+
 def _changed_files_for_plan_refresh(project_root: str, staged_only: bool, paths: list[str] | None) -> list[str]:
     """Detect changed .agents/specs/*.md files and return spec names.
 
@@ -1216,6 +1245,10 @@ def commit(
     # 2026-07-11 candidate 1.
     if not paths and not staged_only:
         _print_expected_file_list(project_root)
+    # Always print the exact step-2 review-summary shape, even with
+    # --paths/--staged. This is the step where the agent sees the diff;
+    # giving the template now prevents a downstream format retry.
+    _print_review_summary_template(project_root)
     # Rule 64 advisory runs at diff_shown so the agent sees the
     # anti-pattern alongside the diff. Position rationale: if the
     # advisory only fires after the review gate, the agent is already
@@ -1943,7 +1976,40 @@ def commit(
         print("⚠️  Rule 53d: 此 commit 跳过了 review gate，已记录到 pending review marker。")
         print("   下次 vibe next / vibe status 会提醒补跑 vibe review。")
         print("<!-- vibe:commit_rule53d_marker: written -->")
+    if completed.returncode == 0:
+        _advise_version_bump_if_needed(project_root)
     return completed.returncode
+
+
+def _advise_version_bump_if_needed(project_root: str) -> None:
+    """Skill-repo only: if HEAD is not a VERSION bump commit, advise.
+
+    2026-09-21 (candidate E): landing a feature commit in the Skill repo
+    without bumping VERSION makes every consumer's `vibe upgrade` report
+    a false 'up to date' (drift). This used to surface only after
+    SkillVersionDrift tests went red or doctor warned. Surfacing it right
+    after a successful commit turns a delayed diagnosis into a one-line
+    action (`vibe version-bump`).
+    """
+    version_file = os.path.join(project_root, "VERSION")
+    if not os.path.isfile(version_file):
+        return
+    tag = _get_commit_short_hash(project_root)
+    if not tag:
+        return
+    try:
+        with open(version_file, encoding="utf-8") as handle:
+            current = handle.read().strip()
+    except OSError:
+        return
+    if current.startswith(tag):
+        return  # this commit IS the bump
+    print()
+    print("\U0001f4a1 Skill VERSION 未随本次 commit bump (Rule 52 / 2026-09-21 candidate E):")
+    print(f"   HEAD={tag} 但 VERSION='{current}'")
+    print("   消费者 `vibe upgrade` 会误报 'up to date'，直到下一次 bump。")
+    print("   修复: 跑 `vibe version-bump`（会写入 <HEAD>-<slug> 并单独提交）。")
+    print("<!-- vibe:version_bump_reminder: head=" + tag + " -->")
 
 
 

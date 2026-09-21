@@ -813,19 +813,25 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
 
   // R-D-79: stall breaker — only active during bug/fix diagnosis
   pi.on("tool_call", async (event, ctx) => {
+    // Reading/searching is always evidence collection, regardless of tool.
+    if (["read", "grep", "find", "ls", "glob"].includes(event.toolName)) {
+      r_d_79_stall_counter = 0;
+      return;
+    }
     if (event.toolName !== "bash") return;
     // Only activate when there's an active fix-/bug spec in-progress
     if (!hasActiveBugSpec(projectRoot)) return;
     const cmd = event.input?.command ?? "";
-    if (isEvidenceCollection(cmd)) {
+    // Default is evidence: only edit-intent commands advance the stall counter.
+    if (!isEditIntent(cmd)) {
       r_d_79_stall_counter = 0;
       return;
     }
     r_d_79_stall_counter++;
     if (r_d_79_stall_counter >= R_D_79_STALL_THRESHOLD) {
       ctx.ui.notify(
-        `⚠️ R-D-79 卡顿熔断: 已 ${r_d_79_stall_counter} 轮无证据收集命令 (tail/curl/grep/pytest). ` +
-        `Bug 排查三层证据法要求按 Step 0-5 收集证据, 暂停一下回到 Step 0 重新开始.`,
+        `⚠️ R-D-79 卡顿提示: 已连续 ${r_d_79_stall_counter} 次改动/提交类命令，期间没有读取或搜索证据。` +
+        `如果证据已收齐，忽略此提示；否则先 grep/read 定位二分点再继续改。`,
         "warning"
       );
       r_d_79_stall_counter = 0; // reset after warning to avoid spam
@@ -865,25 +871,45 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
 
   let r66ToolCallCount = 0;
   let r66StatusSeen = false;
+  let r66Warned = false;
   pi.on("tool_call", async (event, ctx) => {
+    // recovery state can also be established by reading the state files
+    // directly (the extension cannot see the agent's intent, so a Read of
+    // .agents/activity.md or AGENTS.md counts as recovery too).
+    if (["read", "grep", "find", "ls"].includes(event.toolName)) {
+      const target = String(event.input?.path ?? event.input?.file_path ?? event.input?.pattern ?? "");
+      if (/\.agents\/|AGENTS\.md/.test(target)) {
+        r66StatusSeen = true;
+      }
+      return;
+    }
     // Only count bash tool calls — vibe status can only run via bash
     if (event.toolName !== "bash") return;
     const cmd = event.input?.command ?? "";
     // Check if this is a vibe recovery command — counts as compliance, not business operation
     // (vibe resume is the read-only recovery brief; status/next cover authoritative gate verdicts)
-    if (/vibe(?:\.py)?\s+(resume|status|next)/.test(cmd)) {
+    if (/vibe(?:\.py)?\s+(resume|status|next)\b/.test(cmd)) {
       r66StatusSeen = true;
       return; // recovery command itself doesn't count as a "business" bash call
     }
     r66ToolCallCount++;
-    // Warn on first 2 bash calls, block on 3rd if no vibe status
-    if (!r66StatusSeen && r66ToolCallCount >= 3) {
-      const msg = `R66: 前 3 次 bash 调用内必须先跑 \`vibe resume .\`（只读恢复简报；需要权威门禁结论时再跑 \`vibe status .\` + \`vibe next .\`）。当前是第 ${r66ToolCallCount} 次 bash 调用。`;
+    // Block only when the agent tries a *mutating* governance action without
+    // ever recovering. Pure exploration (git status / grep / pytest / ls)
+    // must never block — that is legitimate work, not a skipped recovery.
+    const isMutating = /vibe(?:\.py)?\s+(commit|advance|amend|evidence|review-decision)\b/.test(cmd)
+      || /(?:^|;|&&|\|\|)\s*git\s+commit\b/.test(cmd);
+    if (!r66StatusSeen && isMutating) {
+      const msg = `R66: 修改性操作前必须先恢复上下文：跑 \`vibe resume .\`（只读恢复简报；需要权威门禁结论时再跑 \`vibe status .\` + \`vibe next .\`）。`;
       ctx.ui.notify(`🚫 ${msg}`, "warning");
       appendEnforcerLog(projectRoot, "R66", "block", cmd, msg);
       return blockWithWarning(msg);
-    } else if (!r66StatusSeen && r66ToolCallCount < 3) {
-      ctx.ui.notify(`⚠️ R66: 还没跑 vibe resume/status，当前第 ${r66ToolCallCount} 次 bash 调用`, "warning");
+    }
+    if (!r66StatusSeen && !r66Warned && r66ToolCallCount >= 5) {
+      r66Warned = true; // warn once per session, never spam
+      ctx.ui.notify(
+        `⚠️ R66: 还没跑 \`vibe resume\`。如果这是新 session / compact 之后，请先恢复上下文。`,
+        "warning"
+      );
       appendEnforcerLog(projectRoot, "R66", "warning", cmd, "vibe resume/status not yet called");
     }
   });
@@ -891,22 +917,33 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
 }
 
 
-// R-D-79: bug-diagnosis stall breaker. Tracks bash tool_calls per session;
-// when N consecutive calls have NOT been evidence-collection (tail/curl/grep),
-// emits a soft warning. Resets to 0 on evidence command.
+// R-D-79: bug-diagnosis stall breaker.
+//
+// Design (2026-09-21 rework): the old version used a *whitelist* of
+// "evidence commands" and counted everything else as a stall. That
+// false-fired constantly because agents legitimately gather evidence
+// with tools the whitelist did not know about (Read/Grep tool calls,
+// git diff/log/show, sed -n, cat, awk, plain grep without -n,
+// npm test / vitest / go test, running a repro script, ...).
+//
+// The revised rule flips the direction: only *edit-intent* commands
+// count as a stall. Everything else — including any read-only shell
+// command and the read/grep/find/ls tools — counts as evidence
+// collection. A stall warning requires N consecutive edit-intent
+// bash calls with no evidence collection in between.
+//
 // Per-session state — resets on session_start.
 let r_d_79_stall_counter = 0;
-const R_D_79_STALL_THRESHOLD = 5;
-const R_D_79_EVIDENCE_PATTERNS = [
-  /\btail\s+[^|]*\.log/,           // tail log files
-  /\bcurl\s+(-s|-i|--include)/,     // curl API calls
-  /\bgrep\s+(-n|-rn|--line)/,       // grep with line numbers
-  /\brg\s+(-n|--line)/,             // ripgrep
-  /\bpytest\b/,                     // pytest
-  /\bnode\s+--check\b/,            // node syntax check
-  /\bpython3?\s+-c\b/,             // python one-liner
-  /\bjournalctl\s+(-u|--since)/,    // journalctl
-  /\b\.\/[a-z_-]+debug\.sh\b/i, // debug scripts
+const R_D_79_STALL_THRESHOLD = 8;
+
+// Commands that represent "changing code/state" rather than "learning
+// something". Deliberately narrow: when in doubt, treat as evidence.
+const R_D_79_EDIT_PATTERNS = [
+  /(?:^|;|&&|\|\|)\s*git\s+add\b/,
+  /(?:^|;|&&|\|\|)\s*git\s+commit\b(?!.*(?:--dry-run))/,
+  /(?:^|;|&&|\|\|)\s*git\s+stash\b/,
+  /(?:^|;|&&|\|\|)\s*vibe(?:\.py)?\s+(commit|advance|evidence|review-decision)\b/,
+  /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:build|format|fix)\b/,
 ];
 
 // R-D-79: check if project has an active bug/fix spec (in-progress or review)
@@ -924,8 +961,8 @@ function hasActiveBugSpec(projectRoot: string): boolean {
   return false;
 }
 
-function isEvidenceCollection(cmd: string): boolean {
-  return R_D_79_EVIDENCE_PATTERNS.some((p) => p.test(cmd));
+function isEditIntent(cmd: string): boolean {
+  return R_D_79_EDIT_PATTERNS.some((p) => p.test(cmd));
 }
 
 // R66: session recovery — enforce vibe status within first 3 bash tool calls.
