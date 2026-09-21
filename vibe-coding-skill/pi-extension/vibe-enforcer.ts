@@ -888,7 +888,10 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
     const cmd = event.input?.command ?? "";
     // Check if this is a vibe recovery command — counts as compliance, not business operation
     // (vibe resume is the read-only recovery brief; status/next cover authoritative gate verdicts)
-    if (/vibe(?:\.py)?\s+(resume|status|next)\b/.test(cmd)) {
+    // Anchor to a command position so a commit message that merely
+    // mentions the phrase (e.g. `git commit -m "vibe status"`) cannot
+    // self-certify recovery.
+    if (/(?:^|;|&&|\|\|)\s*(?:python3?\s+\S*vibe\.py|vibe)\s+(resume|status|next)\b/.test(cmd)) {
       r66StatusSeen = true;
       return; // recovery command itself doesn't count as a "business" bash call
     }
@@ -943,7 +946,7 @@ const R_D_79_EDIT_PATTERNS = [
   /(?:^|;|&&|\|\|)\s*git\s+commit\b(?!.*(?:--dry-run))/,
   /(?:^|;|&&|\|\|)\s*git\s+stash\b/,
   /(?:^|;|&&|\|\|)\s*vibe(?:\.py)?\s+(commit|advance|evidence|review-decision)\b/,
-  /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:build|format|fix)\b/,
+  /(?:^|;|&&|\|\|)\s*(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:build|format|fix)\b/,
 ];
 
 // R-D-79: check if project has an active bug/fix spec (in-progress or review)

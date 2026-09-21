@@ -1102,7 +1102,7 @@ artifacts merely because a template exists.
 
 <!-- ENFORCE: id=R60f, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*done, action=block_unresolved_followup, message=retro含follow-up但未建draft spec不能advance done -->
 <!-- ENFORCE: id=R-D-68, hook=tool_call, action=block_direct_spec_status_edit, message=禁止直接改spec状态行，必须用vibe advance让门禁检查evidence/review -->
-<!-- ENFORCE: id=R66, hook=tool_call, action=block_no_vibe_status, message=前3次工具调用内必须先跑vibe resume（或vibe status+vibe next），禁止凭记忆继续 -->
+<!-- ENFORCE: id=R66, hook=tool_call, action=block_no_vibe_status, message=修改性操作（vibe commit/advance/amend/evidence/review-decision、git commit）前必须先恢复上下文：vibe resume（或 vibe status+vibe next），禁止凭记忆继续；纯探索命令不阻断 -->
 
 
     60f. **Retro follow-up resolution gate**: When advancing a

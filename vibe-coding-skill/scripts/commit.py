@@ -1991,6 +1991,14 @@ def _advise_version_bump_if_needed(project_root: str) -> None:
     after a successful commit turns a delayed diagnosis into a one-line
     action (`vibe version-bump`).
     """
+    # Only the Skill repo owns the VERSION-drift contract. A consumer
+    # project may keep an unrelated VERSION file; advising it to run
+    # `vibe version-bump` there would be misleading. Require the Skill
+    # layout: SKILL.md + a scripts/vibe.py sibling.
+    if not os.path.isfile(os.path.join(project_root, "SKILL.md")):
+        return
+    if not os.path.isfile(os.path.join(project_root, "scripts", "vibe.py")):
+        return
     version_file = os.path.join(project_root, "VERSION")
     if not os.path.isfile(version_file):
         return
