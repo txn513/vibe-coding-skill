@@ -285,7 +285,7 @@ def _enforce_independent_session(project_root: str, reviewer: str) -> None:
         raise ValueError(
             f"R-D-76: claimed independent review by {reviewer!r} but "
             f"enforcer-log.md does not exist. Run an independent review "
-            f"session first (pi --print --no-session or codex exec)."
+            f"session first (Pi: 用 reviewer 评审 …; other hosts: native subagent or codex exec)."
         )
     try:
         with open(log_path, encoding="utf-8") as f:
@@ -296,15 +296,16 @@ def _enforce_independent_session(project_root: str, reviewer: str) -> None:
     # Check for evidence of independent session in enforcer-log
     has_session = bool(
         re.search(r"pi\s+(agent|run)?\s*--(print|no-session)", log_content)
-        or re.search(r"pi\b.*--(print|no-session)", log_content)
+        or re.search(r"pi_review\b|pi\b.*--(print|no-session)", log_content)
         or re.search(r"codex\s+exec", log_content)
         or re.search(r"spawn_reviewer", log_content)
+        or re.search(r"subagent|用\s*reviewer|pi-subagent", log_content)
     )
     if not has_session:
         raise ValueError(
             f"R-D-76: claimed independent review by {reviewer!r} but "
             f"enforcer-log has no independent session record. "
-            f"Run `pi --print --no-session -ne '<prompt>'` or "
+            f"Run an independent subagent (Pi: 用 reviewer 评审 <prompt>; other hosts: native subagent) or "
             f"`codex exec --allowedTools Read,Bash,Grep` to start one."
         )
 
@@ -335,7 +336,7 @@ def _enforce_no_grep_fallback_for_medium_high(project_root: str, spec_name: str)
             f"'grep-independent-review-fallback'. Grep fallback cannot observe "
             f"runtime semantics (data integrity, transaction ordering, exception "
             f"swallowing). Risk: medium/high spec must run a real independent "
-            f"session (pi --print --no-session or codex exec) and capture "
+            f"session (tool-enabled independent subagent or codex exec) and capture "
             f"output to .agents/reviews/review-<spec>-pi-<date>.md. "
             f"If session cannot run, downgrade spec to low-risk with explicit "
             f"user confirmation (NOT silent fallback)."

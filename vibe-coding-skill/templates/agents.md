@@ -6,7 +6,7 @@
 
 > **Review 阶段禁止自己审自己。必须用独立 session 做审查。**
 >
-> 方法：启动全新 session（如 `pi --print --no-session`、`codex exec`、或新开 Claude/Cursor 窗口），让它读 spec + diff + evidence 后独立给出 review 结论。
+> 方法：当前 Agent 是 Pi 时，用 `用 reviewer 评审 <spec/diff/evidence>` 委托独立 reviewer subagent；其他 Agent 优先用自身的独立 subagent，或 `codex exec` / 新开 Claude/Cursor 窗口，让它读 spec + diff + evidence 后独立给出 review 结论。
 >
 > 禁止 `--force` 跳过 review。`--force` 仅限 emergency，且 retro 必须说明原因。
 >

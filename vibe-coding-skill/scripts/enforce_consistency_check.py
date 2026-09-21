@@ -53,7 +53,7 @@ _PURE_EXTENSION_RULES = {
     "R5",
     "R5b",   # block self-review session
     "R5c",   # block solo review without declaration
-    "R5d",   # block same-session review, require pi --print --no-session
+    "R5d",   # block same-session review, require independent subagent/session
     "R10",
     "R10p",  # block sandbox async DB
     "R22",
