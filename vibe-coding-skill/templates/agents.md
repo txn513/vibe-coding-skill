@@ -78,7 +78,7 @@ Discovery → Spec → Plan → Execute → Verify → Review → Release → Ob
 
 ## Session 恢复与断点续传
 
-- **Agent 会话中断后必须先恢复状态再工作**：如果对话被 compact/断连/重启，Agent 在继续任何工作前必须先运行 `vibe status` + `vibe next` 恢复项目状态。不要凭记忆继续，因为内存中的上下文已丢失，而 `.agents/` 文件是唯一可信的状态源
+- **Agent 会话中断后必须先恢复状态再工作**：如果对话被 compact/断连/重启，Agent 在继续任何工作前必须先运行 `vibe resume` 恢复断点（只读恢复简报：续哪个 spec、做到哪个 task、下一步是什么）；需要权威门禁结论时再运行 `vibe status` + `vibe next`。不要凭记忆继续，因为内存中的上下文已丢失，而 `.agents/` 文件是唯一可信的状态源
 - **恢复后核对**：确认当前激活的 spec、阶段、已完成/未完成项，与用户简报当前状态后再继续
 - **禁止假设**：不要因为"我记得上次做到这里"就跳过 vibe status；每次 session 恢复都必须重新读取治理文件
 - **所有操作前自检**：在运行 `vibe commit`、`vibe amend` 或任何修改性命令前，如果距离上次 `vibe status` 已超过 5 分钟，必须先运行 `vibe status` 确认当前状态

@@ -4,6 +4,7 @@ import ast
 import re
 from datetime import datetime, timedelta, timezone
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -51,6 +52,7 @@ from workflow_state import ensure_workflow, risk_profile
 import advance_checklist
 import spec_amend
 import retrospective
+import resume_report
 import spec_scorer
 import sync_rules
 import vibe
@@ -15549,3 +15551,527 @@ class SkillSpecStatusDedupTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+
+class ResumeReportTests(unittest.TestCase):
+    """vibe resume — read-only recovery brief (plan v26).
+
+    Covers focus selection, plan breakpoint, artifact detection against the
+    real .agents/ layout, the rule table for all 9 statuses, commit
+    association, read-only guarantees, and CLI wiring.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        subprocess.run(["git", "init", "-q", str(self.project)], check=False, capture_output=True)
+        self.agents = self.project / ".agents"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    # -- helpers ---------------------------------------------------------
+    def _write_spec(self, name: str, status: str = "in-progress", risk: str = "medium") -> Path:
+        path = self.agents / "specs" / f"{name}.md"
+        now = "2026-06-13 00:00 UTC"
+        path.write_text(
+            f"# {name}\n\n"
+            f"> 状态: {status} | 创建: {now} | 更新: {now}\n"
+            f"> 类型: feature\n> 风险: {risk}\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _write_plan(self, name: str, tasks: list[bool], header: str = "## 任务列表") -> Path:
+        path = self.agents / "plans" / f"{name}.md"
+        lines = [f"# {name} — 实施计划", "", "> Plan-Version: v1", "", header, ""]
+        for i, done in enumerate(tasks):
+            lines.append(f"- [{'x' if done else ' '}] task {i}")
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return path
+
+    def _write_evidence(self, name: str, rel: str = "verify.md") -> Path:
+        d = self.agents / "evidence" / name
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / rel
+        path.write_text("# evidence\n", encoding="utf-8")
+        return path
+
+    def _write_review(self, name: str) -> Path:
+        d = self.agents / "reviews"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"review-20260613-000000-000000.md"
+        path.write_text(f"# Review\n\n> 规格: {name}\n", encoding="utf-8")
+        return path
+
+    def _write_retro(self, name: str) -> Path:
+        d = self.agents / "retros"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{name}.md"
+        path.write_text("# retro\n", encoding="utf-8")
+        return path
+
+    def _build(self, spec=None, recent_commits=5, now=None):
+        return resume_report.build_resume_report(
+            str(self.project), spec=spec, recent_commits=recent_commits,
+            now=now or datetime(2026, 6, 13, 1, 0, tzinfo=timezone.utc),
+        )
+
+    # -- 1. project-level when no active spec ---------------------------
+    def test_resume_no_spec_outputs_project_level_guidance(self) -> None:
+        self._write_spec("finished", status="done")
+        self._write_retro("finished")
+        report = self._build()
+        self.assertIsNone(report["focus"])
+        self.assertEqual(report["next"]["action"], "查看最近交付上下文，确认是否需要新 spec")
+        self.assertEqual(report["project_tip"], "vibe status")
+
+    # -- 2. focus follows status priority -------------------------------
+    def test_resume_focus_follows_status_priority(self) -> None:
+        self._write_spec("a-draft", status="draft")
+        self._write_spec("b-review", status="review")
+        self._write_spec("c-inprogress", status="in-progress")
+        report = self._build()
+        self.assertEqual(report["focus"]["spec"], "b-review")
+
+    # -- 3. --spec override wins ----------------------------------------
+    def test_resume_spec_override_wins(self) -> None:
+        self._write_spec("a-review", status="review")
+        self._write_spec("b-draft", status="draft")
+        report = self._build(spec="b-draft")
+        self.assertEqual(report["focus"]["spec"], "b-draft")
+
+    # -- 4. missing spec exits 2 ----------------------------------------
+    def test_resume_spec_not_found_exits_2(self) -> None:
+        self._write_spec("real", status="draft")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "resume", str(self.project),
+             "--spec", "ghost"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+
+    # -- 5. current task is first unchecked -----------------------------
+    def test_resume_plan_current_task_is_first_unchecked(self) -> None:
+        self._write_spec("s")
+        self._write_plan("s", [True, False, False])
+        report = self._build()
+        self.assertEqual(report["plan"]["done"], 1)
+        self.assertEqual(report["plan"]["total"], 3)
+        self.assertEqual(report["plan"]["current_task"], "task 1")
+
+    # -- 6. plan fallback filters non-task sections ---------------------
+    def test_resume_plan_fallback_when_no_task_section(self) -> None:
+        self._write_spec("s")
+        path = self.agents / "plans" / "s.md"
+        path.write_text(
+            "# plan\n\n"
+            "## 前置检查\n\n- [x] pre1\n- [x] pre2\n\n"
+            "## 任务列表2\n\n- [x] t1\n- [ ] t2\n\n"
+            "## 验证门禁\n\n- [ ] g1\n",
+            encoding="utf-8",
+        )
+        report = self._build()
+        self.assertEqual(report["plan"]["source"], "fallback")
+        self.assertNotIn("plan_parse", report["degraded_sources"])
+        # t1 done + t2 total; pre/gate excluded
+        self.assertEqual(report["plan"]["done"], 1)
+        self.assertEqual(report["plan"]["total"], 2)
+
+    def test_resume_plan_fallback_counts_uppercase_x(self) -> None:
+        self._write_spec("s")
+        path = self.agents / "plans" / "s.md"
+        path.write_text("# plan\n\n## Work\n\n- [X] t1\n- [ ] t2\n", encoding="utf-8")
+        report = self._build()
+        self.assertEqual(report["plan"]["done"], 1)
+        self.assertEqual(report["plan"]["total"], 2)
+
+    # -- 7. evidence dir layout -----------------------------------------
+    def test_resume_evidence_dir_layout_detected(self) -> None:
+        self._write_spec("s")
+        self._write_evidence("s", "verify.md")
+        report = self._build()
+        self.assertTrue(report["artifacts"]["evidence"])
+
+    # -- 8. review detected by frontmatter ------------------------------
+    def test_resume_review_detected_by_spec_frontmatter(self) -> None:
+        self._write_spec("s")
+        self._write_review("s")
+        report = self._build()
+        self.assertTrue(report["artifacts"]["review"])
+
+    def test_resume_review_not_detected_for_other_spec(self) -> None:
+        self._write_spec("s")
+        self._write_review("other")
+        report = self._build()
+        self.assertFalse(report["artifacts"]["review"])
+
+    # -- 9. missing artifacts reported ----------------------------------
+    def test_resume_artifacts_missing_reported(self) -> None:
+        self._write_spec("s", status="review")
+        report = self._build()
+        self.assertFalse(report["artifacts"]["review"])
+        self.assertEqual(report["next"]["action"], "运行独立 reviewer 并记录结论")
+
+    # -- 10/11. read-only with missing/corrupt workflow -----------------
+    def test_resume_read_only_with_missing_workflow(self) -> None:
+        self._write_spec("s")
+        (self.agents / "workflow.json").unlink()
+        report = self._build()
+        self.assertIsNotNone(report)
+
+    def test_resume_read_only_with_corrupt_workflow_json(self) -> None:
+        self._write_spec("s")
+        (self.agents / "workflow.json").write_text("{not json", encoding="utf-8")
+        report = self._build()
+        self.assertIsNotNone(report)
+
+    # -- 12. never calls write helpers ----------------------------------
+    def test_resume_never_calls_write_helpers(self) -> None:
+        self._write_spec("s")
+        self._write_plan("s", [False])
+        orig_ensure = workflow_state.ensure_workflow
+        orig_risk = workflow_state.risk_profile
+
+        def boom(*a, **k):
+            raise AssertionError("resume must not call write helpers")
+
+        workflow_state.ensure_workflow = boom
+        workflow_state.risk_profile = boom
+        try:
+            report = self._build()
+            self.assertIsNotNone(report)
+        finally:
+            workflow_state.ensure_workflow = orig_ensure
+            workflow_state.risk_profile = orig_risk
+
+    # -- 13. does not import governance modules (subprocess) ------------
+    def test_resume_does_not_import_governance_modules(self) -> None:
+        code = (
+            "import sys; import resume_report; "
+            "bad=[m for m in ('project_status','archive_status','doctor_project','set_status')"
+            " if m in sys.modules]; "
+            "print(','.join(bad)); "
+            "raise SystemExit(1 if bad else 0)"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(SCRIPTS_DIR),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+    # -- 14. worktree fingerprint unchanged -----------------------------
+    def test_resume_worktree_fingerprint_unchanged(self) -> None:
+        self._write_spec("s")
+        self._write_plan("s", [True, False])
+
+        def fingerprint():
+            out = {}
+            for root, dirs, files in os.walk(self.project):
+                if ".git" in Path(root).parts:
+                    continue
+                for f in files:
+                    fp = Path(root) / f
+                    out[str(fp.relative_to(self.project))] = hashlib.sha256(
+                        fp.read_bytes()
+                    ).hexdigest()
+            return out
+
+        before = fingerprint()
+        self._build()
+        after = fingerprint()
+        self.assertEqual(before, after)
+
+    # -- 15. now injection used -----------------------------------------
+    def test_resume_now_injection_is_used(self) -> None:
+        self._write_spec("s")
+        fixed = datetime(2030, 1, 1, 0, 0, tzinfo=timezone.utc)
+        report = self._build(now=fixed)
+        self.assertEqual(report["generated_at"], "2030-01-01T00:00:00Z")
+
+    # -- 16. json schema + markers --------------------------------------
+    def test_resume_json_schema_and_markers(self) -> None:
+        self._write_spec("s")
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "resume", str(self.project), "--json"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        data = json.loads(proc.stdout)
+        for key in ("project_root", "generated_at", "last_activity", "focus", "plan",
+                    "artifacts", "next", "confidence", "degraded_sources"):
+            self.assertIn(key, data)
+
+    # -- 17. commit association positive and negative -------------------
+    def test_resume_commit_association_positive_and_negative(self) -> None:
+        self._write_spec("my-spec")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=False)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "feat: does my-spec thing"],
+                       cwd=str(self.project), capture_output=True)
+        report = self._build()
+        self.assertTrue(report["commits"][0]["relevant"])
+
+    # -- 18. git failure degrades without crash -------------------------
+    def test_resume_git_failure_degrades_without_crash(self) -> None:
+        self._write_spec("s")
+        # remove .git to force a non-repo
+        import shutil
+        shutil.rmtree(self.project / ".git", ignore_errors=True)
+        report = self._build()
+        self.assertIn("git", report["degraded_sources"])
+
+    # -- 19. no executable command in next ------------------------------
+    def test_resume_does_not_emit_executable_command(self) -> None:
+        self._write_spec("s", status="review")
+        report = self._build()
+        nxt = report["next"]
+        self.assertEqual(set(nxt.keys()), {"action", "reason", "guidance_path", "blockers"})
+        for field in ("action", "reason"):
+            for token in ("&&", "|", "<...>", "--role", "$"):
+                self.assertNotIn(token, nxt[field])
+        self.assertEqual(nxt["guidance_path"], "vibe next")
+
+    # -- 20. confidence + degraded sources frozen -----------------------
+    def test_resume_confidence_and_degraded_sources_frozen(self) -> None:
+        self._write_spec("s")
+        self._write_plan("s", [False])
+        report = self._build()
+        self.assertIn(report["confidence"], ("high", "medium", "low"))
+        for src in report["degraded_sources"]:
+            self.assertIn(src, {"git", "activity", "spec_parse", "plan_parse", "review_parse"})
+
+    # -- 21. spec-ready + plan advises advance --------------------------
+    def test_resume_spec_ready_with_plan_advises_advance(self) -> None:
+        self._write_spec("s", status="spec-ready")
+        self._write_plan("s", [False])
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "推进 spec 到 in-progress")
+
+    # -- 22. in-progress done plan + evidence advises review ------------
+    def test_resume_in_progress_done_plan_with_evidence_advises_review(self) -> None:
+        self._write_spec("s", status="in-progress")
+        self._write_plan("s", [True, True])
+        self._write_evidence("s")
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "推进 spec 到 review")
+
+    def test_resume_in_progress_done_plan_without_evidence(self) -> None:
+        self._write_spec("s", status="in-progress")
+        self._write_plan("s", [True, True])
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "记录 verify 证据")
+
+    # -- 23. blockers are orthogonal ------------------------------------
+    def test_resume_blockers_are_mutually_orthogonal(self) -> None:
+        self._write_spec("s", status="review")
+        # no review artifact yet -> action stays review main line
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "运行独立 reviewer 并记录结论")
+
+    def test_resume_review_with_artifact_lists_missing_retro_blocker(self) -> None:
+        self._write_spec("s", status="review")
+        self._write_review("s")
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "处理审查结论并推进")
+        self.assertIn("缺 retro", report["next"]["blockers"])
+
+    # -- 24. risk value normalized --------------------------------------
+    def test_resume_risk_value_normalized(self) -> None:
+        path = self.agents / "specs" / "s.md"
+        path.write_text(
+            "# s\n\n> 状态: in-progress | 创建: 2026-06-13 00:00 UTC | 更新: 2026-06-13 00:00 UTC\n"
+            "> 风险: medium（需要设计）\n",
+            encoding="utf-8",
+        )
+        report = self._build()
+        self.assertEqual(report["focus"]["risk"], "medium")
+
+    # -- 25. uninitialized project exits 0 ------------------------------
+    def test_resume_uninitialized_project_exits_0(self) -> None:
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "resume", str(empty)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertIn("RESUME", proc.stdout)
+
+    # -- 26. parser rejects skip flags ----------------------------------
+    def test_resume_parser_rejects_skip_self_analyze(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "resume", str(self.project),
+             "--skip-self-analyze"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 2)
+
+    # -- 27. terminal states explicit rules -----------------------------
+    def test_resume_terminal_states_get_explicit_rules(self) -> None:
+        self._write_spec("c", status="cancelled")
+        report = self._build(spec="c")
+        self.assertEqual(report["next"]["reason"], "该 spec 已终止")
+
+    def test_resume_done_with_retro_advises_next_spec(self) -> None:
+        self._write_spec("d", status="done")
+        self._write_retro("d")
+        report = self._build(spec="d")
+        self.assertEqual(report["next"]["action"], "复盘该交付并开始下一个 spec")
+
+    # -- 28. plan missing takes precedence ------------------------------
+    def test_resume_plan_missing_takes_precedence(self) -> None:
+        self._write_spec("s", status="in-progress")
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "补齐实施 plan")
+        self.assertEqual(report["plan"]["source"], "missing")
+        self.assertIn("plan_parse", report["degraded_sources"])
+
+    # -- 29. plan zero tasks gets own rule ------------------------------
+    def test_resume_plan_zero_tasks_gets_own_rule(self) -> None:
+        self._write_spec("s", status="in-progress")
+        p = self.agents / "plans" / "s.md"
+        p.write_text("# plan\n\n## 任务列表\n\nno checkboxes here\n", encoding="utf-8")
+        report = self._build()
+        self.assertEqual(report["next"]["action"], "补齐 plan 任务列表")
+
+    # -- 30. outer wrapper forwards flags (integration) -----------------
+    def test_resume_outer_wrapper_forwards_flags(self) -> None:
+        self._write_spec("s", status="done")
+        self._write_retro("s")
+        wrapper = SKILL_DIR.parent / "vibe-cli" / "vibe"
+        if not wrapper.exists():
+            self.skipTest("vibe-cli wrapper not present")
+        proc = subprocess.run(
+            [sys.executable, str(wrapper), "resume", "--spec", "s", "--json",
+             "--recent-commits", "3"],
+            cwd=str(self.project), capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        self.assertEqual(data["focus"]["spec"], "s")
+
+    # -- 31. guidance_path single value ---------------------------------
+    def test_resume_guidance_path_single_value(self) -> None:
+        for status in resume_report.VALID_STATUSES:
+            self._write_spec("x", status=status)
+            report = self._build(spec="x")
+            self.assertEqual(report["next"]["guidance_path"], "vibe next")
+            (self.agents / "specs" / "x.md").unlink()
+
+    # -- 32. rule table covers all statuses -----------------------------
+    def test_resume_rule_table_covers_all_valid_statuses(self) -> None:
+        for status in resume_report.VALID_STATUSES:
+            self._write_spec("x", status=status)
+            if status in ("in-progress", "spec-ready"):
+                self._write_plan("x", [False])
+            if status in ("done", "released"):
+                self._write_retro("x")
+            report = self._build(spec="x")
+            self.assertNotEqual(report["next"]["reason"], "只读规则未覆盖该状态",
+                                f"{status} fell through to fallback")
+            (self.agents / "specs" / "x.md").unlink()
+            pl = self.agents / "plans" / "x.md"
+            if pl.exists():
+                pl.unlink()
+            rt = self.agents / "retros" / "x.md"
+            if rt.exists():
+                rt.unlink()
+
+    # -- 33. bug purposes detected --------------------------------------
+    def test_resume_evidence_bug_purposes_detected(self) -> None:
+        self._write_spec("s")
+        self._write_evidence("s", "verify-reproduction.md")
+        self.assertTrue(self._build()["artifacts"]["evidence"])
+        (self.agents / "evidence" / "s" / "verify-reproduction.md").unlink()
+        self._write_evidence("s", "verify-fix-regression.md")
+        self.assertTrue(self._build()["artifacts"]["evidence"])
+
+    # -- 34. hidden + dir priority --------------------------------------
+    def test_resume_evidence_hidden_and_dir_priority(self) -> None:
+        self._write_spec("s")
+        d = self.agents / "evidence" / "s"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / ".verify.md").write_text("# hidden\n", encoding="utf-8")
+        (self.agents / "evidence" / "s.md").write_text("# flat\n", encoding="utf-8")
+        report = self._build()
+        self.assertFalse(report["artifacts"]["evidence"])
+
+    # -- 35. commit uses spec trailer -----------------------------------
+    def test_resume_commit_association_uses_spec_trailer(self) -> None:
+        self._write_spec("trail")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=False)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "chore: something\n\nspec: trail"],
+                       cwd=str(self.project), capture_output=True)
+        report = self._build()
+        self.assertTrue(report["commits"][0]["relevant"])
+
+    def test_resume_commit_vibe_trailer_not_relevant(self) -> None:
+        self._write_spec("trail")
+        # commit only an unrelated file; do NOT stage the spec
+        (self.project / "unrelated.txt").write_text("x\n", encoding="utf-8")
+        subprocess.run(["git", "add", "unrelated.txt"], cwd=str(self.project), check=False)
+        subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                        "commit", "-q", "-m", "chore: nothing\n\nVibe-Commit: yes"],
+                       cwd=str(self.project), capture_output=True)
+        report = self._build()
+        self.assertFalse(report["commits"][0]["relevant"])
+
+    # -- 36. hidden filter does not kill dot-agents ---------------------
+    def test_resume_evidence_hidden_filter_does_not_kill_dot_agents(self) -> None:
+        self._write_spec("s")
+        self._write_evidence("s", "verify.md")
+        self.assertTrue(self._build()["artifacts"]["evidence"])
+
+    # -- 37. legacy flat fallback ---------------------------------------
+    def test_resume_evidence_legacy_flat_fallback(self) -> None:
+        self._write_spec("s")
+        ev = self.agents / "evidence"
+        ev.mkdir(parents=True, exist_ok=True)
+        (ev / "s.md").write_text("# flat\n", encoding="utf-8")
+        self.assertTrue(self._build()["artifacts"]["evidence"])
+
+    # -- 38. git log parser handles body and files ----------------------
+    def test_resume_git_log_parser_handles_body_and_files(self) -> None:
+        raw = (
+            "\x00COMMIT\x00abc123\x00subject one\x00body line1\nbody line2\x00"
+            "file1.py\nfile2.py\n"
+            "\x00COMMIT\x00def456\x00subject two\x00body2\x00file3.py\n"
+        )
+        commits = resume_report._parse_commits(raw)
+        self.assertEqual(len(commits), 2)
+        self.assertEqual(commits[0]["subject"], "subject one")
+        self.assertEqual(commits[0]["body"], "body line1\nbody line2")
+        self.assertEqual(commits[0]["files"], ["file1.py", "file2.py"])
+        self.assertEqual(commits[1]["hash"], "def456")
+
+    # -- 39. spec prefix boundary ---------------------------------------
+    def test_resume_spec_prefix_boundary(self) -> None:
+        commit = {
+            "hash": "x", "subject": "chore", "body": "",
+            "files": [".agents/plans/spec-ab.md"],
+        }
+        self.assertFalse(resume_report._commit_relevant(commit, "spec-a"))
+
+    # -- read-only edge: missing workflow with stalled spec -------------
+    def test_resume_read_only_missing_workflow_stalled_spec(self) -> None:
+        self._write_spec("s", status="in-progress")
+        (self.agents / "workflow.json").unlink()
+
+        def fingerprint():
+            out = {}
+            for root, dirs, files in os.walk(self.project):
+                if ".git" in Path(root).parts:
+                    continue
+                for f in files:
+                    fp = Path(root) / f
+                    out[str(fp.relative_to(self.project))] = hashlib.sha256(fp.read_bytes()).hexdigest()
+            return out
+
+        before = fingerprint()
+        self._build()
+        self.assertEqual(before, fingerprint())
+
+

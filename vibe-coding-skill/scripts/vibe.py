@@ -303,6 +303,15 @@ def main() -> None:
         # don't want proposal-file scans polluting the aggregator output.
         command.add_argument("--skip-upgrade-signals", action="store_true")
 
+    # resume — registered independently so it does NOT inherit the
+    # next-only escape hatches (--skip-self-analyze / --skip-upgrade-signals).
+    # resume is strictly read-only and must not expose those flags.
+    resume_cmd = sub.add_parser("resume", help="恢复上下文：只读输出当前断点与下一步")
+    resume_cmd.add_argument("project_root")
+    resume_cmd.add_argument("--spec", default=None, help="显式指定 active spec（不支持 archive 恢复）")
+    resume_cmd.add_argument("--json", action="store_true", help="输出机器可读报告")
+    resume_cmd.add_argument("--recent-commits", type=int, choices=range(0, 21), default=5, metavar="0-20")
+
     install_aux = sub.add_parser("install-auxiliary")
     install_aux.add_argument("name", nargs="?", default="")
     install_aux.add_argument("--all", action="store_true")
@@ -716,6 +725,25 @@ def main() -> None:
         project_status.project_status(root)
     elif args.operation == "next":
         project_status.project_next(root, args=args)
+    elif args.operation == "resume":
+        import resume_report
+        if args.spec:
+            specs_dir = os.path.join(root, ".agents", "specs")
+            found = os.path.exists(os.path.join(specs_dir, args.spec + ".md"))
+            if not found:
+                sys.stderr.write(
+                    f"❌ 未找到 active spec: {args.spec} (resume 不支持 archive 恢复)\n"
+                )
+                raise SystemExit(2)
+        report = resume_report.build_resume_report(
+            root, spec=args.spec, recent_commits=args.recent_commits,
+        )
+        if args.json:
+            import json as _json
+            printable = {k: v for k, v in report.items() if k != "activity"}
+            print(_json.dumps(printable, ensure_ascii=False, indent=2))
+        else:
+            resume_report.print_resume_report(report)
     elif args.operation == "migrate":
         migrate_project.migrate_project(root, args.apply)
     elif args.operation == "specs":

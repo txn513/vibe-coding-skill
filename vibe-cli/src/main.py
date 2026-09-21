@@ -143,6 +143,10 @@ def main():
     # workflow commands delegated to vibe.py
     sub.add_parser("status", help="显示项目全局状态概览")
     sub.add_parser("next", help="给出当前项目最值得做的下一步")
+    p_resume = sub.add_parser("resume", help="恢复上下文：只读输出当前断点与下一步（本版本不支持 archive 恢复，--spec 仅匹配 active）")
+    p_resume.add_argument("--spec", default=None, help="显式指定 active spec（不支持 archive 恢复）")
+    p_resume.add_argument("--json", action="store_true", help="输出机器可读报告")
+    p_resume.add_argument("--recent-commits", type=int, default=None, help="最近 commit 条数（0-20，默认 5）")
     sub.add_parser("context-refresh", help="刷新项目上下文并更新 AGENTS.md")
 
     p_doctor = sub.add_parser("doctor", help="诊断工作流完整性")
@@ -334,6 +338,16 @@ def main():
 
     elif args.command == "next":
         run_skill(["next", project_root], project_root)
+
+    elif args.command == "resume":
+        command = ["resume", project_root]
+        if args.spec:
+            command += ["--spec", args.spec]
+        if args.json:
+            command.append("--json")
+        if args.recent_commits is not None:
+            command += ["--recent-commits", str(args.recent_commits)]
+        run_skill(command, project_root)
 
     elif args.command == "context-refresh":
         run_skill(["context-refresh", project_root], project_root)

@@ -869,21 +869,22 @@ export default function vibeEnforcerExtension(pi: ExtensionAPI) {
     // Only count bash tool calls — vibe status can only run via bash
     if (event.toolName !== "bash") return;
     const cmd = event.input?.command ?? "";
-    // Check if this is a vibe status/next command — counts as compliance, not business operation
-    if (/vibe(?:\.py)?\s+(status|next)/.test(cmd)) {
+    // Check if this is a vibe recovery command — counts as compliance, not business operation
+    // (vibe resume is the read-only recovery brief; status/next cover authoritative gate verdicts)
+    if (/vibe(?:\.py)?\s+(resume|status|next)/.test(cmd)) {
       r66StatusSeen = true;
-      return; // vibe status itself doesn't count as a "business" bash call
+      return; // recovery command itself doesn't count as a "business" bash call
     }
     r66ToolCallCount++;
     // Warn on first 2 bash calls, block on 3rd if no vibe status
     if (!r66StatusSeen && r66ToolCallCount >= 3) {
-      const msg = `R66: 前 3 次 bash 调用内必须先跑 \`vibe status .\` + \`vibe next .\`。当前是第 ${r66ToolCallCount} 次 bash 调用。`;
+      const msg = `R66: 前 3 次 bash 调用内必须先跑 \`vibe resume .\`（只读恢复简报；需要权威门禁结论时再跑 \`vibe status .\` + \`vibe next .\`）。当前是第 ${r66ToolCallCount} 次 bash 调用。`;
       ctx.ui.notify(`🚫 ${msg}`, "warning");
       appendEnforcerLog(projectRoot, "R66", "block", cmd, msg);
       return blockWithWarning(msg);
     } else if (!r66StatusSeen && r66ToolCallCount < 3) {
-      ctx.ui.notify(`⚠️ R66: 还没跑 vibe status，当前第 ${r66ToolCallCount} 次 bash 调用`, "warning");
-      appendEnforcerLog(projectRoot, "R66", "warning", cmd, "vibe status not yet called");
+      ctx.ui.notify(`⚠️ R66: 还没跑 vibe resume/status，当前第 ${r66ToolCallCount} 次 bash 调用`, "warning");
+      appendEnforcerLog(projectRoot, "R66", "warning", cmd, "vibe resume/status not yet called");
     }
   });
 
