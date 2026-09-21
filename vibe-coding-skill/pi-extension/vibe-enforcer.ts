@@ -576,7 +576,15 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
         pi.on("before_agent_start", async (event, _ctx) => {
           if (rule.action === "inject_prompt") {
             const injected = `\n\n## AGENT-MANDATORY (${id})\n${message}`;
-            event.systemPrompt = (event.systemPrompt || "") + injected;
+            // Pi >=0.86 makes event.systemPrompt a readonly getter; assigning
+            // to it throws "Cannot set property systemPrompt of #<Object>
+            // which has only a getter". The supported way to add prompt text
+            // is to mutate systemPromptOptions.appendSystemPrompt, which is
+            // re-rendered into the prompt by the runner. Append (not assign)
+            // so multiple inject_prompt rules accumulate instead of the last
+            // handler clobbering the earlier ones.
+            event.systemPromptOptions.appendSystemPrompt =
+              (event.systemPromptOptions.appendSystemPrompt || "") + injected;
             appendEnforcerLog(projectRoot, id, "inject_prompt", "", message);
           }
         });

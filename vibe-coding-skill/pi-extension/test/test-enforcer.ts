@@ -17,10 +17,14 @@ const EXT_DIR = path.resolve(__dirname, "..");
 const SKILL_PATH = path.join(EXT_DIR, "..", "SKILL.md");
 
 // Minimal mock of Pi ExtensionAPI
+// NOTE (Pi >=0.86): `systemPrompt` on before_agent_start is a readonly
+// getter; prompt text must be added via the mutable
+// `systemPromptOptions.appendSystemPrompt`. Mirroring that contract here
+// keeps this harness from silently encoding a stale API.
 interface MockEvent {
   toolName?: string;
   input?: { command?: string };
-  systemPrompt?: string;
+  systemPromptOptions?: { appendSystemPrompt?: string };
 }
 
 interface MockUI {
@@ -226,7 +230,9 @@ function testSuite() {
       }
       case "before_agent_start": {
         api.on("before_agent_start", (event) => {
-          event.systemPrompt = (event.systemPrompt || "") + `\n[${r.id}]`;
+          if (!event.systemPromptOptions) event.systemPromptOptions = {};
+          event.systemPromptOptions.appendSystemPrompt =
+            (event.systemPromptOptions.appendSystemPrompt || "") + `\n[${r.id}]`;
         });
         break;
       }
@@ -257,9 +263,12 @@ function testSuite() {
   assert(ui.notifications.length > 0, "R22 emits notification");
 
   // Trigger before_agent_start
-  const event: MockEvent = {};
+  const event: MockEvent = { systemPromptOptions: {} };
   api.trigger("before_agent_start", event, ctx);
-  assert((event.systemPrompt || "").includes("R66"), "R66 injects prompt");
+  assert(
+    (event.systemPromptOptions?.appendSystemPrompt || "").includes("R66"),
+    "R66 injects prompt",
+  );
 
   // ── Summary ──────────────────────────────────────────
   console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
