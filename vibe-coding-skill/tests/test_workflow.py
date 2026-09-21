@@ -13173,7 +13173,7 @@ class AdvanceDoneRetroReminderTests(unittest.TestCase):
             (retro_dir / "demo.md").write_text(
                 "# demo retro\n\n## 实质合规自证 (R-D-69)\n\n"
                 "- **evidence 命令是否真实执行**: 是，pytest tests/ -v → 9/9 passed\n"
-                "- **review 是否真正独立**: 是，pi agent --print --no-session 审查了 3 个文件\n\n"
+                "- **review 是否真正独立**: 是，独立 subagent 审查了 3 个文件\n\n"
                 "## 沉淀落点\n\n"
                 "- **是否形成 Skill 治理候选**: 否\n"
                 "- **如果形成，候选摘要是什么**: 不形成\n",
@@ -15336,3 +15336,216 @@ class SecurityScanTests(unittest.TestCase):
         )
         rc = security_scan.main(str(self.project))
         self.assertEqual(rc, 1)
+
+
+class SkillSpecStatusDedupTests(unittest.TestCase):
+    """Cover skill-spec-status-line-dedup spec.
+
+    Root cause: set_status / spec_amend matched the status line with a
+    `$`-anchored regex. Legacy specs whose status line carried inline
+    trailing metadata (e.g. `| 风险: high | 类型: feat`) never matched,
+    so the code prepended a NEW status line and left the old one in place.
+    Repeated state transitions accumulated duplicate `> 状态:` lines and
+    buried the inline 风险/类型 metadata inside the abandoned line.
+
+    These tests pin the collapse + metadata-promotion behavior and, per
+    Rule 56, guard the adjacent read paths that were deliberately left
+    unchanged.
+    """
+
+    NOW = "2026-09-21 02:00 UTC"
+    CREATED = "2026-06-13 07:16 UTC"
+
+    def _status_lines(self, content: str) -> list[str]:
+        return [
+            line for line in content.splitlines()
+            if re.match(r"^>\s*状态:", line)
+        ]
+
+    def test_legacy_inline_status_line_collapses_to_single(self) -> None:
+        """AC1 [happy-path]: legacy inline format -> exactly one status line."""
+        from common import set_spec_status
+
+        legacy = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: high | 类型: feat\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(legacy, "in-progress", self.NOW)
+
+        statuses = self._status_lines(out)
+        self.assertEqual(len(statuses), 1, out)
+        self.assertEqual(
+            statuses[0],
+            f"> 状态: in-progress | 创建: {self.CREATED} | 更新: {self.NOW}",
+        )
+
+    def test_inline_metadata_promoted_to_dedicated_lines(self) -> None:
+        """AC2 [happy-path]: inline 风险/类型 become dedicated frontmatter."""
+        from common import set_spec_status
+        from workflow_state import spec_metadata
+
+        legacy = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: high | 类型: feat\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(legacy, "review", self.NOW)
+        meta = spec_metadata(out)
+
+        self.assertEqual(meta["risk"], "high", out)
+        self.assertEqual(meta["spec_type"], "feat", out)
+        self.assertIn("> 风险: high", out)
+        self.assertIn("> 类型: feat", out)
+
+    def test_repeated_calls_are_idempotent(self) -> None:
+        """AC3 [happy-path]: three consecutive transitions stay at one line."""
+        from common import set_spec_status
+
+        content = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: high | 类型: feat\n\n"
+            "## 意图\n\nbody\n"
+        )
+        for status in ("spec-ready", "in-progress", "review"):
+            content = set_spec_status(content, status, self.NOW)
+            self.assertEqual(
+                len(self._status_lines(content)), 1,
+                f"duplicated after -> {status}\n{content}",
+            )
+        self.assertIn("> 状态: review |", content)
+
+    def test_missing_status_line_is_prepended(self) -> None:
+        """AC4 [degradation-path]: no status line -> prepend one."""
+        from common import set_spec_status
+
+        content = "# demo\n\n## 意图\n\nbody\n"
+        out = set_spec_status(content, "draft", self.NOW)
+
+        statuses = self._status_lines(out)
+        self.assertEqual(len(statuses), 1, out)
+        self.assertEqual(
+            statuses[0],
+            f"> 状态: draft | 创建: {self.NOW} | 更新: {self.NOW}",
+        )
+        self.assertIn("## 意图", out)
+
+    def test_existing_dedicated_risk_line_is_not_duplicated(self) -> None:
+        """AC5 [degradation-path]: dedicated > 风险: wins, no duplicate."""
+        from common import set_spec_status
+        from workflow_state import spec_metadata
+
+        content = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: low | 类型: bug\n"
+            "> 风险: high\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(content, "in-progress", self.NOW)
+
+        self.assertEqual(out.count("> 风险:"), 1, out)
+        self.assertEqual(spec_metadata(out)["risk"], "high", out)
+
+    def test_missing_created_falls_back_to_now(self) -> None:
+        """AC6 [degradation-path]: no 创建 field -> fall back to now."""
+        from common import set_spec_status
+
+        content = "# demo\n\n> 状态: draft | 风险: medium\n\n## 意图\n\nbody\n"
+        out = set_spec_status(content, "spec-ready", self.NOW)
+
+        self.assertEqual(len(self._status_lines(out)), 1, out)
+        self.assertIn(f"创建: {self.NOW}", out)
+        self.assertNotIn("None", out)
+
+    def test_multiple_legacy_status_lines_collapse_and_keep_first_created(self) -> None:
+        """AC7 [degradation-path]: already-polluted specs collapse to one."""
+        from common import set_spec_status
+
+        polluted = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED}\n"
+            f"> 状态: in-progress | 创建: 2026-07-01 00:00 UTC | 更新: 2026-07-01 01:00 UTC\n"
+            "> 状态: review | 创建: 2026-08-01 00:00 UTC\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(polluted, "done", self.NOW)
+
+        statuses = self._status_lines(out)
+        self.assertEqual(len(statuses), 1, out)
+        self.assertIn(f"创建: {self.CREATED}", statuses[0])
+
+    # --- Rule 56: protective tests for deliberately-unchanged read paths ---
+
+    def test_list_specs_reads_first_status_line_under_duplicates(self) -> None:
+        """Rule 56 guard: _list_specs behavior unchanged by dedup."""
+        specs_dir = Path(self.tmp.name) / "specs"
+        specs_dir.mkdir(parents=True, exist_ok=True)
+        (specs_dir / "dup.md").write_text(
+            "# dup\n\n"
+            "> 状态: in-progress | 创建: 2026-06-13 07:16 UTC\n"
+            "> 状态: review | 创建: 2026-08-01 00:00 UTC\n",
+            encoding="utf-8",
+        )
+        specs = project_status._list_specs(str(specs_dir))
+
+        self.assertEqual(len(specs), 1)
+        # Unanchored regex takes the first match; dedup does not change this.
+        self.assertEqual(specs[0]["status"], "in-progress")
+
+    def test_spec_last_touched_after_dedup(self) -> None:
+        """Rule 56 guard: spec_last_touched still parses canonical line."""
+        from common import set_spec_status
+        from workflow_state import spec_last_touched
+
+        legacy = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: high | 类型: feat\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(legacy, "in-progress", self.NOW)
+        touched = spec_last_touched(out)
+
+        self.assertIsNotNone(touched, out)
+        self.assertEqual(touched.strftime("%Y-%m-%d %H:%M UTC"), self.NOW)
+
+    def test_spec_digest_stable_across_status_change_on_legacy_inline(self) -> None:
+        """R70 sibling scan: spec_digest had the same `$`-anchor defect.
+
+        On a legacy inline status line the digest regex failed to normalize,
+        so a plain status transition changed the requirement digest and
+        falsely invalidated every plan/evidence bound to the spec.
+        """
+        from common import spec_digest
+
+        legacy = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 风险: high | 类型: feat\n\n"
+            "body\n"
+        )
+        before = spec_digest(legacy)
+        after = spec_digest(legacy.replace("> 状态: draft |", "> 状态: in-progress |"))
+        self.assertEqual(before, after, "status change must not alter spec digest")
+
+    def test_canonical_format_unchanged_by_dedup(self) -> None:
+        """Regression guard: new-format specs behave exactly as before."""
+        from common import set_spec_status
+
+        canonical = (
+            "# demo\n\n"
+            f"> 状态: draft | 创建: {self.CREATED} | 更新: 2026-06-14 10:05 UTC\n\n"
+            "## 意图\n\nbody\n"
+        )
+        out = set_spec_status(canonical, "review", self.NOW)
+
+        statuses = self._status_lines(out)
+        self.assertEqual(len(statuses), 1, out)
+        self.assertEqual(
+            statuses[0],
+            f"> 状态: review | 创建: {self.CREATED} | 更新: {self.NOW}",
+        )
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()

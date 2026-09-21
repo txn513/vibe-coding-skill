@@ -15,7 +15,7 @@ import re
 import shutil
 from datetime import datetime, timezone
 
-from common import atomic_write, validate_artifact_name
+from common import atomic_write, set_spec_status, validate_artifact_name
 
 
 def amend_spec(project_root: str, spec_name: str, description: str, apply: bool = False) -> str | None:
@@ -113,17 +113,7 @@ def amend_spec(project_root: str, spec_name: str, description: str, apply: bool 
     else:
         spec = spec.rstrip() + "\n" + amend_note
 
-    metadata = re.search(
-        r"^>\s*状态:\s*\S+(?:\s*\|\s*创建:\s*([^|]+))?(?:\s*\|\s*更新:\s*(.+))?$",
-        spec,
-        re.MULTILINE,
-    )
-    created_at = metadata.group(1).strip() if metadata and metadata.group(1) else now
-    replacement = f"> 状态: draft | 创建: {created_at} | 更新: {now}"
-    if metadata:
-        spec = spec[:metadata.start()] + replacement + spec[metadata.end():]
-    else:
-        spec = replacement + "\n\n" + spec
+    spec = set_spec_status(spec, "draft", now)
 
     risk_confirmation = re.search(
         r"^>\s*风险确认:\s*\S+.*$", spec, re.MULTILINE

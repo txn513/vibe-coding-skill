@@ -76,15 +76,87 @@ def text_digest(content: str) -> str:
 
 
 def spec_digest(content: str) -> str:
-    """Digest requirement content while ignoring mutable workflow timestamps/status."""
+    """Digest requirement content while ignoring mutable workflow timestamps/status.
+
+    The status line is matched without a trailing `$` so legacy specs whose
+    line carries inline trailing metadata (`| 风险: high | 类型: feat`) are
+    still normalized. With `$` anchored, those lines never matched and a
+    plain status change mutated the digest, falsely invalidating every
+    plan/evidence bound to the spec (same root cause as the duplicate
+    status-line bug).
+    """
     normalized = re.sub(
-        r"^>\s*状态:\s*\S+(?:\s*\|\s*创建:\s*[^|]+)?(?:\s*\|\s*更新:\s*.+)?$",
+        r"^>\s*状态:\s*\S+.*$",
         "> 状态: <workflow-managed>",
         content,
         count=1,
         flags=re.MULTILINE,
     )
     return text_digest(normalized)
+
+
+def collapse_spec_status(content: str, status_line: str) -> str:
+    """Replace every `> 状态: ...` frontmatter line with a single `status_line`.
+
+    Prevents the duplicate status-line bug: older spec templates embedded
+    风险/类型/风险确认 inline after the 创建 field ("| 风险: high | 类型: feat").
+    The strict regex with a trailing `$` anchor failed to match those lines,
+    so set_status/spec_amend prepended a NEW status line instead of replacing,
+    leaving two (or more) status lines. This collapses every status line into
+    one and re-emits any inline 风险/类型/风险确认 as dedicated frontmatter
+    lines (when not already declared) so declared metadata is never dropped.
+    """
+    status_re = re.compile(r"^>\s*状态:\s*\S+")
+    lines = content.splitlines(keepends=True)
+    indices = [i for i, line in enumerate(lines) if status_re.match(line)]
+    if not indices:
+        return status_line + "\n\n" + content
+
+    # Frontmatter fields already declared as dedicated lines (new format).
+    declared = set()
+    for line in lines:
+        dm = re.match(r"^>\s*(风险|类型|风险确认):", line)
+        if dm:
+            declared.add(dm.group(1))
+
+    # Inline metadata carried by the status lines being removed.
+    preserved: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for i in indices:
+        for field_name in ("类型", "风险", "风险确认"):
+            fm = re.search(rf"\|\s*{field_name}:\s*(\S+)", lines[i])
+            if fm and field_name not in declared and field_name not in seen:
+                seen.add(field_name)
+                preserved.append((field_name, fm.group(1)))
+
+    for i in reversed(indices):
+        del lines[i]
+
+    insert_at = min(indices)
+    lines[insert_at:insert_at] = [status_line + "\n"] + [
+        f"> {name}: {value}\n" for name, value in preserved
+    ]
+    return "".join(lines)
+
+
+def set_spec_status(content: str, new_status: str, now: str) -> str:
+    """Rewrite the spec's status line to the canonical format.
+
+    `now` is a formatted UTC timestamp string. The 创建 date is preserved
+    from the existing (first) status line, falling back to `now`. Legacy
+    inline metadata and duplicate status lines are handled by
+    collapse_spec_status.
+    """
+    # Capture 创建 without crossing the line boundary: [^|\n]+ (not [^|]+,
+    # which greedily swallows the newline and the following status line).
+    first_match = re.search(
+        r"^>\s*状态:\s*[^\s|]+(?:\s*\|\s*创建:\s*([^|\n]+))?",
+        content,
+        re.MULTILINE,
+    )
+    created_at = first_match.group(1).strip() if first_match and first_match.group(1) else now
+    status_line = f"> 状态: {new_status} | 创建: {created_at} | 更新: {now}"
+    return collapse_spec_status(content, status_line)
 
 
 def command_digest(command: list[str]) -> str:

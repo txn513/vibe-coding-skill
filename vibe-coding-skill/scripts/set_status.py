@@ -21,6 +21,7 @@ from common import (
     git_snapshot,
     project_context_digest,
     project_rule_status,
+    set_spec_status,
     spec_digest,
     text_digest,
     validate_artifact_name,
@@ -418,17 +419,7 @@ def set_status(
         return None
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    metadata = re.search(
-        r"^>\s*状态:\s*\S+(?:\s*\|\s*创建:\s*([^|]+))?(?:\s*\|\s*更新:\s*(.+))?$",
-        content,
-        re.MULTILINE,
-    )
-    created_at = metadata.group(1).strip() if metadata and metadata.group(1) else now
-    replacement = f"> 状态: {new_status} | 创建: {created_at} | 更新: {now}"
-    if metadata:
-        content = content[:metadata.start()] + replacement + content[metadata.end():]
-    else:
-        content = replacement + "\n\n" + content
+    content = set_spec_status(content, new_status, now)
 
     atomic_write(spec_file, content)
     _record_activity(project_root, spec_name, current_status, new_status, actor, role, now)
