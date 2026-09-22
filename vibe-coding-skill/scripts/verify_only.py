@@ -22,12 +22,21 @@ import os
 import subprocess
 import sys
 
+import commit as _commit
 from workflow_state import configured_commands, ensure_workflow
 
 
-def _run(argv: list[str], cwd: str) -> tuple[int, str, str]:
-    completed = subprocess.run(argv, cwd=cwd, capture_output=True, text=True)
-    return completed.returncode, completed.stdout, completed.stderr
+def _run(
+    argv: list[str],
+    cwd: str,
+    timeout: float | None = None,
+) -> tuple[int, str, str]:
+    """Delegate to commit's bounded runner so `vibe verify` shares the
+    same timeout + process-group-reaping behavior as `vibe commit`.
+    Verify is the one subprocess that runs project code, so it is the one
+    that can hang forever; an unbounded standalone verify was the same
+    bug class as the commit path (2026-09-22)."""
+    return _commit._run(argv, cwd, timeout=timeout)
 
 
 def verify(project_root: str, tier: str = "verify") -> int:
@@ -73,10 +82,29 @@ def verify(project_root: str, tier: str = "verify") -> int:
 
     print(f"🔍 跑 {len(commands)} 条 {tier} 命令 ({tier_label}):")
 
+    verify_timeout = _commit._resolve_verify_timeout(workflow)
     all_passed = True
     for idx, argv in enumerate(commands, 1):
         print(f"   [{idx}/{len(commands)}] {' '.join(argv)}")
-        rc, out, err = _run(argv, project_root)
+        try:
+            rc, out, err = _run(argv, project_root, timeout=verify_timeout)
+        except subprocess.TimeoutExpired as e:
+            # A hang is a FAILURE. Handle before any broad except so the
+            # timeout cannot be mistaken for success.
+            all_passed = False
+            _tv = "∞" if verify_timeout == float("inf") else f"{int(verify_timeout)}s"
+            print(f"   ❌ 超时 (>{_tv}) — 命令未在限定时间内退出")
+            print("   ℹ️  已终止该命令的整个进程组（含子进程），避免孤儿进程。")
+            print("   ℹ️  调整上限：.agents/workflow.json 的 commands.verify_timeout_seconds")
+            out = e.stdout if isinstance(e.stdout, str) else ""
+            err = e.stderr if isinstance(e.stderr, str) else ""
+            if out.strip():
+                print("   --- stdout (超时前) ---")
+                print(out.rstrip())
+            if err.strip():
+                print("   --- stderr (超时前) ---")
+                print(err.rstrip())
+            break
         if rc != 0:
             all_passed = False
             print(f"   ❌ 失败 (exit {rc})")

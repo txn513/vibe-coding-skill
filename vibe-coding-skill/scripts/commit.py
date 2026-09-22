@@ -27,6 +27,7 @@ enforce `vibe commit` for everyone.
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import code_pattern_gate
@@ -736,15 +737,108 @@ def _load_project_commit_advisories(project_root: str) -> list[dict]:
                 })
     return project_rules
 
-def _run(argv: list[str], cwd: str) -> tuple[int, str, str]:
-    """Run argv in cwd; return (exit_code, stdout, stderr)."""
-    completed = subprocess.run(
+def _run(
+    argv: list[str],
+    cwd: str,
+    timeout: float | None = None,
+) -> tuple[int, str, str]:
+    """Run argv in cwd; return (exit_code, stdout, stderr).
+
+    When `timeout` is set the child runs in its own process group so a
+    hang can be reaped *with its descendants*. Without the group kill, a
+    timed-out pytest/sh leaves children behind that keep holding ports,
+    temp dirs and CPU — the orphan cascade that makes every later commit
+    hang too.
+
+    On timeout this raises `subprocess.TimeoutExpired` rather than
+    returning an exit code, so callers must handle it *before* any
+    generic `except Exception` fail-open path. (TimeoutExpired is an
+    Exception subclass: a bare `except Exception` would silently turn a
+    hang into a pass, which is worse than hanging.)
+    """
+    # `timeout=inf` is the documented opt-out (verify_timeout_seconds: 0).
+    # select/poll cannot take an infinite float, so route it to the
+    # unbounded path instead of letting OverflowError escape.
+    if timeout is None or timeout == float("inf"):
+        completed = subprocess.run(
+            argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+        )
+        return completed.returncode, completed.stdout, completed.stderr
+
+    proc = subprocess.Popen(
         argv,
         cwd=cwd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
+        start_new_session=True,  # own process group → killpg reaches children
     )
-    return completed.returncode, completed.stdout, completed.stderr
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_group(proc)
+        try:
+            partial_out, partial_err = proc.communicate(timeout=5)
+        except Exception:
+            partial_out, partial_err = "", ""
+        exc.stdout = partial_out or exc.output
+        exc.stderr = partial_err
+        raise
+    return proc.returncode, out, err
+
+
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    """SIGTERM then SIGKILL the child's whole process group."""
+    try:
+        pgid = os.getpgid(proc.pid)
+    except OSError:
+        pgid = None
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if pgid is not None:
+            try:
+                os.killpg(pgid, sig)
+            except OSError:
+                pass
+        else:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=5)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+# Default ceiling for a single verify command. Chosen to sit well above
+# any healthy suite while still failing long before a human gives up and
+# kills the terminal (which is what leaves orphans behind).
+DEFAULT_VERIFY_TIMEOUT_SECONDS = 900
+
+
+def _resolve_verify_timeout(workflow: dict) -> float:
+    """Resolve the per-command verify timeout from workflow.json.
+
+    Precedence: `commands.verify_timeout_seconds` (int/float) ->
+    `commands.verify_timeout_seconds: 0` disables the bound ->
+    DEFAULT_VERIFY_TIMEOUT_SECONDS.
+    """
+    cmds = workflow.get("commands") or {}
+    raw = cmds.get("verify_timeout_seconds")
+    if raw is None:
+        return float(DEFAULT_VERIFY_TIMEOUT_SECONDS)
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return float(DEFAULT_VERIFY_TIMEOUT_SECONDS)
+    if value <= 0:
+        # Explicit opt-out (documented escape hatch for genuinely long suites).
+        return float("inf")
+    return value
 
 
 def _extract_changed_files_from_stat(stat: str) -> list[str]:
@@ -1655,11 +1749,18 @@ def commit(
     # Wrap verify in try/except to catch unexpected exceptions
     # (e.g. regex bugs in verify commands) and fail-open with warning.
     verify_exception = None
+    verify_timed_out = False
+    # Verify is the one subprocess that runs *project* code, so it is the
+    # one that can hang forever (deadlocking fixtures, waiting on a DB,
+    # interactive prompt). Bound it. Configurable per project; the default
+    # is generous enough for a real suite but far below "hangs until the
+    # user notices".
+    verify_timeout = _resolve_verify_timeout(workflow)
     try:
         all_passed = True
         for idx, argv in enumerate(commands_to_run, 1):
             print(f"   [{idx}/{len(commands_to_run)}] {' '.join(argv)}")
-            rc, out, err = _run(argv, project_root)
+            rc, out, err = _run(argv, project_root, timeout=verify_timeout)
             if rc != 0:
                 all_passed = False
                 print(f"   ❌ 失败 (exit {rc})")
@@ -1671,6 +1772,28 @@ def commit(
                     print(err.rstrip())
                 break
             print(f"   ✅ 通过")
+        print()
+    except subprocess.TimeoutExpired as e:
+        # A hung verify command is a FAILURE, not a crash. This branch must
+        # come before the generic `except Exception` fail-open below:
+        # TimeoutExpired is an Exception subclass, so the generic handler
+        # would otherwise mark a hang as "passed" — silently worse than
+        # hanging. Child process group already reaped in _run().
+        all_passed = False
+        verify_timed_out = True
+        _tv = "∞" if verify_timeout == float("inf") else f"{int(verify_timeout)}s"
+        print(f"   ❌ 超时 (>{_tv}) — 命令未在限定时间内退出")
+        print("   ℹ️  已终止该命令的整个进程组（含子进程），避免孤儿进程拖累后续提交。")
+        print("   ℹ️  常见原因：测试 fixture 死锁、等待数据库/网络、交互式提示。")
+        print("   ℹ️  调整上限：.agents/workflow.json 的 commands.verify_timeout_seconds")
+        out = e.stdout if isinstance(e.stdout, str) else ""
+        err = e.stderr if isinstance(e.stderr, str) else ""
+        if out.strip():
+            print("   --- stdout (超时前) ---")
+            print(out.rstrip())
+        if err.strip():
+            print("   --- stderr (超时前) ---")
+            print(err.rstrip())
         print()
     except re.error as e:
         # Regex bug in verify — fail-open with warning
@@ -1691,6 +1814,10 @@ def commit(
 
     if not all_passed:
         print("❌ Verify 失败 — 取消本次 commit (Rule 53)。")
+        if verify_timed_out:
+            print("   失败原因：verify 命令超时（很可能是测试死锁，不是断言失败）。")
+            print("   先确认没有残留进程：pgrep -fl pytest")
+            print("   修好死锁后重跑；确认是慢而非挂死再调 verify_timeout_seconds。")
         print("   本次 commit 的代码没有被写入 git history，可以安全修复后重跑。")
         print("   之前已经成功的 commit 不会被回滚——它们已经落地在 git log 里。")
         print("   修复失败后重跑 `vibe commit`；或临时绕过：`vibe commit --no-verify`")

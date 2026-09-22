@@ -16089,3 +16089,176 @@ class ResumeReportTests(unittest.TestCase):
         self._build()
         self.assertEqual(before, fingerprint())
 
+
+class VerifyTimeoutTests(unittest.TestCase):
+    """Verify commands must be bounded and must not leave orphan processes.
+
+    Regression for 2026-09-22: `commit._run` used `subprocess.run(...)`
+    with no `timeout`, so a deadlocking project test hung `vibe commit`
+    indefinitely. Killing it externally left orphan children that kept
+    holding resources, so every later commit hung too (cascade).
+
+    The subtle part: `subprocess.TimeoutExpired` is an `Exception`
+    subclass, and the verify block has a generic `except Exception`
+    fail-open. Naively passing `timeout=` would therefore convert a hang
+    into a *silent pass* — strictly worse than hanging. These tests pin
+    the timeout branch ahead of that handler.
+    """
+
+    def _hang_argv(self, seconds: int = 300) -> list[str]:
+        return [
+            sys.executable, "-c",
+            f"import time; print('hang-start', flush=True); time.sleep({seconds})",
+        ]
+
+    def test_run_raises_timeoutexpired_instead_of_hanging(self) -> None:
+        import commit
+        started = time.time()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            commit._run(self._hang_argv(), str(tempfile.gettempdir()), timeout=2)
+        self.assertLess(time.time() - started, 20, "must not hang past the bound")
+
+    def test_timeout_reaps_child_process_tree(self) -> None:
+        import commit
+        # Child spawns a grandchild; killing only the direct child would
+        # leave the grandchild behind (the real-world orphan cascade).
+        argv = [
+            sys.executable, "-c",
+            "import subprocess,sys,time;"
+            "subprocess.Popen([sys.executable,'-c','import time; time.sleep(300)']);"
+            "print('started', flush=True); time.sleep(300)",
+        ]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            commit._run(argv, str(tempfile.gettempdir()), timeout=2)
+        time.sleep(0.5)
+        leaked = subprocess.run(
+            ["pgrep", "-f", "time.sleep(300)"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+        # Scope the assertion to our marker string; unrelated processes on a
+        # dev machine may legitimately match generic patterns.
+        self.assertEqual(leaked, "", f"orphan processes survived timeout: {leaked}")
+
+    def test_run_without_timeout_is_unbounded(self) -> None:
+        import commit
+        rc, out, _ = commit._run(
+            [sys.executable, "-c", "print('ok')"], str(tempfile.gettempdir())
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("ok", out)
+
+    def test_infinite_timeout_disables_bound_without_crashing(self) -> None:
+        """`verify_timeout_seconds: 0` resolves to inf (opt-out).
+
+        ValueError-adjacent trap: `communicate(timeout=inf)` raises
+        OverflowError ("cannot convert float infinity to integer"), so
+        the infinite value must route to the unbounded path.
+        """
+        import commit
+        rc, out, _ = commit._run(
+            [sys.executable, "-c", "print('ok')"],
+            str(tempfile.gettempdir()),
+            timeout=float("inf"),
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("ok", out)
+
+    def test_resolve_verify_timeout_defaults(self) -> None:
+        import commit
+        self.assertEqual(
+            commit._resolve_verify_timeout({}),
+            float(commit.DEFAULT_VERIFY_TIMEOUT_SECONDS),
+        )
+        self.assertEqual(
+            commit._resolve_verify_timeout(
+                {"commands": {"verify_timeout_seconds": 120}}
+            ),
+            120.0,
+        )
+        # Explicit opt-out for genuinely long suites.
+        self.assertEqual(
+            commit._resolve_verify_timeout(
+                {"commands": {"verify_timeout_seconds": 0}}
+            ),
+            float("inf"),
+        )
+        # Garbage falls back to the default rather than disabling the bound.
+        self.assertEqual(
+            commit._resolve_verify_timeout(
+                {"commands": {"verify_timeout_seconds": "nope"}}
+            ),
+            float(commit.DEFAULT_VERIFY_TIMEOUT_SECONDS),
+        )
+
+    def test_standalone_verify_shares_the_bound(self) -> None:
+        """`vibe verify` (verify_only) must not be a second unbounded path.
+
+        Sibling-scan finding: verify_only.py had its own `_run` with no
+        timeout, so bounding only commit.py would have left the same hang
+        reachable via `vibe verify`.
+        """
+        import verify_only
+        started = time.time()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            verify_only._run(
+                self._hang_argv(), str(tempfile.gettempdir()), timeout=2
+            )
+        self.assertLess(time.time() - started, 20)
+
+    def test_verify_timeout_marks_failure_not_pass(self) -> None:
+        """A hung verify must abort the commit and leave history untouched."""
+        import commit
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        project = Path(tmp.name)
+        init_project.init_project(str(project), "web")
+        subprocess.run(["git", "init", "-q"], cwd=str(project), check=True)
+        subprocess.run(
+            ["git", "config", "user.email", "t@t.com"],
+            cwd=str(project), check=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "t"],
+            cwd=str(project), check=True,
+        )
+        (project / ".gitignore").write_text(
+            ".agents/.vibe-review-pending\n", encoding="utf-8"
+        )
+        (project / "a.txt").write_text("hello\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(project), check=True)
+        subprocess.run(
+            ["git", "commit", "-q", "-m", "init"], cwd=str(project), check=True
+        )
+
+        wf_path = project / ".agents" / "workflow.json"
+        wf = json.loads(wf_path.read_text())
+        wf["commands"]["verify_scope"] = [self._hang_argv()]
+        wf["commands"]["verify_timeout_seconds"] = 2
+        wf_path.write_text(json.dumps(wf), encoding="utf-8")
+        (project / "a.txt").write_text("hello\nworld\n", encoding="utf-8")
+
+        head_before = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(project),
+            capture_output=True, text=True,
+        ).stdout.strip()
+
+        # Step 1 then step 2, exactly like an agent would.
+        with redirect_stdout(io.StringIO()):
+            commit.commit(str(project), ["-m", "test: hang"], paths=["a.txt"])
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = commit.commit(
+                str(project),
+                ["-m", "test: hang"],
+                paths=["a.txt"],
+                reviewed=True,
+                review_summary="a.txt: L2 追加一行",
+            )
+        out = buf.getvalue()
+        self.assertNotEqual(rc, 0, "hung verify must not produce a commit")
+        self.assertIn("超时", out)
+        head_after = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=str(project),
+            capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertEqual(head_before, head_after, "history must be untouched")
