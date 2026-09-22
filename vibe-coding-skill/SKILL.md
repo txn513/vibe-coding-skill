@@ -356,6 +356,20 @@ artifacts merely because a template exists.
     command, surface a non-blocking advisory reminding the author to attach
     the actual command line so a reviewer can reproduce the result. The
     advisory follows Rule 39 (default behaviour, opt-out).
+    28.3b **Cited evidence artifacts must be persisted**: A command being
+    re-runnable is not sufficient when the proof is a *runtime artifact* — a
+    probe dump, a trace log, a generated report, a snapshot. If the evidence
+    text cites an output (a `PASS`/`FAIL` verdict line, a count, a snapshot)
+    that a script or probe produced, that output MUST be persisted verbatim
+    under `.agents/evidence/<spec>/` (as a file or inside a fenced block in
+    the evidence artifact). A verdict that exists only in a commit message or
+    in prose is not independently reviewable: the reviewer cannot tell whether
+    it was produced by the current code. Runtime artifacts MAY stay
+    gitignored, but the specific copy used for this round's verification MUST
+    be committed, annotated with the producing command and the time it was
+    captured. Self-check: every filename mentioned in the evidence must exist
+    in the evidence directory, and grepping the cited verdict token must find
+    it there.
 28b. **Mock tests do not prove real network behavior**: When a spec
     modifies network request code (httpx, requests, aiohttp, urllib, fetch,
     or any HTTP client), the corresponding test files MUST include at least
@@ -1455,6 +1469,43 @@ R-D-77 v2: medium-risk spec review MUST complete at least 3 independent pi-agent
 vibe advance review gate MUST verify >=3 pi-agent-...round-N review files exist before allowing released.
 
 Source: 2026-07-27 r-d-77-min-3-rounds candidate.
+
+## Rule R-D-83b: Review Findings Must Be Classified (Blocking vs Nit) So the Loop Can Converge
+
+An independent review loop only terminates if "no blocking issue remains" is a
+reachable state. Without a classification contract, a reviewer asked to "find
+problems" can always surface another wording, numbering, or formatting nit, so
+every round returns CHANGES_REQUESTED and the loop never converges.
+
+From **round 2 onward**, every review finding MUST be classified as exactly one of:
+
+- **blocking** — the finding cites a *reproducible failure path*, an unmet
+  Acceptance Criterion, a correctness/security/data-loss defect, or a file:line
+  reference to actual defective behavior. Blocking findings MUST be fixed.
+- **nit** — style, wording, numbering, ordering, formatting, or documentation
+  consistency with no behavioral impact. Nits are recorded in the review file
+  but MUST NOT withhold approval.
+
+**Convergence rule**: when a round has zero blocking findings, the verdict MUST
+be `APPROVED`, with the nit list attached as non-blocking follow-ups. A reviewer
+MUST NOT return `CHANGES_REQUESTED` on nits alone.
+
+**Anti-misclassification**: classification is by *evidence*, not by the
+reviewer's severity opinion. A finding claiming to be blocking that cannot point
+to a reproducible failure path or an unmet AC is a nit by definition. This cuts
+both ways: it stops nit-driven non-convergence, and it stops a real defect being
+downgraded to a nit — a finding with a reproducible failure path is blocking
+regardless of how small the fix is.
+
+**Round cap**: if the project defines a maximum number of evaluation rounds and
+the loop reaches it without converging, the Agent MUST surface the non-convergence
+with the outstanding blocking list rather than silently continuing past the cap.
+Exceeding a cap silently is itself the failure mode this rule prevents.
+
+Source: 2026-09-22 fix-test-teardown-asyncio-deadlock retro — a medium-risk plan
+ran 11 evaluation rounds (project Rule 71 caps at 5); the first 3 rounds found
+structural issues, the last 8 were documentation-consistency/self-consistency
+nits with no convergence criterion to stop them.
 
 ## Rule R-D-84: Pi-Agent Short Prompt Fallback Template
 

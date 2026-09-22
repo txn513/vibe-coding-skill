@@ -10210,6 +10210,57 @@ class AdvanceChecklistTests(unittest.TestCase):
         out = self._hint("in-progress", current="spec-ready")
         self.assertNotIn("独立方案评估循环", out)
 
+    def test_plan_eval_cap_uses_plan_version_not_file_count(self) -> None:
+        """Regression: the round cap must read Plan-Version, not file count.
+
+        A loop that ran 11 rounds may leave only review-demo-plan-v11.md
+        behind (earlier rounds deleted or never committed). Counting files
+        made 11 rounds read as 1, so the cap check silently passed. The
+        real incident (fix-test-teardown-asyncio-deadlock) hit exactly this:
+        Plan-Version v11, one surviving review file, cap 5, no warning.
+        """
+        self._write_spec("spec-ready", "medium")
+        spec_path = self.project / ".agents" / "specs" / "demo.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
+            encoding="utf-8",
+        )
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v11\n", encoding="utf-8",
+        )
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        # Only the final round survives on disk.
+        (reviews_dir / "review-demo-plan-v11.md").write_text(
+            "VERDICT: APPROVED\n", encoding="utf-8",
+        )
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertIn("11", out)
+        self.assertIn("上限", out)
+
+    def test_plan_eval_within_cap_no_cap_warning(self) -> None:
+        """A converged 2-round loop must not trigger the cap warning."""
+        self._write_spec("spec-ready", "medium")
+        spec_path = self.project / ".agents" / "specs" / "demo.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8") + "\n积分退款\n",
+            encoding="utf-8",
+        )
+        plans_dir = self.project / ".agents" / "plans"
+        plans_dir.mkdir(parents=True, exist_ok=True)
+        (plans_dir / "demo.md").write_text(
+            "> Plan-Version: v2\n", encoding="utf-8",
+        )
+        reviews_dir = self.project / ".agents" / "reviews"
+        reviews_dir.mkdir(parents=True, exist_ok=True)
+        (reviews_dir / "review-demo-plan-v2.md").write_text(
+            "VERDICT: APPROVED\n", encoding="utf-8",
+        )
+        out = self._hint("in-progress", current="spec-ready")
+        self.assertNotIn("上限", out)
+
     def test_non_fund_spec_no_plan_eval_hint(self) -> None:
         """Low-risk non-fund specs should not get the eval loop hint."""
         self._write_spec("spec-ready", "low")

@@ -337,11 +337,27 @@ def _check_fund_spec_plan_eval_rounds(
         return None
     with open(plan_file, encoding="utf-8") as handle:
         plan_content = handle.read()
-    if not plan_eval_required(project_root, spec_name, spec_content, plan_content):
-        return None
     versions = _plan_eval_files(project_root, spec_name)
     latest = max(versions) if versions else 0
     plan_ver = _plan_version(plan_content)
+    # Round count is the Plan-Version, which is monotonic, NOT the number of
+    # surviving review files. A loop that ran 11 rounds may leave only
+    # review-<spec>-plan-v11.md behind (earlier rounds deleted or never
+    # committed), so len(versions) undercounts badly: 11 rounds read as 1 and
+    # the cap check silently passed.
+    rounds = max(plan_ver, latest, len(versions))
+    cap_hit = bool(max_rounds) and rounds >= max_rounds
+    approved = not plan_eval_required(project_root, spec_name, spec_content, plan_content)
+    if approved:
+        # The loop converged. Still surface an exceeded cap: the project cap
+        # exists to catch runaway evaluation, and "converged on round 11 of 5"
+        # is exactly the runaway the cap is meant to expose.
+        if cap_hit:
+            return (
+                f"方案评估循环已跑 {rounds} 轮（超过上限 {max_rounds}）后才 APPROVED："
+                f"请上报管理员复盘为何未提前收敛 (Rule 71/R-D-83b)"
+            )
+        return None
     near = _near_plan_eval_files(project_root, spec_name)
     near_msg = ""
     if near:
@@ -351,8 +367,8 @@ def _check_fund_spec_plan_eval_rounds(
             + "（正确格式: review-<spec>-plan-vN.md，版本纯数字、无后缀）"
         )
     limit_msg = ""
-    if max_rounds and len(versions) >= max_rounds:
-        limit_msg = "；已达评估轮次上限，请上报管理员处理"
+    if cap_hit:
+        limit_msg = f"；已达评估轮次上限（{rounds}/{max_rounds}），请上报管理员处理"
     return (
         f"high/medium-risk spec 进入 in-progress 前需完成独立方案评估循环："
         f"当前 Plan-Version v{plan_ver}，识别到 {len(versions)} 个 plan 评估文件"
