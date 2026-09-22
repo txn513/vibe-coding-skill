@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -114,3 +115,44 @@ class SkillVersionDriftTests(unittest.TestCase):
         import common
         self._write_version("xxxxxxx-fake\n")
         self.assertIsNone(common.check_skill_version_drift(str(self.repo)))
+
+    def test_relative_path_does_not_spin_forever(self) -> None:
+        """Regression: _walk_up_to_git_root must terminate on a relative path.
+
+        os.path.dirname(".") returns "", and os.path.dirname("") stays "",
+        so the original `while cur != "/"` loop never terminated — it spun
+        at 100% CPU instead of returning None. Both production callers pass
+        an absolute path, so this was latent, but the function contract is
+        "return None if no .git found" and it must hold for any input.
+        """
+        import common
+
+        # A path with no .git anywhere above it, expressed relatively, must
+        # return None promptly rather than hang.
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / "no_git_here" / "deeper"
+            nested.mkdir(parents=True)
+            cwd = Path.cwd()
+            try:
+                os.chdir(nested)
+                self.assertIsNone(common._walk_up_to_git_root("."))
+                self.assertIsNone(common._walk_up_to_git_root("no_git_here/deeper"))
+            finally:
+                os.chdir(cwd)
+
+    def test_walk_up_finds_git_root_from_relative_path(self) -> None:
+        """A relative path inside a real repo still resolves to the root."""
+        import common
+        nested = self.repo / "a" / "b"
+        nested.mkdir(parents=True)
+        cwd = Path.cwd()
+        try:
+            os.chdir(nested)
+            found = common._walk_up_to_git_root(".")
+            self.assertIsNotNone(found)
+            self.assertEqual(
+                os.path.realpath(str(self.repo)),
+                os.path.realpath(found),
+            )
+        finally:
+            os.chdir(cwd)

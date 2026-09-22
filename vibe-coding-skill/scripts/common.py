@@ -364,13 +364,20 @@ def _walk_up_to_git_root(start: str) -> str | None:
 
     Returns the git root path, or None if no .git was found before
     hitting the filesystem root.
+
+    `start` is normalised with abspath first: a relative path would make
+    os.path.dirname() walk "a/b" -> "a" -> "" and then stay "" forever,
+    spinning the CPU instead of returning None. Terminating on
+    "parent == cur" also handles the filesystem root on any platform.
     """
-    cur = start
-    while cur != "/":
+    cur = os.path.abspath(start)
+    while True:
         if os.path.isdir(os.path.join(cur, ".git")):
             return cur
-        cur = os.path.dirname(cur)
-    return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
 
 
 def check_skill_version_drift(skill_dir: str) -> str | None:

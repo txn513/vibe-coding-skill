@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import tempfile
@@ -201,3 +202,24 @@ class VersionBumpTests(unittest.TestCase):
             "Vibe-Commit:", body,
             "bump commit must carry a Vibe-Commit trailer (Rule 53)",
         )
+
+    def test_git_root_terminates_on_relative_path(self) -> None:
+        """Regression: _git_root must not spin forever on a relative path.
+
+        os.path.dirname(".") returns "" and os.path.dirname("") stays "",
+        so the original `while cur != "/"` loop never terminated. Only
+        absolute paths reach it in production, but the contract is
+        "return None if no git root" and it must hold for any input.
+        """
+        import version_bump
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / "no_git_here" / "deeper"
+            nested.mkdir(parents=True)
+            cwd = Path.cwd()
+            try:
+                os.chdir(nested)
+                self.assertIsNone(version_bump._git_root("."))
+                self.assertIsNone(version_bump._git_root("no_git_here/deeper"))
+            finally:
+                os.chdir(cwd)

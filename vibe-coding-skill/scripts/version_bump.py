@@ -68,13 +68,20 @@ def _run_git(*args: str, cwd: str) -> subprocess.CompletedProcess:
 
 
 def _git_root(start: str) -> str | None:
-    """Walk up to find the git root, mirroring doctor/upgrade."""
-    cur = start
-    while cur != "/":
+    """Walk up to find the git root, mirroring doctor/upgrade.
+
+    Same bounded walk as common._walk_up_to_git_root: a relative `start`
+    would make os.path.dirname() shrink the path to "" and then loop on
+    "" forever, spinning the CPU instead of returning None.
+    """
+    cur = os.path.abspath(start)
+    while True:
         if os.path.isdir(os.path.join(cur, ".git")):
             return cur
-        cur = os.path.dirname(cur)
-    return None
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
 
 
 def _slugify_subject(subject: str, max_len: int = SLUG_MAX_LEN) -> str:
