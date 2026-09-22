@@ -168,7 +168,7 @@ artifacts merely because a template exists.
 8. Redact common credential-shaped values before persisting command output.
 9. Keep retrospective learning project-local. Add only evidence-backed rules,
    mark them proposed until adopted, and prune stale guidance.
-<!-- ENFORCE: id=R10, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence.*verify passed, action=block_incomplete_bug_evidence, message=bug fix 必须有 reproduction + fix-regression 双向证据，缺一不可 -->
+<!-- ENFORCE: id=R10, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b[\s\S]*\bpassed\b, action=block_incomplete_bug_evidence, message=bug fix 必须有 reproduction + fix-regression 双向证据，缺一不可 -->
 10. For bug fixes: require evidence that the bug reproduced before the fix and
     no longer reproduces after. When a bug is a regression from a prior change,
     mark the regression source; review the original spec's retro for root causes.
@@ -378,7 +378,7 @@ artifacts merely because a template exists.
     with evidence reference, (b) explicitly out of scope with reason, (c)
     deferred to a named follow-up spec. The parent spec cannot be marked
     `done` until all promises are accounted for.
-<!-- ENFORCE: id=R30, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence.*verify passed, action=check_per_ac, message=verify evidence 必须包含 per-AC 映射，不能只写总结 -->
+<!-- ENFORCE: id=R30, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b[\s\S]*\bpassed\b, action=check_per_ac, message=verify evidence 必须包含 per-AC 映射，不能只写总结 -->
 30. **Verify evidence must reference spec clauses**: For any spec advancing
     to `done`, the verify evidence must indicate which acceptance criteria
     it satisfies. For low-risk specs, a brief note in the evidence description
@@ -1052,7 +1052,7 @@ artifacts merely because a template exists.
 <!-- ENFORCE: id=R53b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit.*--reviewed, action=block_without_review, message=必须先跑 vibe commit (step 1) 看 diff，才能加 --reviewed -->
 
 <!-- ENFORCE: id=R53c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit(?!.*--quick), action=block_governance_batch, message=governance文件>5个时必须分commit或用--quick -->
-<!-- ENFORCE: id=R53d, hook=tool_call, tool=bash, match=git\s+commit.*/tmp/, action=block_tmp_bypass, message=禁止用 /tmp 脚本绕过 vibe commit，必须用 vibe commit 两步流程 -->
+<!-- ENFORCE: id=R53d, hook=tool_call, tool=bash, match=git\s+commit[\s\S]*/tmp/, action=block_tmp_bypass, message=禁止用 /tmp 脚本绕过 vibe commit，必须用 vibe commit 两步流程 -->
 
 <!-- ENFORCE: id=R8.43, hook=tool_call, tool=bash, match=VIBE_SKIP_COMMIT_MSG_HOOK, action=block_skip_hook, message=禁止跳过 commit-msg hook (VIBE_SKIP_COMMIT_MSG_HOOK)，hook 是门禁不是可选步骤 -->
 
@@ -1063,9 +1063,9 @@ artifacts merely because a template exists.
 - The Pi extension blocks raw `git commit` and `vibe commit --reviewed` of bug fixes without the scan marker, but passes step 1 and `--quick` / `--no-verify`.
 - An independent reviewer MUST re-run the claimed `Sibling-Bug-Scan` grep and verify the count/result; a written "已排查" without reviewer-verified output is form-pass. (Rule id renamed from 69 to 70 because 69 already existed for ignored-agents force-add.)
 
-<!-- ENFORCE: id=R59, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*--force, action=block_force_non_emergency, message=--force 仅限 emergency，必须声明 emergency reason 或用 override_approver -->
+<!-- ENFORCE: id=R59, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance[\s\S]*--force, action=block_force_non_emergency, message=--force 仅限 emergency，必须声明 emergency reason 或用 override_approver -->
 
-<!-- ENFORCE: id=R30c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence.*observe(?!.*--configured), action=block_observe_no_configured, message=observe evidence 必须带 --configured，否则 Command-Digests 为 N/A -->
+<!-- ENFORCE: id=R30c, hook=tool_call, tool=bash, match=^(?![\s\S]*--configured)[\s\S]*vibe(?:\.py)?\s+evidence\b[\s\S]*\bobserve\b, action=block_observe_no_configured, message=observe evidence 必须带 --configured，否则 Command-Digests 为 N/A -->
 
 
     53c. **Governance batch review gate**: When committing, if the
@@ -1219,7 +1219,7 @@ Happy-path-only verification is insufficient when the spec explicitly defines fa
 
 Source: 2026-07-23 S2 candidate (9/287 retros had happy-path-only verification).
 
-<!-- ENFORCE: id=R-D-72, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence.*verify, action=check_degradation_coverage, message=spec含degradation-path AC但evidence未覆盖，需补degradation-path验证 -->
+<!-- ENFORCE: id=R-D-72, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b(?!-), action=check_degradation_coverage, message=spec含degradation-path AC但evidence未覆盖，需补degradation-path验证 -->
 
 ## Rule R-D-73: AC Numeric Claims Must Be Grep-Verified
 
