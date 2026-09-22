@@ -1221,6 +1221,41 @@ Source: 2026-07-23 S2 candidate (9/287 retros had happy-path-only verification).
 
 <!-- ENFORCE: id=R-D-72, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b(?!-), action=check_degradation_coverage, message=spec含degradation-path AC但evidence未覆盖，需补degradation-path验证 -->
 
+## Rule R-D-72b: Discriminating-Power Evidence for Safety-Claim ACs
+
+When an AC claims a *safety property* — that an interrupted, failed, or
+concurrent operation "leaves no partial state", "stays atomic", "does not
+half-commit", "keeps no orphan files", or "preserves the original on error" —
+a passing happy-path test is NOT evidence for that AC. The implementation may
+exist and still be semantically degraded, so the test must be shown to have
+**discriminating power**.
+
+Required evidence for such an AC (all three):
+
+1. **Failure/interrupt injection**: a test that triggers the failure mode the AC
+   names (raise mid-write, corrupt input, kill between steps, concurrent writer).
+   Asserting only the success path leaves the claim unverified.
+2. **Terminal-state assertion**: assert the *end state* the AC promises (no
+   partial artifact at the real output path, no leftover temp file, structured
+   error) — not merely that the call raised.
+3. **Mutation probe**: degrade the mechanism (e.g. replace atomic rename with a
+   direct write, delete the cleanup branch) and confirm the test **turns red**.
+   Paste the raw before/after run. A test that stays green under a degraded
+   implementation is a ghost test in this family (see R-D-71).
+
+This is keyed on what the AC *claims*, not on project keywords, so it does not
+need a "backup/migration" word list: if an AC does not claim a safety property,
+this rule is silent.
+
+**Scope note**: this extends R-D-71 (delete-implementation ghost) to the
+semantic-degradation case, and complements R-D-72 (degradation-path ACs must be
+covered) — R-D-72 requires the failure path be exercised, this rule requires the
+test be *able to fail* when the safety mechanism is weakened.
+
+Source: 2026-09-22 candidate (sub-p0-auto-backup: an atomic-write AC had 12/12
+tests green under a direct-write mutant; after adding interrupt injection the
+same mutant turned 9 tests red).
+
 ## Rule R-D-73: AC Numeric Claims Must Be Grep-Verified
 
 When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调用点"), the spec-ready or verify phase MUST include a grep/count command that reproduces the number. Agents must not estimate counts from memory.
