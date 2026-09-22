@@ -4557,8 +4557,23 @@ class VibeCliTests(unittest.TestCase):
             self.assertTrue((Path(fresh) / "AGENTS.md").exists())
 
     def test_cli_install_auxiliary_all(self) -> None:
-        result = self._cli("install-auxiliary", "--all")
+        # Must isolate --codex-home: the bare `install-auxiliary --all`
+        # symlinks auxiliaries into the user's REAL ~/.codex/skills/,
+        # so running this test mutated global state on the developer's
+        # machine (and made later tests order-dependent).
+        # The AuxiliaryInstallTests class already does it right; mirror that.
+        suite_root = str(SKILL_DIR.parent)
+        codex_home = Path(self.tempdir.name) / "codex-home"
+        result = self._cli(
+            "install-auxiliary", "--all",
+            "--suite-root", suite_root,
+            "--codex-home", str(codex_home),
+        )
         self.assertEqual(result.returncode, 0, msg=self._combined(result))
+        self.assertFalse(
+            (Path(os.path.expanduser("~/.codex/skills")) / "vibe-coding-skill").exists(),
+            "test must not create entries in the real ~/.codex/skills",
+        )
 
     def test_cli_changelog_works(self) -> None:
         self._write_spec("clog")
@@ -16073,5 +16088,4 @@ class ResumeReportTests(unittest.TestCase):
         before = fingerprint()
         self._build()
         self.assertEqual(before, fingerprint())
-
 
