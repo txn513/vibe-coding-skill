@@ -69,6 +69,24 @@ CRITICAL_SECTIONS = [
 ]
 
 
+def _section_body(content: str, aliases: list[str]) -> str:
+    """Return the body of the first heading matching one of `aliases`.
+
+    Accepts an optional parenthetical subtitle such as
+    "(Acceptance Criteria)" and stops at the next level-2 heading. Returns an
+    empty string when no alias matches.
+    """
+    alias_alt = "|".join(re.escape(a) for a in aliases)
+    heading = re.search(
+        rf"^##\s+(?:{alias_alt})(?:\s*\([^)]*\))?\s*$", content, re.MULTILINE
+    )
+    if not heading:
+        return ""
+    rest = content[heading.end():]
+    nxt = re.search(r"^##\s+", rest, re.MULTILINE)
+    return rest[: nxt.start()] if nxt else rest
+
+
 def validate_spec(spec_path: str) -> dict:
     """Validate a single spec file. Returns dict with issues found."""
     if not os.path.exists(spec_path):
@@ -276,6 +294,37 @@ def validate_spec(spec_path: str) -> dict:
                 "msg": "type=bug spec missing Fix Scope section (R51e) - declare fixed locations + intentionally unchanged adjacent locations",
             })
 
+    # 2026-09-23 (20260921-proj): an acceptance criterion that promises
+    # "全量测试通过" is literally unreachable in a repo that already has
+    # failures or flakes. The agent then re-runs the full suite hunting a
+    # green result (measured: ~1.5h burned on one spec) and a reviewer can
+    # legitimately call the AC unmet. Advisory only (info): a green-baseline
+    # project may use this wording legitimately, so this must not block
+    # spec-ready. `ready` counts errors+warnings, so info stays non-blocking.
+    absolute_suite_claims = (
+        "全量测试通过",
+        "全部测试通过",
+        "所有测试通过",
+        "全量 pytest 通过",
+        "全量套件通过",
+        "full test suite passes",
+        "all tests pass",
+    )
+    ac_body = _section_body(
+        content, ["验收标准", "Acceptance Criteria", "Acceptance"]
+    )
+    claimed = [c for c in absolute_suite_claims if c in ac_body]
+    if claimed:
+        issues.append({
+            "severity": "info",
+            "msg": (
+                f"验收标准含绝对措辞「{claimed[0]}」。若本仓库已有失败或 flake，"
+                "该 AC 字面不可达，verify 阶段会反复重跑全量套件。"
+                "建议改为「不引入新失败（与基线失败清单差集为空）」并在 spec 中"
+                "记录基线失败清单；绿基线仓库可忽略本提示。"
+            ),
+        })
+
     errors = [i for i in issues if i["severity"] == "error"]
     warnings = [i for i in issues if i["severity"] == "warning"]
 
@@ -311,6 +360,16 @@ def print_result(result: dict) -> bool:
 
     if result["valid"] and result["ready"]:
         print(f"✅ {name}: 就绪，可以开始编码")
+        # 2026-09-23: info-level advisories (eg the absolute-suite-claim hint)
+        # are non-blocking, but the early return above used to swallow them
+        # entirely, so the agent never saw the advice that was meant to save
+        # the verify-time retry loop. Print them before returning.
+        for issue in result["issues"]:
+            if issue["severity"] != "info":
+                continue
+            print(f"   💡 {issue['msg']}")
+            for d in issue.get("detail", []):
+                print(f"      {d}")
         return True
 
     if result["valid"] and not result["ready"]:

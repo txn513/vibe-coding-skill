@@ -214,6 +214,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("frontmatter-trap", content)
         self.assertIn("裸 `---`", content)
 
+    def test_security_template_covers_config_placeholder_fail_closed(self) -> None:
+        """2026-09-21 projb: config-template placeholders must be rejected by
+        the same startup validation that guards missing values, otherwise a
+        deployed-but-unreplaced placeholder boots and the fuse is bypassed."""
+        content = (SKILL_DIR / "templates" / "rules" / "security.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("fail-closed", content)
+        self.assertIn("拒绝集合", content)
+        self.assertIn("__MUST_OVERRIDE_IN_PROD__", content)
+
     def test_testing_template_covers_mock_blind_spots(self) -> None:
         """2026-08-10: all-mock core tests must declare blind spots."""
         content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
@@ -10826,6 +10837,90 @@ class CodePatternGateAsyncSessionTests(unittest.TestCase):
             )
         self.assertEqual(n, 0)
         self.assertEqual(buf.getvalue(), "")
+
+
+class ValidateSpecAbsoluteSuiteClaimTests(unittest.TestCase):
+    """Cover 2026-09-21 proj: an acceptance criterion that promises
+    "全量测试通过" is literally unreachable when the repo already has failures
+    or flakes, so the agent re-runs the full suite hunting a green result.
+    The hint must be advisory (info) and must not block spec-ready, because a
+    green-baseline project may legitimately write that wording.
+    """
+
+    BODY = """# sample
+
+> 状态: spec-ready
+
+## 意图 (Intent)
+
+实现一个边界清晰的功能。
+
+## 验收标准 (Acceptance Criteria)
+
+{ac}
+
+## 涉及范围
+
+- **新增文件**: src/a.ts
+- **修改文件**: 无
+- **不动文件**: 无
+"""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "sample.md"
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _validate(self, ac: str, extra: str = "") -> dict:
+        import validate_spec
+        self.path.write_text(
+            self.BODY.format(ac=ac) + extra, encoding="utf-8"
+        )
+        return validate_spec.validate_spec(str(self.path))
+
+    def _infos(self, result: dict) -> list[str]:
+        return [i["msg"] for i in result["issues"] if i["severity"] == "info"]
+
+    def test_absolute_suite_claim_is_advisory_not_blocking(self) -> None:
+        result = self._validate("### 正常路径\n1. 全量测试通过")
+        # Non-blocking: set_status treats any error or warning as
+        # "规格尚未达到 spec-ready", and `ready` is derived from exactly
+        # those two counts, so ready=True + 0 warnings is the property that
+        # keeps this from becoming a wording gate.
+        self.assertEqual(result["warnings"], 0)
+        self.assertEqual(result["errors"], 0)
+        self.assertTrue(result["ready"])
+        self.assertTrue(
+            any("全量测试通过" in msg for msg in self._infos(result))
+        )
+
+    def test_advisory_is_surfaced_on_the_ready_path(self) -> None:
+        import validate_spec
+        result = self._validate("### 正常路径\n1. 全量测试通过")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            validate_spec.print_result(result)
+        text = buf.getvalue()
+        self.assertIn("就绪，可以开始编码", text)
+        self.assertIn("💡", text)
+        self.assertIn("不引入新失败", text)
+
+    def test_differential_wording_has_no_advisory(self) -> None:
+        result = self._validate(
+            "### 正常路径\n1. 不引入新失败（与基线失败清单差集为空）"
+        )
+        self.assertEqual(self._infos(result), [])
+
+    def test_claim_outside_acceptance_section_has_no_advisory(self) -> None:
+        # The hint is about what the AC promises, so the same words in the
+        # verification section must not trigger it.
+        result = self._validate(
+            "### 正常路径\n1. 功能按预期返回",
+            extra="\n## 验证方式\n\n- [ ] 全量测试通过\n",
+        )
+        self.assertEqual(self._infos(result), [])
 
 
 class ValidateSpecSectionUniquenessTests(unittest.TestCase):
