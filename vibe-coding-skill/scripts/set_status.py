@@ -314,7 +314,14 @@ def set_status(
             if not review_ok:
                 if review_reason:
                     print(f"❌ {review_reason}")
-                    print("   调整 workflow.json.review_separation.required_for 或使用不同身份重审")
+                    if "reviewer 身份不匹配" in review_reason:
+                        # 2026-09-23: identity mismatch is not a separation
+                        # problem, so the separation hint below would send the
+                        # agent to the wrong config knob.
+                        print("   用 workflow.json roles.reviewer 配置的身份重跑 review-decision，"
+                              "或把 roles.reviewer 改成审查记录中的身份")
+                    else:
+                        print("   调整 workflow.json.review_separation.required_for 或使用不同身份重审")
                     if "digest" in review_reason.lower() or "摘要" in review_reason:
                         print("   💡 Spec frontmatter 变更会导致 digest 不匹配，需重跑 review-decision")
                     # 主动暴露 override_approver bypass 样板（避免用户撞墙再回头查 SKILL.md）
@@ -694,8 +701,12 @@ def _has_approved_review(
     force_reason: str = "",
 ) -> tuple[bool, str | None]:
     """Return (ok, reason). reason is non-None only when ok is False and the
-    caller may want to surface a specific blocker to the user (currently the
-    review-separation case). All other failures collapse to (False, None).
+    caller may want to surface a specific blocker to the user. Two cases
+    qualify: review-separation (reviewer == builder when the risk profile
+    requires independence) and reviewer-identity mismatch (an otherwise
+    complete approved review whose Reviewer string does not exactly match
+    workflow.json roles.reviewer). All other failures collapse to
+    (False, None).
     """
     reviews_dir = os.path.join(project_root, ".agents", "reviews")
     if not os.path.exists(reviews_dir):
@@ -704,6 +715,16 @@ def _has_approved_review(
     expected_context = project_context_digest(project_root)
     git = git_snapshot(project_root)
     separation_reason: str | None = None
+    # Track the case where reviewer identity is the ONLY failing condition.
+    # Without this the reviewer-identity mismatch collapses into the generic
+    # "you need an approved review record" message, which sends the agent off
+    # rewriting the 5 required fields when the record is in fact complete and
+    # only the Reviewer string differs from workflow.json roles.reviewer
+    # (exact match). Captured only when every other condition passes, so an
+    # unrelated stale review in the directory cannot produce a misleading
+    # message. Declared at function scope so an empty reviews/ directory does
+    # not leave it unbound at the return below.
+    identity_reason: str | None = None
     for filename in os.listdir(reviews_dir):
         if not filename.endswith(".md"):
             continue
@@ -790,7 +811,33 @@ def _has_approved_review(
                 and clean_ok
             ):
                 return True, None
-    return False, separation_reason
+            if not reviewer_ok and separation_reason is None:
+                others_ok = (
+                    f"规格: {spec_name}" in review
+                    and f"规格摘要: {expected_digest}" in review
+                    and re.search(r"\|\s*结论:\s*approved(?:\s*\||\s*$)", review)
+                    and has_basis
+                    and has_evidence
+                    and context_ok
+                    and snapshot_ok
+                    and decision_ok
+                    and separated
+                    and clean_ok
+                )
+                if others_ok:
+                    configured_reviewer = (
+                        (workflow.get("roles", {}) or {}).get("reviewer", "") or ""
+                    ).strip()
+                    identity_reason = (
+                        f"reviewer 身份不匹配: 审查记录 {filename} 中的 Reviewer 是 "
+                        f"{reviewer!r}，而 workflow.json roles.reviewer 是 "
+                        f"{configured_reviewer!r}（精确匹配）。"
+                        f"审查记录其余条件均已满足；用配置身份重跑 review-decision "
+                        f"（--reviewer {configured_reviewer}）或把 roles.reviewer "
+                        f"改成记录中的身份即可通过。改 Reviewer 文本会破坏 "
+                        f"Decision-Record 摘要，必须重跑 review-decision。"
+                    )
+    return False, separation_reason or identity_reason
 
 
 def _check_risk_required_rules(project_root: str, spec_content: str) -> list[str]:

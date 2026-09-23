@@ -793,6 +793,113 @@ class WorkflowTests(unittest.TestCase):
         result = set_status.set_status(str(self.project), "example", "done")
         self.assertEqual(result, "done")
 
+    def _prepare_project_for_release_gate(
+        self, configured_reviewer: str, recorded_reviewer: str
+    ) -> None:
+        # Shared flow: leave the project one `released` call away from the
+        # review gate, with workflow.json roles.reviewer set to
+        # `configured_reviewer` and a complete approved review recorded under
+        # `recorded_reviewer`. Used by the identity-mismatch regression test
+        # and its matching-identity control.
+        import subprocess as _sp
+        env = dict(os.environ, VIBE_SKIP_COMMIT_MSG_HOOK="1")
+        _sp.run(["git", "config", "user.email", "t@e"], cwd=str(self.project), check=True)
+        _sp.run(["git", "config", "user.name", "T"], cwd=str(self.project), check=True)
+        (self.project / "README.md").write_text("v1\n", encoding="utf-8")
+        _sp.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        _sp.run(["git", "commit", "-q", "-m", "init"], cwd=str(self.project), check=True, env=env)
+
+        workflow_path = self.project / ".agents" / "workflow.json"
+        workflow = json.loads(workflow_path.read_text(encoding="utf-8"))
+        workflow["roles"]["reviewer"] = configured_reviewer
+        workflow_path.write_text(
+            json.dumps(workflow, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        self.write_spec(status="spec-ready")
+        generate_plan.generate_plan(str(self.project), "example")
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "in-progress"),
+            "in-progress",
+        )
+        record_evidence.record_evidence(
+            str(self.project), "example", "verify", "passed",
+            f"project checks passed，覆盖 {VALID_SPEC_AC_ALL}"
+        )
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "review"),
+            "review",
+        )
+        generate_review.generate_review(str(self.project), "example")
+        record_review.record_review(
+            str(self.project), "example", "approved",
+            "scope and behavior reviewed at api.py:343 (final-fix path, see .agents/reviews/review.md)",
+            "project checks passed",
+            recorded_reviewer,
+        )
+        _sp.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+        _sp.run(
+            ["git", "commit", "-q", "-m", "review files"],
+            cwd=str(self.project), check=True, env=env,
+        )
+        record_evidence.record_evidence(
+            str(self.project), "example", "release", "not-applicable",
+            "this project has no separate release step",
+        )
+
+    def test_reviewer_identity_mismatch_reports_specific_reason(self) -> None:
+        # 2026-09-23: a complete, approved review whose ONLY failing condition
+        # is the Reviewer string not exactly matching workflow.json
+        # roles.reviewer must be reported as an identity mismatch. Before the
+        # fix this collapsed into the generic "需要一份结论为 approved 的关联
+        # 审查记录" message, which sends the agent off rewriting the 5 required
+        # fields even though they are all present (candidate report: 3 wasted
+        # rounds).
+        self._prepare_project_for_release_gate("reviewer-a", "reviewer-a-round-2")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            result = set_status.set_status(str(self.project), "example", "released")
+        self.assertIsNone(result)
+        text = output.getvalue()
+        self.assertIn("reviewer 身份不匹配", text)
+        self.assertIn("reviewer-a-round-2", text)
+        self.assertIn("reviewer-a", text)
+        # The generic "your record is missing/incomplete" message would send
+        # the agent in the wrong direction and must not appear.
+        self.assertNotIn("标记 done 前需要一份结论为 approved 的关联审查记录", text)
+        # The remediation hint must match the failure: aligning the Reviewer
+        # string, not tweaking review-separation config.
+        self.assertIn("roles.reviewer", text)
+        self.assertNotIn("调整 workflow.json.review_separation.required_for", text)
+        # The suggested remediation must actually work: re-record the review
+        # decision under the configured identity and the gate opens.
+        record_review.record_review(
+            str(self.project), "example", "approved",
+            "scope and behavior reviewed at api.py:343 (final-fix path, see .agents/reviews/review.md)",
+            "project checks passed",
+            "reviewer-a",
+        )
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "released"),
+            "released",
+        )
+
+    def test_reviewer_identity_match_reaches_released(self) -> None:
+        # Control for the test above: an exact match between the recorded
+        # Reviewer and workflow.json roles.reviewer must still pass the gate,
+        # proving the added mismatch diagnostic does not produce false
+        # positives on the healthy path.
+        self._prepare_project_for_release_gate("reviewer-a", "reviewer-a")
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "released"),
+            "released",
+        )
+        self.assertEqual(
+            set_status.set_status(str(self.project), "example", "done"),
+            "done",
+        )
+
     def test_stale_plan_and_review_evidence_are_rejected(self) -> None:
         # Plan digest auto-refresh (R6.x): stale plan header is silently
         # refreshed before the advance gate checks it. The test below
@@ -5232,6 +5339,74 @@ class SingleActorStatusSurfaceTests(unittest.TestCase):
         self.assertNotIn(
             "调整 workflow.json.review_separation",
             alt.get("action", ""),
+        )
+
+
+class ReviewerIdentityStatusSurfaceTests(unittest.TestCase):
+    """Cover 2026-09-23: reviewer-identity mismatch is not a separation
+    problem. When the approved review exists and only its Reviewer string
+    differs from workflow.json roles.reviewer, recommend_next must describe
+    the identity mismatch instead of telling the agent that the approved
+    review is still missing and pointing at
+    review_separation.required_for.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        subprocess.run(
+            ["git", "init", "-q", str(self.project)],
+            check=False, capture_output=True,
+        )
+        wf_path = self.project / ".agents" / "workflow.json"
+        wf = json.loads(wf_path.read_text())
+        wf["roles"]["reviewer"] = "reviewer-a"
+        wf_path.write_text(json.dumps(wf, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_review_medium_spec(self, name: str) -> Path:
+        path = self.project / ".agents" / "specs" / f"{name}.md"
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        path.write_text(
+            "# " + name + "\n\n"
+            "> 状态: review | 创建: " + now
+            + " | 更新: " + now + "\n"
+            "> 风险: medium\n"
+            "> 风险确认: confirmed\n\n"
+            "## 意图 (Intent)\n\ntext\n\n"
+            "## 涉及范围\n\n"
+            "- **新增文件**: none\n"
+            "- **修改文件**: none\n"
+            "- **不动文件**: none\n"
+            "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
+            "### 正常路径\n\n1. concrete acceptance item\n\n"
+            "## 验收标准\n\n- [ ] AC1 body\n\n"
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def test_status_recommendation_names_identity_mismatch(self) -> None:
+        self._write_review_medium_spec("m-feat")
+        generate_review.generate_review(str(self.project), "m-feat")
+        record_review.record_review(
+            str(self.project), "m-feat", "approved",
+            "reviewed scope at api.py:42", "verify evidence",
+            "reviewer-a-round-2",
+        )
+        import project_status
+        rec = project_status.recommend_next(str(self.project))
+        self.assertIn("Reviewer", rec.get("reason", ""))
+        self.assertIn("reviewer-a", rec.get("reason", ""))
+        # The old surface said the approved review was still missing and
+        # pushed the agent at separation config; both are wrong here.
+        self.assertNotIn("approved review 仍缺失", rec.get("checks", []))
+        self.assertNotIn(
+            "review_separation.required_for",
+            rec.get("alternative", {}).get("action", ""),
         )
 
 

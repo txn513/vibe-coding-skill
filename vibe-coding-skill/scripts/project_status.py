@@ -2233,6 +2233,26 @@ def recommend_next(project_root: str, specs: list[dict] | None = None) -> dict:
             )
             if not _r_ok:
                 if _r_reason:
+                    # 2026-09-23: reviewer identity mismatch is a distinct
+                    # failure from review-separation. The generic branch below
+                    # tells the agent "approved review 仍缺失" and points at
+                    # review_separation.required_for, both wrong when the
+                    # approved review exists and only the Reviewer string
+                    # differs from workflow.json roles.reviewer.
+                    if "reviewer 身份不匹配" in _r_reason:
+                        return _recommendation(
+                            "对齐审查记录中的 Reviewer 身份",
+                            _r_reason,
+                            spec=name,
+                            checks=["verify 门禁已满足", "approved review 已存在"],
+                            why_not="审查记录已批准且其余门禁齐全，只是 Reviewer 与 workflow.json roles.reviewer 不是精确相等。",
+                            action_command=_review_decision_command(name),
+                            alternative={
+                                "action": "改 workflow.json roles.reviewer 为审查记录中的身份",
+                                "reason": "若记录里的身份才是正确审查者，改配置即可通过；注意直接改审查文件里的 Reviewer 文本会破坏 Decision-Record 摘要。",
+                                "spec": name,
+                            },
+                        )
                     # 2026-07-08d: 53b2afc 已在 vibe advance --help epilog 与
                     # runtime error block 暴露 override_approver escape hatch。
                     # status 推荐必须 surface 一致, 否则推荐与
