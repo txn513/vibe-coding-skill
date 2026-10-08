@@ -188,6 +188,32 @@ def refresh_plan_digests_only(project_root: str, spec_name: str) -> str | None:
     new_context_digest = project_context_digest(project_root)
     with open(plan_file, encoding="utf-8") as handle:
         plan_content = handle.read()
+    # 2026-10-08 (S1): no-op guard.
+    # When BOTH header digests are already current, the two re.sub calls
+    # below are no-ops, so plan_content_new == plan_content for a reason
+    # that has nothing to do with the old-format auto-upgrade path further
+    # down. That path then appended a fresh "> 基于规格:" line on every
+    # call, so each refresh grew the header by one duplicate line
+    # (measured here: 4 calls -> 5 header lines; repo-wide: 197 plans, 193
+    # with 2+ lines, max 24). Checking "already current" up front, before
+    # the backup, keeps the common path a true no-op: no write, no archive
+    # churn, no dirty worktree, and no commit swallowing every plan.
+    if (
+        re.search(
+            rf"^>.*规格摘要:\s*{new_spec_digest}\b", plan_content, re.MULTILINE
+        )
+        and re.search(
+            rf"^>.*上下文摘要:\s*{new_context_digest}\b",
+            plan_content,
+            re.MULTILINE,
+        )
+    ):
+        print(
+            f"✅ plan digest 已是最新，未修改: 规格={new_spec_digest} "
+            f"上下文={new_context_digest}"
+        )
+        print(f"   {plan_file}")
+        return plan_file
     backup_file(
         plan_file,
         os.path.join(project_root, ".agents", "archive", spec_name, "plans"),
@@ -215,6 +241,17 @@ def refresh_plan_digests_only(project_root: str, spec_name: str) -> str | None:
         # 2026-07-13k: Auto-upgrade old-format plans without digest headers.
         # Instead of aborting, insert digest lines into the header.
         # Find the first heading line and insert after it.
+        #
+        # 2026-10-08 (S1): reaching here now means no digest line matched
+        # the "规格摘要:/上下文摘要: + 16 hex" pattern to rewrite. Only a
+        # genuinely header-less plan may take the auto-upgrade path below;
+        # a present-but-malformed digest line (uppercase, truncated, extra
+        # spaces) must NOT, otherwise it re-enters the unbounded append
+        # loop that this fix removes.
+        if re.search(r"^>.*(?:规格摘要|上下文摘要):", plan_content, re.MULTILINE):
+            print("⚠️  plan header 已有 digest 行但格式无法解析; 未修改 (避免重复追加)")
+            print(f"   {plan_file}")
+            return plan_file
         lines = plan_content.splitlines(keepends=True)
         header_inserted = False
         for i, line in enumerate(lines):

@@ -5748,6 +5748,72 @@ class PlanRefreshDigestOnlyTests(unittest.TestCase):
         # This is a smoke test; full body diff is exercised in the
         # integration path.
 
+    def _header_count(self, plan_path: Path) -> int:
+        return sum(
+            1
+            for line in plan_path.read_text(encoding="utf-8").splitlines()
+            if line.startswith("> 基于规格:")
+        )
+
+    def test_refresh_digest_only_is_idempotent(self) -> None:
+        """2026-10-08 S1: a no-op refresh must not append a duplicate header.
+
+        `plan_content_new == plan_content` is true both for "old format, no
+        digest line" and for "digest already current, re.sub was a no-op".
+        The old-format auto-upgrade path was taken in both cases, so every
+        call appended another `> 基于规格:` line. Reverse probe: four
+        consecutive refreshes must leave exactly one header line.
+        """
+        import generate_plan
+        self._write_spec("m-feat")
+        generate_plan.generate_plan(str(self.project), "m-feat", force=True)
+        plan_path = self.project / ".agents" / "plans" / "m-feat.md"
+        self.assertEqual(self._header_count(plan_path), 1)
+        for _ in range(4):
+            generate_plan.refresh_plan_digests_only(str(self.project), "m-feat")
+            self.assertEqual(
+                self._header_count(plan_path), 1,
+                "no-op refresh appended a duplicate digest header",
+            )
+
+    def test_refresh_digest_only_still_upgrades_old_format_plan(self) -> None:
+        """Control: a genuinely header-less plan still gets one, exactly once."""
+        import generate_plan
+        self._write_spec("m-feat")
+        generate_plan.generate_plan(str(self.project), "m-feat", force=True)
+        plan_path = self.project / ".agents" / "plans" / "m-feat.md"
+        legacy = "\n".join(
+            line
+            for line in plan_path.read_text(encoding="utf-8").splitlines()
+            if not line.startswith("> 基于规格:")
+        )
+        plan_path.write_text(legacy + "\n", encoding="utf-8")
+        self.assertEqual(self._header_count(plan_path), 0)
+        generate_plan.refresh_plan_digests_only(str(self.project), "m-feat")
+        self.assertEqual(self._header_count(plan_path), 1)
+        generate_plan.refresh_plan_digests_only(str(self.project), "m-feat")
+        self.assertEqual(self._header_count(plan_path), 1)
+
+    def test_refresh_digest_only_still_updates_stale_digest(self) -> None:
+        """Control: a stale digest is still rewritten, and stays one line."""
+        import generate_plan
+        from common import spec_digest, project_context_digest
+        self._write_spec("m-feat")
+        generate_plan.generate_plan(str(self.project), "m-feat", force=True)
+        plan_path = self.project / ".agents" / "plans" / "m-feat.md"
+        self._write_spec("m-feat", body_extra=" changed")
+        generate_plan.refresh_plan_digests_only(str(self.project), "m-feat")
+        updated = plan_path.read_text(encoding="utf-8")
+        self.assertEqual(self._header_count(plan_path), 1)
+        spec_path = self.project / ".agents" / "specs" / "m-feat.md"
+        self.assertIn(
+            f"规格摘要: {spec_digest(spec_path.read_text(encoding='utf-8'))}",
+            updated,
+        )
+        self.assertIn(
+            f"上下文摘要: {project_context_digest(str(self.project))}", updated,
+        )
+
     def test_refresh_digest_only_works_on_done_spec(self) -> None:
         """Unlike --refresh-context, --refresh-digest-only works on done
         status (Lance's actual friction surface).
@@ -10837,6 +10903,202 @@ class CodePatternGateAsyncSessionTests(unittest.TestCase):
             )
         self.assertEqual(n, 0)
         self.assertEqual(buf.getvalue(), "")
+
+
+class PlanDirStagingScopeTests(unittest.TestCase):
+    """Cover 2026-10-08 S4: a commit that touches project guidance must not
+    sweep the whole .agents/plans/ directory into itself.
+
+    commit.py step 2.7 refreshes every plan digest when the commit contains
+    AGENTS.md / .agents/rules/ / .agents/checklists/ / workflow.json, and
+    used to follow that with `git add <plans dir>`. In a real incident that
+    turned an 18-file commit into 213 files (195 unrelated plans dragged in),
+    which also violates R8.46 (no batch .agents/ commits). Only plans that
+    the refresh actually rewrote may be staged.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        self.env = dict(os.environ, VIBE_SKIP_COMMIT_MSG_HOOK="1")
+        self._git("init", "-q")
+        self._git("config", "user.email", "t@e")
+        self._git("config", "user.name", "T")
+        wf_path = self.project / ".agents" / "workflow.json"
+        wf = json.loads(wf_path.read_text(encoding="utf-8"))
+        wf["commands"]["verify"] = [["true"]]
+        wf["commands"]["verify_scope"] = [["true"]]
+        wf_path.write_text(
+            json.dumps(wf, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (self.project / "seed.txt").write_text("seed\n", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "seed")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args], cwd=str(self.project),
+            capture_output=True, text=True, env=self.env,
+        )
+
+    def _write_spec(self, name: str, extra: str = "") -> None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        (self.project / ".agents" / "specs" / f"{name}.md").write_text(
+            f"# {name}\n\n"
+            f"> 状态: spec-ready | 创建: {now} | 更新: {now}\n"
+            "> 风险: low\n\n"
+            "## 意图 (Intent)\n\n"
+            f"text{extra}\n\n"
+            "## 涉及范围\n\n"
+            "- **新增文件**: none\n"
+            "- **修改文件**: none\n"
+            "- **不动文件**: none\n"
+            "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
+            "### 正常路径\n\n1. concrete acceptance item\n\n"
+            "## 验收标准\n\n- [ ] AC1 body\n\n"
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            encoding="utf-8",
+        )
+
+    def _commit_scoped(self, summary: str, *paths: str):
+        """Run the two-step Rule 53 flow for a --paths-scoped commit.
+
+        Step 2 (--reviewed) is where step 2.6/2.7 run and where the
+        plan-digest auto-stage used to fire, so a step-1-only invocation
+        would never exercise the code under test.
+        """
+        argv = [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+                str(self.project), "-m", "scoped"]
+        argv += ["--paths", ",".join(paths)]
+        step1 = self._git_ignore_rc(argv)
+        self.assertNotEqual(step1.returncode, 0, "step 1 must stop at review gate")
+        argv2 = [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+                 "--reviewed", "--review-summary", summary,
+                 str(self.project), "-m", "scoped"]
+        argv2 += ["--paths", ",".join(paths)]
+        step2 = self._git_ignore_rc(argv2)
+        self.assertEqual(
+            step2.returncode, 0,
+            f"step 2 failed rc={step2.returncode}\n"
+            f"{step2.stdout[-2000:]}\n{step2.stderr[-1000:]}",
+        )
+        return step2
+
+    def _git_ignore_rc(self, argv: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            argv, cwd=str(self.project), capture_output=True, text=True, env=self.env,
+        )
+
+    def _make_current_plan(self, name: str):
+        """Create a plan whose digest matches its spec, then hand-dirty it."""
+        import generate_plan
+        self._write_spec(name)
+        generate_plan.generate_plan(str(self.project), name, force=True)
+        plan = self.project / ".agents" / "plans" / f"{name}.md"
+        plan.write_text(
+            plan.read_text(encoding="utf-8") + "\n<!-- baseline -->\n",
+            encoding="utf-8",
+        )
+        return plan
+
+    def test_scoped_guidance_commit_does_not_sweep_refreshed_or_dirty_plans(self) -> None:
+        plan_a = self._make_current_plan("a-feat")
+        plan_b = self._make_current_plan("b-feat")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "plans baseline")
+        # Both plans are dirty for reasons unrelated to this commit: a
+        # hand edit that is NOT a digest refresh.
+        plan_a.write_text(
+            plan_a.read_text(encoding="utf-8") + "\n<!-- pending-a -->\n",
+            encoding="utf-8",
+        )
+        plan_b.write_text(
+            plan_b.read_text(encoding="utf-8") + "\n<!-- pending-b -->\n",
+            encoding="utf-8",
+        )
+        # The guidance edit does invalidate every plan digest (api.md is an
+        # adopted rule, so the context digest changes), i.e. step 2.7 will
+        # genuinely rewrite both plans. They are still outside the declared
+        # --paths scope and must not be pulled into the commit.
+        rules = self.project / ".agents" / "rules" / "api.md"
+        rules.write_text(
+            rules.read_text(encoding="utf-8") + "\n- 新增一条项目规则\n",
+            encoding="utf-8",
+        )
+
+        self._commit_scoped(
+            ".agents/rules/api.md: L35 新增一条项目规则",
+            ".agents/rules/api.md",
+        )
+
+        committed = [
+            line.strip()
+            for line in self._git(
+                "show", "--name-only", "--pretty=format:", "HEAD"
+            ).stdout.splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(
+            committed, [".agents/rules/api.md"],
+            f"scoped commit must land exactly its declared paths; got {committed}",
+        )
+        for plan, marker in ((plan_a, "pending-a"), (plan_b, "pending-b")):
+            self.assertIn(marker, plan.read_text(encoding="utf-8"))
+            dirty = self._git("status", "--porcelain", "--", str(plan.relative_to(self.project)))
+            self.assertTrue(
+                dirty.stdout.strip(),
+                f"{plan.name} must remain unstaged after a scoped commit",
+            )
+
+    def test_unscoped_commit_still_stages_refreshed_plan_digests(self) -> None:
+        """Control: the 20260714h behaviour is kept for full commits.
+
+        When the agent does NOT declare a scope, `git add -A` stages the
+        pre-refresh plan content, so step 2.7 must re-stage the file after
+        rewriting its digest — otherwise the commit would record the stale
+        digest and leave the plan dirty forever.
+        """
+        plan_a = self._make_current_plan("a-feat")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "plans baseline")
+        rules = self.project / ".agents" / "rules" / "api.md"
+        rules.write_text(
+            rules.read_text(encoding="utf-8") + "\n- 新增一条项目规则\n",
+            encoding="utf-8",
+        )
+        # No --paths / --staged: the whole worktree is one logical commit.
+        step1 = self._git_ignore_rc(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+             str(self.project), "-m", "full"]
+        )
+        self.assertNotEqual(step1.returncode, 0)
+        step2 = self._git_ignore_rc(
+            [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+             "--reviewed", "--review-summary",
+             ".agents/rules/api.md: L35 新增一条项目规则",
+             str(self.project), "-m", "full"]
+        )
+        self.assertEqual(step2.returncode, 0, step2.stdout[-2000:])
+        committed = [
+            line.strip()
+            for line in self._git(
+                "show", "--name-only", "--pretty=format:", "HEAD"
+            ).stdout.splitlines()
+            if line.strip()
+        ]
+        self.assertIn(".agents/plans/a-feat.md", committed)
+        self.assertIn(".agents/rules/api.md", committed)
+        dirty = self._git(
+            "status", "--porcelain", "--", ".agents/plans/a-feat.md"
+        )
+        self.assertEqual(
+            dirty.stdout.strip(), "",
+            "a full commit must not leave a refreshed plan dirty",
+        )
 
 
 class ValidateSpecAbsoluteSuiteClaimTests(unittest.TestCase):

@@ -223,7 +223,9 @@ def _append_enforcer_log_step1(project_root: str) -> None:
         pass  # Non-critical; marker file is the primary record
 
 
-def _write_review_marker(project_root: str, commit_message: str = "") -> None:
+def _write_review_marker(
+    project_root: str, commit_message: str = "", scope: str = ""
+) -> None:
     """Write the marker after step 1 (vibe commit shows diff).
 
     Also ensures `.gitignore` (at the project root) ignores the marker,
@@ -244,6 +246,7 @@ def _write_review_marker(project_root: str, commit_message: str = "") -> None:
         "created_at": _time.time(),
         "project_root": os.path.realpath(project_root),
         "commit_message": commit_message,
+        "scope": scope,
     }
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(_json.dumps(payload, ensure_ascii=False))
@@ -320,6 +323,28 @@ def _read_review_marker(project_root: str) -> str | None:
     with open(path, "r", encoding="utf-8") as handle:
         content = handle.read()
     return content
+
+
+def _read_marker_scope(project_root: str) -> str:
+    """Return the commit scope recorded by step 1 ("declared" | "full" | "").
+
+    2026-10-08 (S4): step 1 already knows whether the agent declared the
+    file set (--paths / --staged / pre-existing index) or asked for a full
+    `git add -A`. Recording that decision in the step-1 marker lets step 2
+    distinguish "agent deliberately staged a subset" from "step 1 staged
+    the whole worktree", which is otherwise indistinguishable once
+    `git add -A` has run.
+    """
+    content = _read_review_marker(project_root)
+    if content is None:
+        return ""
+    try:
+        import json as _json
+        payload = _json.loads(content)
+    except (ValueError, TypeError):
+        return ""
+    scope = payload.get("scope", "")
+    return scope if scope in ("declared", "full") else ""
 
 
 def _print_evidence_grep(project_root: str, diff_text: str) -> None:
@@ -1243,6 +1268,24 @@ def commit(
     # 3. Auto: if anything is already staged, respect it (the agent
     #    is signalling granularity intent); otherwise `git add -A`
     #    as the legacy default for the simple single-commit case.
+    #
+    # 2026-10-08 (S4): capture whether the commit's file set was
+    # declared by the agent BEFORE step 0 stages anything. When it was
+    # (--paths / --staged / pre-existing index), the auto-refresh steps
+    # below must not widen the commit beyond that declaration; otherwise
+    # a 3-file commit silently becomes a 200-file commit and the review
+    # gate no longer covers what actually lands. This flag must be read
+    # here, not later, because the auto branch turns the whole worktree
+    # into staged changes and would then look "scoped" too.
+    _marker_scope = _read_marker_scope(project_root)
+    if paths or staged_only:
+        _scope_declared = True
+    elif _marker_scope == "declared":
+        _scope_declared = True
+    elif _marker_scope == "full":
+        _scope_declared = False
+    else:
+        _scope_declared = _has_staged_changes(project_root)
     if paths:
         # Reset any prior staging so the explicit paths list is the
         # sole thing in the index. Without this, prior `git add -A`
@@ -1682,7 +1725,11 @@ def commit(
             print("   Sibling-Bug-Scan: grep -rn '<模式>' src/ → N 处，已排查/无同类")
             print("   (新功能/文档不需要此项)")
         # Write the step-1 marker so a subsequent --reviewed can verify step 1 happened.
-        _write_review_marker(project_root, commit_message=_step1_msg)
+        _write_review_marker(
+            project_root,
+            commit_message=_step1_msg,
+            scope="declared" if _scope_declared else "full",
+        )
         # 2026-07-22: also write enforcer-log so R53b can verify step 1 happened
         # (previously only marker file was written, enforcer checked enforcer-log
         # and found nothing → false block → agent injected fake records)
@@ -1909,6 +1956,7 @@ def commit(
         plans_dir = os.path.join(project_root, ".agents", "plans")
         specs_dir = os.path.join(project_root, ".agents", "specs")
         refreshed = 0
+        changed_plans: list[str] = []
         if os.path.exists(plans_dir):
             for plan_file in os.listdir(plans_dir):
                 if not plan_file.endswith(".md"):
@@ -1926,6 +1974,15 @@ def commit(
                     )
                     if _r.returncode == 0:
                         refreshed += 1
+                        # 2026-10-08 (S4): only a refresh that actually wrote
+                        # something may enter this commit. A digest that was
+                        # already current prints "未修改" and leaves the file
+                        # alone, so it must not be staged even when the file
+                        # happens to be dirty for unrelated reasons.
+                        if "未修改" not in (_r.stdout or ""):
+                            changed_plans.append(
+                                os.path.join(".agents", "plans", plan_file)
+                            )
                         print(f"   ✅ {spec_name}")
                     else:
                         _err = _r.stderr.strip()[:120] if _r.stderr else "unknown"
@@ -1936,18 +1993,45 @@ def commit(
             print("   ℹ️  无 plan 文件需要刷新")
         else:
             print(f"   共刷新 {refreshed} 个 plan digest")
-            # Auto-stage refreshed plans so they enter this commit
-            # (20260714h: fix dead-loop where refreshed plans stay dirty)
-            try:
-                import subprocess as _sp4
-                _r2 = _sp4.run(
-                    ["git", "add", plans_dir],
-                    cwd=project_root, capture_output=True, text=True, timeout=10,
+            # 20260714h: refreshed plans must enter this commit, otherwise
+            # they stay dirty forever. 2026-10-08 (S4): stage ONLY the files
+            # this refresh wrote, never the whole plans/ directory. Sweeping
+            # the dir turned any commit that touched AGENTS.md /
+            # .agents/rules/ / workflow.json into a bulk commit: a real
+            # incident had 18 selected files expand to 213 because 195
+            # unrelated plans were dragged in, which also violated R8.46
+            # (no batch .agents/ commits) from inside the tool itself.
+            if not changed_plans:
+                print("   ℹ️  本次刷新没有写入任何 plan, 不 stage")
+            elif _scope_declared:
+                # 2026-10-08 (S4): the agent declared the file set
+                # (--paths / --staged / pre-existing index). Refreshed
+                # plans are outside that declaration, so adding them here
+                # is the exact scope-widening bug (18 selected files ->
+                # 213 committed). Leave them dirty and say so; the agent
+                # can stage them explicitly or pick them up in a later
+                # full commit.
+                print(
+                    f"   ℹ️  本次是 scoped commit (--paths/--staged/已 staged); "
+                    f"{len(changed_plans)} 个 plan digest 已刷新但不在本次范围, 不自动 stage:"
                 )
-                if _r2.returncode == 0:
-                    print(f"   📦 已 stage {refreshed} 个 refreshed plans 进本次 commit")
-            except Exception as _e:
-                print(f"   ⚠️  stage refreshed plans 失败: {_e}")
+                for _cp in changed_plans:
+                    print(f"      - {_cp}")
+                print("      如需一并提交: 显式 `git add <plan>`; 或之后跑一次全量 commit")
+            else:
+                try:
+                    import subprocess as _sp4
+                    _r2 = _sp4.run(
+                        ["git", "add", "--"] + changed_plans,
+                        cwd=project_root, capture_output=True, text=True, timeout=10,
+                    )
+                    if _r2.returncode == 0:
+                        print(
+                            f"   📦 已 stage {len(changed_plans)} 个本次改写的 plan "
+                            f"(未扩大提交范围)"
+                        )
+                except Exception as _e:
+                    print(f"   ⚠️  stage refreshed plans 失败: {_e}")
         print()
 
 
@@ -1987,17 +2071,26 @@ def commit(
                 print(f"   ⚠️  sync failed: {_e}")
         else:
             print("   ℹ️  sync_ledger.py 不在项目 (skip)")
-        # Auto-stage synced bug ledger files (20260714h: same pattern as 2.7)
-        try:
-            import subprocess as _sp5
-            _r3 = _sp5.run(
-                ["git", "add", bugs_dir],
-                cwd=project_root, capture_output=True, text=True, timeout=10,
+        # Auto-stage synced bug ledger files (20260714h: same pattern as 2.7).
+        # 2026-10-08 (S4): same scope rule as 2.7 — a declared-scope commit
+        # must not widen to the whole .agents/bugs/ directory. Sibling
+        # instance of the plan-directory sweep.
+        if _scope_declared:
+            print(
+                "   ℹ️  本次是 scoped commit; bug ledger 已同步但不在本次范围, 不自动 stage"
             )
-            if _r3.returncode == 0:
-                print("   📦 已 stage synced bug ledger 进本次 commit")
-        except Exception as _e:
-            print(f"   ⚠️  stage bug ledger 失败: {_e}")
+            print("      如需一并提交: 显式 `git add .agents/bugs/`; 或之后跑一次全量 commit")
+        else:
+            try:
+                import subprocess as _sp5
+                _r3 = _sp5.run(
+                    ["git", "add", bugs_dir],
+                    cwd=project_root, capture_output=True, text=True, timeout=10,
+                )
+                if _r3.returncode == 0:
+                    print("   📦 已 stage synced bug ledger 进本次 commit")
+            except Exception as _e:
+                print(f"   ⚠️  stage bug ledger 失败: {_e}")
         print()
 
     # 3. Commit — hand off to git, with Rule 53 trailer
