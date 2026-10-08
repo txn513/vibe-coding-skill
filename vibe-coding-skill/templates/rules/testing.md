@@ -37,6 +37,7 @@
 - **DB session 必须函数内动态获取**（2026-08-08）：测试代码不要模块顶部 `from app.database import async_session`，否则会绑定 fixture 替换前的旧 session；应使用 `import app.database as db_mod; async with db_mod.async_session() as s:`。TestClient 场景不要用 `asyncio.run()` 包 async 代码，优先 pytest-asyncio auto 模式直接 async 测试 + await。
 - **回滚/幂等/降级断言必须证明行为真实发生**（2026-08-09）：先写入真实数据再断言回滚/幂等/降级结果，禁止空事务/空 mock 让断言恒真；mock 只能替换被测方法的依赖，不能替换被测行为本身。
 - **核心功能测试全 mock 时必须声明测试盲区**（2026-08-10）：当核心逻辑没有真实 API/模型/二进制调用时，verify evidence 必须显式列出哪些行为未真实验证；reviewer 必须逐行审查核心实现（mock 测试通过 ≠ 逻辑正确），部署后补至少 1 个真实 e2e。
+- **禁止用固定字符窗口断言代码块**（2026-10-08）：`src[idx:idx+1400]` 这类靠字符距离定位“代码块内”的断言，在目标代码增长后会静默假红，失败信息还会误导成“代码缺 X”，实际只是窗口不够。断言代码块内容必须用结构定位（缩进层级 / 配对括号 / AST），并在定位失败时 fail-closed。自检判据：`grep -rnE "\[[a-z_0-9]+:[a-z_0-9]+\s*\+\s*[0-9]{3,}\]" <tests>/` 应无命中。
 - **组合测试失败先 stash 对比基线**（2026-08-11）：新测试与既有测试同跑失败时，先 `git stash` 跑原始状态再恢复，快速判断是否自己引入；原始状态也失败 = 既有测试顺序缺陷，不归因自己。fixture 替换全局 engine/session 必须 teardown 恢复。
 - **正则/解析类测试必须覆盖真实数据形态**（2026-08-11）：至少覆盖 dict repr（`'key': 'value'`）、JSON、URL query、嵌套；禁止只测最容易匹配的格式（Bearer/JWT）当全部；建议参数化矩阵覆盖 `key=val` / `'key': 'val'` / `"key": "val"` / 空格分隔。
 - **新测试必须覆盖真实 HTTP 入口**（2026-08-11）：核心端点（create/update/delete）改动至少 1 条走 TestClient/真实请求，不能只直接调函数；直接调用测不到路由绑定、middleware、CSRF、参数校验。

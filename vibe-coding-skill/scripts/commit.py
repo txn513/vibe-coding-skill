@@ -1674,6 +1674,18 @@ def commit(
         elif no_line_ref_parts:
             print()
             print("🔒 Review 门禁升级 — review-summary 缺行号引用 (Rule 53 + Rule 55):")
+            if ";" in review_summary:
+                # 2026-10-08 (S2): a `;` inside a conclusion gets treated as
+                # the file-entry separator, so "app.py: L1 观察; L2 观察"
+                # becomes two entries and the broken tail is reported as a
+                # missing line ref. The user sees a confusing "缺行号" for a
+                # fragment that was never an entry at all. The error itself
+                # was reproduced twice before this hint existed.
+                print("   ⚠️  原 review-summary 含 `;`: 它被当成分隔符，结论文字里的分号")
+                print("      也会把一条拆成多条。后面无冒号的部分会被静默丢弃，")
+                print("      所以下面报的“缺行号”可能指向被拆碎的片段，不是真缺引用。")
+                print("      建议每条结论独占一行，结论内部不用 `;`。")
+                print()
             print(f"   以下 {len(no_line_ref_parts)} 个条目缺少行号/L标识/代码片段引用:")
             for i, p in enumerate(no_line_ref_parts[:5], 1):
                 preview = p[:120] + ("..." if len(p) > 120 else "")

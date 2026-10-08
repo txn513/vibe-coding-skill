@@ -233,6 +233,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("核心功能测试全 mock 时必须声明测试盲区", content)
         self.assertIn("逐行审查核心实现", content)
 
+    def test_testing_template_covers_fixed_char_window_ban(self) -> None:
+        """2026-10-08 (S5): fixed-character-window assertions are a common
+        skill-level test anti-pattern. A 1400-char slice of source silently
+        turns red when unrelated code grows, and the message blames the
+        wrong thing. The template must require structural location plus
+        fail-closed lookup, and carry the grep criterion that later
+        projects can wire into a lint/doctor check.
+        """
+        content = (SKILL_DIR / "templates" / "rules" / "testing.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("禁止用固定字符窗口断言代码块", content)
+        self.assertIn("结构定位", content)
+        self.assertIn("fail-closed", content)
+        self.assertIn("grep -rnE", content)
+        self.assertIn("[a-z_0-9]+", content)
+
     def test_api_template_covers_anti_hotlinking(self) -> None:
         """2026-08-10: external downloads must reuse referer/UA patterns."""
         content = (SKILL_DIR / "templates" / "rules" / "api.md").read_text(
@@ -9776,6 +9793,31 @@ class ReviewSummarySemicolonInDescriptionTests(unittest.TestCase):
         )
         self.assertEqual(rc, 0, msg=f"semicolon in description must not block; out={out}")
         self.assertNotIn("missing_line_refs", out)
+
+    def test_semicolon_split_fragment_error_hints_separator_cause(self) -> None:
+        """2026-10-08 (S2): when `;` splits one conclusion and the tail is
+        a colon-bearing fragment without a line ref, exit 9 must explain
+        that `;` is the separator (and that the fragment is not a real
+        missing-ref file conclusion). The reproducing summary was retried
+        twice before this hint existed.
+
+        The failure must stay a hard gate (the summary still does not cite
+        the real file conclusion), but the diagnostic must change.
+        """
+        import commit
+        (self.project / "app.py").write_text("print('v3')\n", encoding="utf-8")
+        self._capture(commit.commit, str(self.project), ["-m", "x"],
+                      quick=False, no_verify=False)
+        out, rc = self._capture(
+            commit.commit, str(self.project), ["-m", "x"],
+            reviewed=True,
+            review_summary="app.py: L1 area 观察; L2 area 观察; app.py: 加了 helper",
+            quick=False, no_verify=False,
+        )
+        self.assertEqual(rc, 9, "colon-bearing split fragment still hard-blocks")
+        self.assertIn("missing_line_refs", out)
+        self.assertIn("分号", out)
+        self.assertIn("被当成分隔符", out)
 
     def test_mixed_newline_and_semicolon_separators(self) -> None:
         """Multi-line review-summary with ";" inside an entry must pass.
