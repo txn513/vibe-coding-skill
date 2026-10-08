@@ -184,6 +184,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("空事务", content)
         self.assertIn("mock 只能替换被测方法的依赖", content)
 
+    def test_plan_templates_have_no_dead_plan_status_field(self) -> None:
+        """2026-09-23: Plan-Status was written by templates but never read by
+        any script; 139 project plans had 93 stale drafts. Rule 71 kept telling
+        agents to flip it, but the field had no consumer, so the instruction
+        produced false signals (draft looks unapproved while plan eval docs were
+        APPROVED). Remove it from new plans and keep APPROVED evidence in
+        review-<spec>-plan-vN.md instead."""
+        plan_template = (SKILL_DIR / "templates" / "plan.md").read_text(
+            encoding="utf-8",
+        )
+        self.assertIn("Plan-Version: v1", plan_template)
+        self.assertNotIn("Plan-Status", plan_template)
+        planning_rule = (
+            SKILL_DIR / "templates" / "rules" / "planning.md"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("Plan-Status", planning_rule)
+
     def test_deployment_template_covers_verify_code_effective(self) -> None:
         """2026-08-09: deployment template must require code-effective proof."""
         content = (SKILL_DIR / "templates" / "rules" / "deployment.md").read_text(
