@@ -7662,6 +7662,37 @@ class Rule60RetroActionItemStateMachineTests(unittest.TestCase):
         self.assertIn("No stale", msg)
 
 
+class EvidenceCountAndMutationProbeTargetDocsTests(unittest.TestCase):
+    """Cover the 2026-10-14 evidence-count and probe-target hardening.
+
+    These are documentation contracts: the actual checks happen during
+    mutation-probe execution and evidence review, not in a deterministic
+    script gate.
+    """
+
+    def test_rule_28_3c_requires_reproducible_counts(self) -> None:
+        content = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "28.3c **Counts and thresholds must be reproducible by the counting command**",
+            content,
+        )
+        self.assertIn("exact counting command", content)
+        self.assertIn("grep -c", content)
+        self.assertIn("from memory or arithmetic on memory", content)
+
+    def test_rd72b_mutation_probe_requires_mutated_target(self) -> None:
+        content = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Required evidence for such an AC (all four):", content)
+        self.assertIn("Confirm the probe verified the mutated artifact", content)
+        self.assertIn("Which bytes did my verification just read?", content)
+
+    def test_user_guide_mentions_count_reproducibility_rule(self) -> None:
+        content = (SKILL_DIR / "references" / "user-guide.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("Rule 28.3c", content)
+
+
 class Rule61MultiCallSiteCoverageTests(unittest.TestCase):
     """Cover Rule 61 — multi-call-site gap requires grep'd list as source
     of truth, with `latent` state for call sites that pass today but

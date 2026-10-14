@@ -370,6 +370,19 @@ artifacts merely because a template exists.
     captured. Self-check: every filename mentioned in the evidence must exist
     in the evidence directory, and grepping the cited verdict token must find
     it there.
+    28.3c **Counts and thresholds must be reproducible by the counting command**:
+    Every number cited in evidence — a violation count, a row count, "N runs
+    passed", a ratio — MUST be accompanied by the exact counting command and
+    the raw line it parsed. Beware counting by keyword without anchoring to the
+    record boundary: `grep -c "<word>"` also matches summary or header lines
+    that contain the word, producing a systematic +1 (or worse). Prefer reading
+    the tool's own reported figure (for example, its `N violations` line) over
+    re-counting its output by grep. Corollary: an AC threshold must be derived
+    from the measured value with margin, never rounded up to a neat integer — a
+    guessed integer can be unsatisfiable once the real value is measured
+    (measured 9, but written as "at least 10"). Self-check: for each number in
+    the evidence, name the command that produced it and show its raw output. If
+    the number came from memory or arithmetic on memory, it is not evidence.
 28b. **Mock tests do not prove real network behavior**: When a spec
     modifies network request code (httpx, requests, aiohttp, urllib, fetch,
     or any HTTP client), the corresponding test files MUST include at least
@@ -1244,7 +1257,7 @@ a passing happy-path test is NOT evidence for that AC. The implementation may
 exist and still be semantically degraded, so the test must be shown to have
 **discriminating power**.
 
-Required evidence for such an AC (all three):
+Required evidence for such an AC (all four):
 
 1. **Failure/interrupt injection**: a test that triggers the failure mode the AC
    names (raise mid-write, corrupt input, kill between steps, concurrent writer).
@@ -1256,6 +1269,17 @@ Required evidence for such an AC (all three):
    direct write, delete the cleanup branch) and confirm the test **turns red**.
    Paste the raw before/after run. A test that stays green under a degraded
    implementation is a ghost test in this family (see R-D-71).
+4. **Confirm the probe verified the mutated artifact**: before trusting a green
+   result, prove the verification actually reached the mutated copy — pass the
+   endpoint, port, or file path **explicitly** rather than letting a default
+   resolve. A default that points at a long-lived server or dev instance makes
+   the probe test the *unmutated* workspace while appearing to test the
+   mutation; that is a false green, worse than a failure. Paste raw evidence
+   that identifies the target (for example, the gate's own `url=` line, a
+   checksum of the served bytes, or the temp path in the output). Self-check:
+   *"Which bytes did my verification just read?"* If the answer comes from a
+   default rather than from an argument you passed, the probe is not yet
+   trustworthy.
 
 This is keyed on what the AC *claims*, not on project keywords, so it does not
 need a "backup/migration" word list: if an AC does not claim a safety property,

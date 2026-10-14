@@ -233,6 +233,7 @@ Rule 62 的门禁结构:
 - 引入新存储位置的 spec 自动要求旧位置清理步骤（Rule 26 子规则）
 - 验证自动要求用户可感知证据（Rule 28）
 - 记录 evidence 时如果只写"跑了 pytest"而没附可重跑命令，会出 non-blocking 提示让你补 --command 或在证据里贴完整命令行（Rule 28.3）
+- evidence 里引用的每个计数/阈值都要能由计数命令复算，并附原始命中行；优先引用工具自己报告的 `N 条` 行，不要用 `grep -c "<关键词>"` 重数输出（Rule 28.3c）
 - 新建的 spec 会自动写 `> Prompt version: 1`，`spec amend` 时自动 bump 到 N+1；老 spec 缺这行时 `doctor` 会提醒补（Rule 47）
 - AGENTS.md 中的 `## 阶段强制规范（Phase Gates）` 章节会在 Skill 升级后自动提示更新；`vibe context-refresh` 会自动检查并更新，版本由 `<!-- vibe:phase-gates-version: <hash> -->` 标记跟踪
 - 项目级阶段覆盖声明（`## 阶段覆盖声明`）在 `vibe update-agents` 合并时始终保留，项目规则优先于 Skill 默认
