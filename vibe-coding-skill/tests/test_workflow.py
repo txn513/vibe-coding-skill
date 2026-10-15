@@ -3203,7 +3203,9 @@ class RiskRequiredRulesTests(unittest.TestCase):
             "- [ ] AC3 body\n\n"
             "## 验证方式\n\n"
             "- [ ] 相关回归测试已新增或更新\n"
-            "- [ ] 关键行为的验证路径已定义\n",
+            "- [ ] 关键行为的验证路径已定义\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
         result = set_status.set_status(str(self.project), "hi-feat", "spec-ready")
@@ -3228,7 +3230,9 @@ class RiskRequiredRulesTests(unittest.TestCase):
             "## 验收标准\n\n"
             "- [ ] AC1 body\n\n"
             "## 验证方式\n\n"
-            "- [ ] 相关回归测试已新增或更新\n",
+            "- [ ] 相关回归测试已新增或更新\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
         result = set_status.set_status(str(self.project), "hi-feat", "spec-ready")
@@ -4848,7 +4852,9 @@ class ReviewSeparationTests(unittest.TestCase):
             "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
             "### 正常路径\n\n1. concrete acceptance item\n\n"
             "## 验收标准\n\n- [ ] AC1 body\n\n"
-            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
         return path
@@ -4867,7 +4873,9 @@ class ReviewSeparationTests(unittest.TestCase):
             "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
             "### 正常路径\n\n1. concrete acceptance item\n\n"
             "## 验收标准\n\n- [ ] AC1 body\n\n"
-            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
         return path
@@ -5027,7 +5035,9 @@ class SingleActorOverrideApproverBypassTests(unittest.TestCase):
             "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
             "### 正常路径\n\n1. concrete acceptance item\n\n"
             "## 验收标准\n\n- [ ] AC1 body\n\n"
-            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
         return path
@@ -5256,7 +5266,9 @@ class SingleActorBypassDiscoveryTests(unittest.TestCase):
             "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
             "### 正常路径\n\n1. x\n\n"
             "## 验收标准\n\n- [ ] AC1 body\n\n"
-            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n\n"
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 测试夹具不改变政策、判定或链路语义。\n",
             encoding="utf-8",
         )
 
@@ -7747,6 +7759,32 @@ class EvidenceCountAndMutationProbeTargetDocsTests(unittest.TestCase):
 class TruthSourceSyncDocsTests(unittest.TestCase):
     """Cover the 2026-10-15 truth-source synchronization governance."""
 
+    def _validate(self, created: str, truth_block: str) -> dict:
+        import validate_spec
+
+        with tempfile.TemporaryDirectory() as td:
+            spec = Path(td) / "truth-source.md"
+            spec.write_text(
+                "# truth-source\n\n"
+                f"> 状态: spec-ready | 创建: {created} | 更新: {created}\n"
+                "> 风险: medium\n\n"
+                "## 意图 (Intent)\n\n"
+                "验证真相源清单门禁。\n\n"
+                "## 验收标准 (Acceptance Criteria)\n\n"
+                "### 正常路径\n"
+                "1. 清单已回答。\n\n"
+                "## 涉及范围\n\n"
+                "- **新增文件**: 无\n"
+                "- **修改文件**: scripts/demo.py\n"
+                "- **不动文件**: 无\n\n"
+                f"{truth_block}",
+                encoding="utf-8",
+            )
+            return validate_spec.validate_spec(str(spec))
+
+    def _messages(self, result: dict) -> list[str]:
+        return [issue["msg"] for issue in result["issues"]]
+
     def test_spec_template_has_truth_source_impact_section(self) -> None:
         content = (SKILL_DIR / "templates" / "spec.md").read_text(encoding="utf-8")
         self.assertIn("## 真相源影响清单 (Truth-Source Impact)", content)
@@ -7761,6 +7799,7 @@ class TruthSourceSyncDocsTests(unittest.TestCase):
         self.assertIn("silent divergence", content)
         self.assertIn("file + section", content)
         self.assertIn("one-time negative probe", content)
+        self.assertIn("created on or after 2026-10-15", content)
 
     def test_review_rule_rejects_or_sync_gate(self) -> None:
         content = (SKILL_DIR / "templates" / "rules" / "review.md").read_text(
@@ -7771,6 +7810,29 @@ class TruthSourceSyncDocsTests(unittest.TestCase):
         self.assertIn("漂移检查", content)
         self.assertIn("文件 + 节 / 字段", content)
         self.assertIn("反向探针", content)
+
+    def test_validate_spec_blocks_new_spec_without_truth_source_section(self) -> None:
+        result = self._validate("2026-10-15 00:00 UTC", "")
+        self.assertTrue(
+            any("真相源影响清单" in msg for msg in self._messages(result))
+        )
+        self.assertFalse(result["ready"])
+
+    def test_validate_spec_accepts_explicit_not_applicable(self) -> None:
+        result = self._validate(
+            "2026-10-15 00:00 UTC",
+            "## 真相源影响清单 (Truth-Source Impact)\n\n"
+            "N/A: 本 spec 不改变政策、判定或链路语义。\n",
+        )
+        self.assertFalse(
+            any("真相源影响清单" in msg for msg in self._messages(result))
+        )
+
+    def test_validate_spec_does_not_retrofit_legacy_specs(self) -> None:
+        result = self._validate("2026-10-14 23:59 UTC", "")
+        self.assertFalse(
+            any("真相源影响清单" in msg for msg in self._messages(result))
+        )
 
 
 class Rule61MultiCallSiteCoverageTests(unittest.TestCase):

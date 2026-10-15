@@ -1581,7 +1581,10 @@ comment/log string that defines the rule. List every known truth source for the
 domain and mark each one `changed` (with path/line or commit evidence) or
 `unchanged` (with the reason). `done` and independent review must reconcile
 every row; a source that is neither changed nor explicitly justified is a
-silent divergence.
+silent divergence. For specs created on or after 2026-10-15, `validate_spec.py`
+blocks `spec-ready` unless the section is present and either contains explicit
+`changed` / `unchanged` conclusions or states `N/A: <reason>`. Older specs are
+not retroactively blocked.
 
 Sync gates MUST compare the **expected change set**, not accept "any one source
 changed". A gate whose condition is effectively `source A changed OR source B

@@ -68,6 +68,11 @@ CRITICAL_SECTIONS = [
     ("涉及范围", ["涉及范围", "Scope"]),
 ]
 
+# R-D-87 rollout date: specs created on/after this date must explicitly
+# answer the truth-source impact question. Older specs are left untouched to
+# avoid turning historical governance debt into a spec-ready blocker.
+TRUTH_SOURCE_ROLLOUT_DATE = "2026-10-15"
+
 
 def _section_body(content: str, aliases: list[str]) -> str:
     """Return the body of the first heading matching one of `aliases`.
@@ -129,6 +134,43 @@ def validate_spec(spec_path: str) -> dict:
         # (e.g. a test fixture) should not block spec-ready. Stub sections
         # are caught by the placeholder scan above and by AC-coverage checks
         # elsewhere, so removing this heuristic does not lose enforcement.
+
+    # 2026-10-15 truth-source synchronization: a spec must explicitly answer
+    # whether policy / decision / chain semantics changed. Requiring the
+    # section (or an explicit N/A + reason) turns "the agent forgot to ask"
+    # into a spec-ready blocker without trying to infer semantics from text.
+    created_match = re.search(
+        r"^>.*?\b创建:\s*(\d{4}-\d{2}-\d{2})", content, re.MULTILINE
+    )
+    if created_match and created_match.group(1) >= TRUTH_SOURCE_ROLLOUT_DATE:
+        truth_body = _section_body(
+            content, ["真相源影响清单", "Truth-Source Impact"]
+        )
+        if not truth_body:
+            issues.append({
+                "severity": "warning",
+                "msg": "R-D-87: 缺少 '## 真相源影响清单 (Truth-Source Impact)'；"
+                       "若本 spec 不改变政策/判定/链路语义，也需保留该段并写 "
+                       "'N/A: <原因>'，不能省略。",
+            })
+        else:
+            explicit_na = re.search(
+                r"^\s*(?:>\s*)?(?:[-*]\s*)?(?:N/A\b|n/a\b|不适用\b)",
+                truth_body,
+                re.MULTILINE,
+            )
+            placeholder = any(token in truth_body for token in (
+                "<决策台账", "<path#section", "<path:line", "<path:line / commit",
+            ))
+            has_conclusion = bool(re.search(
+                r"\b(?:changed|unchanged)\b|变更|不变", truth_body, re.IGNORECASE
+            ))
+            if not explicit_na and (placeholder or not has_conclusion):
+                issues.append({
+                    "severity": "warning",
+                    "msg": "R-D-87: 真相源影响清单仍含模板占位符或未逐项标注 "
+                           "'变更 / 不变 + 理由'。",
+                })
 
     # 3. Check acceptance criteria has at least one concrete item
     ac_section = re.search(r"###\s*正常路径\n+(.+?)(?:\n###|\Z)", content, re.DOTALL)
