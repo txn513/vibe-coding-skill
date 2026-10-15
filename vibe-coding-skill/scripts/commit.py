@@ -815,6 +815,45 @@ def _run(
     return proc.returncode, out, err
 
 
+def _run_git_commit(
+    argv: list[str],
+    cwd: str,
+    env: dict[str, str],
+    *,
+    editmsg_path: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    """Run the final `git commit` and never hide a hook's refusal reason.
+
+    2026-10-15: a failing project pre-commit hook previously surfaced only
+    as a bare non-zero exit code in some wrappers. Capture the child output,
+    echo it back, and leave a one-line reproduction command on failure.
+    """
+    completed = subprocess.run(
+        argv,
+        cwd=cwd,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    if completed.stdout:
+        print(completed.stdout, end="" if completed.stdout.endswith("\n") else "\n")
+    if completed.stderr:
+        print(
+            completed.stderr,
+            end="" if completed.stderr.endswith("\n") else "\n",
+            file=sys.stderr,
+        )
+    if completed.returncode != 0:
+        hint_path = editmsg_path or _resolve_commit_editmsg_path(cwd)
+        print(
+            f"🔴 git commit 被 hook / 环境拒绝 (exit {completed.returncode})。",
+            file=sys.stderr,
+        )
+        print("   hook 原始输出已在上方；若未看到原因，运行：", file=sys.stderr)
+        print(f"   git commit -F {hint_path}", file=sys.stderr)
+    return completed
+
+
 def _kill_process_group(proc: subprocess.Popen) -> None:
     """SIGTERM then SIGKILL the child's whole process group."""
     try:
@@ -2186,7 +2225,12 @@ def commit(
     _clear_review_marker(project_root)
     trailer_argv = ["git", "commit", *filtered_argv, "-F", commit_editmsg_path]
     commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
-    completed = subprocess.run(trailer_argv, cwd=project_root, env=commit_env)
+    completed = _run_git_commit(
+        trailer_argv,
+        project_root,
+        commit_env,
+        editmsg_path=commit_editmsg_path,
+    )
     # Rule 53c: --quick skips agent self-review AND vibe review won't auto-trigger.
     # Rule 53d: write pending review marker so vibe next/status can remind later.
     if completed.returncode == 0 and (quick or no_verify):
@@ -2642,8 +2686,10 @@ def run(argv: list[str]) -> int:
                 "--trailer", f"Review-Summary={review_summary.strip()}",
             ])
         commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
-        completed = subprocess.run(
-            ["git", "commit", *augmented_argv], cwd=project_root, env=commit_env
+        completed = _run_git_commit(
+            ["git", "commit", *augmented_argv],
+            project_root,
+            commit_env,
         )
         # Rule 53d: write pending review marker for --no-verify bypass
         if completed.returncode == 0:

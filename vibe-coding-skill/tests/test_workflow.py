@@ -6866,6 +6866,57 @@ class PreCommitGateTests(unittest.TestCase):
         rc = commit.commit(str(self.project), ["-m", "should fail"], reviewed=True, review_summary="new.txt: L1 new file; workflow.json: L3 config update")
         self.assertEqual(rc, 3)
 
+    def test_pre_commit_hook_failure_output_is_surfaced(self) -> None:
+        """A hook refusal must not collapse to a bare non-zero exit code.
+
+        2026-10-15 proposal: the final git commit step must echo the hook's
+        own output and leave a COMMIT_EDITMSG reproduction command.
+        """
+        import commit
+        import contextlib
+        import io
+        import os
+        import stat
+        import workflow_state
+        from common import atomic_write_json
+
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(
+            str(self.project / ".agents" / "workflow.json"),
+            workflow,
+        )
+        self._add_change()
+
+        hook = self.project / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "echo 'HOOK_DENIED_FOR_TEST: missing required evidence' >&2\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        with open(os.path.join(marker_dir, ".vibe-review-pending"), "w") as handle:
+            handle.write("test step1")
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            rc = commit.commit(
+                str(self.project),
+                ["-m", "hook failure"],
+                reviewed=True,
+                review_summary="new.txt: L1 add file; workflow.json: L3 configure verify",
+            )
+
+        combined = stdout.getvalue() + stderr.getvalue()
+        self.assertNotEqual(rc, 0)
+        self.assertIn("HOOK_DENIED_FOR_TEST", combined)
+        self.assertIn("git commit -F", combined)
+        self.assertIn("COMMIT_EDITMSG", combined)
+
     def test_succeeds_when_verify_passes(self) -> None:
         """vibe commit must hand off to git commit when verify passes."""
         import commit
@@ -7691,6 +7742,31 @@ class EvidenceCountAndMutationProbeTargetDocsTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("Rule 28.3c", content)
+
+
+class TruthSourceSyncDocsTests(unittest.TestCase):
+    """Cover the 2026-10-15 truth-source synchronization governance."""
+
+    def test_spec_template_has_truth_source_impact_section(self) -> None:
+        content = (SKILL_DIR / "templates" / "spec.md").read_text(encoding="utf-8")
+        self.assertIn("## 真相源影响清单 (Truth-Source Impact)", content)
+        self.assertIn("不变 + 理由", content)
+        self.assertIn("done 与独立 review 必须逐项对账", content)
+
+    def test_skill_md_requires_expected_change_set_gate(self) -> None:
+        content = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Truth-source impact for policy/semantics changes", content)
+        self.assertIn("expected change set", content)
+        self.assertIn("source A changed OR source B", content)
+        self.assertIn("silent divergence", content)
+
+    def test_review_rule_rejects_or_sync_gate(self) -> None:
+        content = (SKILL_DIR / "templates" / "rules" / "review.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("预期变更集，不是“任一来源变过”", content)
+        self.assertIn("最小满足", content)
+        self.assertIn("漂移检查", content)
 
 
 class Rule61MultiCallSiteCoverageTests(unittest.TestCase):

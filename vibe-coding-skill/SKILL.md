@@ -1571,6 +1571,28 @@ Every vibe-coding project MUST maintain a `docs/` directory as cross-cutting pro
 4. Spec template `## 文档更新` section — required checkbox at spec done
 5. Retro template `## 文档准确性` section — audit docs after spec
 
+### Truth-source impact for policy/semantics changes
+
+When a spec changes a domain's decision rule, policy, or chain semantics, the
+spec MUST include a `## 真相源影响清单 (Truth-Source Impact)` section. A truth
+source is any artifact other than code where that domain's authoritative facts
+live: a decision ledger, diagram source, API contract, project doc, or the
+comment/log string that defines the rule. List every known truth source for the
+domain and mark each one `changed` (with path/line or commit evidence) or
+`unchanged` (with the reason). `done` and independent review must reconcile
+every row; a source that is neither changed nor explicitly justified is a
+silent divergence.
+
+Sync gates MUST compare the **expected change set**, not accept "any one source
+changed". A gate whose condition is effectively `source A changed OR source B
+changed` invites minimum satisfaction: the agent touches the cheapest source
+and leaves the rest stale. Declare required and optional sources up front; every
+required source must either change or carry an explicit `unchanged + reason`.
+If a derived artifact is declared (for example a rendered diagram), also run the
+derived-vs-authoritative drift check. Projects may implement this with a registry
+or equivalent config; the Skill requirement is the fail-loud reconciliation, not
+a prescribed registry format.
+
 ### Lifecycle states (frontmatter status)
 
 - `CURRENT` — verified within 30 days
