@@ -1589,9 +1589,14 @@ changed` invites minimum satisfaction: the agent touches the cheapest source
 and leaves the rest stale. Declare required and optional sources up front; every
 required source must either change or carry an explicit `unchanged + reason`.
 If a derived artifact is declared (for example a rendered diagram), also run the
-derived-vs-authoritative drift check. Projects may implement this with a registry
-or equivalent config; the Skill requirement is the fail-loud reconciliation, not
-a prescribed registry format.
+derived-vs-authoritative drift check. Declare the granularity as file + section /
+field, not just the file: "the ledger file changed" is too weak when only the
+change-history section moved while the rule table stayed stale. When a project
+introduces or changes such a sync gate, add a one-time negative probe: mutate
+only one required source and confirm the gate fails; a gate that stays green is
+decorative. Projects may implement this with a registry or equivalent config;
+the Skill requirement is the fail-loud reconciliation, not a prescribed
+registry format.
 
 ### Lifecycle states (frontmatter status)
 

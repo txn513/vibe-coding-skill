@@ -7759,6 +7759,8 @@ class TruthSourceSyncDocsTests(unittest.TestCase):
         self.assertIn("expected change set", content)
         self.assertIn("source A changed OR source B", content)
         self.assertIn("silent divergence", content)
+        self.assertIn("file + section", content)
+        self.assertIn("one-time negative probe", content)
 
     def test_review_rule_rejects_or_sync_gate(self) -> None:
         content = (SKILL_DIR / "templates" / "rules" / "review.md").read_text(
@@ -7767,6 +7769,8 @@ class TruthSourceSyncDocsTests(unittest.TestCase):
         self.assertIn("预期变更集，不是“任一来源变过”", content)
         self.assertIn("最小满足", content)
         self.assertIn("漂移检查", content)
+        self.assertIn("文件 + 节 / 字段", content)
+        self.assertIn("反向探针", content)
 
 
 class Rule61MultiCallSiteCoverageTests(unittest.TestCase):
