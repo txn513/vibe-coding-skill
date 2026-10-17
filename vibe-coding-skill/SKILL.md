@@ -1159,7 +1159,8 @@ to push a spec to
 
     **Governance batch boundary**: A single commit may touch many
     `.agents/` files when all changes share one root cause (e.g.
-    project guidance auto-refresh triggers 70 plan digest updates,
+    project guidance auto-refresh triggers one plan digest update per
+    live spec,
     or a schema version bump). This is distinct from multi-spec
     aggregation (which hides "ghost specs" and is forbidden). A
     governance batch is allowed when:
@@ -1169,6 +1170,17 @@ to push a spec to
     3. The review-summary explains why a single batch is justified.
     The auto-stage mechanism (2.7/2.8 segments) ensures refreshed
     files enter the commit rather than staying dirty.
+
+    **Terminal specs are excluded from guidance refresh**: When
+    `AGENTS.md`, `.agents/rules/`, `.agents/checklists/`, or
+    `workflow.json` changes, only plans whose spec is still live
+    (`draft` / `spec-ready` / `in-progress` / `review` / `released` /
+    `blocked`) get their digest header rewritten. A plan for a terminal
+    spec (`done` / `cancelled` / `superseded`) is a historical execution
+    snapshot, not a live document: it is neither refreshed, nor staged,
+    nor reported stale by `vibe doctor` / `vibe status`. Without this,
+    one guidance edit rewrote every plan in the repo (2026-10-17:
+    273 files, 261 belonging to done specs).
 
 
 

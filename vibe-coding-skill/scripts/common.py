@@ -49,6 +49,45 @@ def candidate_terminal_status_search(text: str) -> bool:
     return bool(CANDIDATE_TERMINAL_STATUS_RE.search(without_code))
 
 
+# Spec lifecycle states that mean the spec is finished. Once a spec
+# reaches one of these, its plan is a historical execution snapshot: it
+# records what was planned, not what is still live. Trailing
+# `released` is intentionally NOT terminal — the chain is
+# `released -> done`, so a released spec may still be closed out.
+# Shared so commit/doctor/status agree on which plans keep tracking the
+# current project-guidance digest (2026-10-17: guidance edit rewrote all
+# 273 plans, 261 of them belonging to terminal specs).
+SPEC_TERMINAL_STATUSES = frozenset({"done", "cancelled", "superseded"})
+
+
+def normalize_spec_status(raw: str) -> str:
+    """Normalize a raw `> 状态:` token to its canonical lifecycle state.
+
+    Real projects carry dirty values the strict writer never emits:
+    strikethrough (`~~done~~`), trailing parentheticals (`done（🔴 ...`),
+    and stray emphasis. Take the first ASCII status word so those still
+    resolve to their real state instead of silently defaulting to draft.
+    """
+    value = raw.strip().strip("~*_` ")
+    match = re.match(r"([A-Za-z][A-Za-z-]*)", value)
+    if match:
+        return match.group(1).lower()
+    return value.lower()
+
+
+def spec_status(content: str) -> str:
+    """Return the normalized lifecycle status of a spec body."""
+    match = re.search(r"^>\s*状态:\s*(\S+)", content, re.MULTILINE)
+    if not match:
+        return "draft"
+    return normalize_spec_status(match.group(1))
+
+
+def spec_is_terminal(content: str) -> bool:
+    """True when a spec already reached a terminal lifecycle state."""
+    return spec_status(content) in SPEC_TERMINAL_STATUSES
+
+
 def validate_artifact_name(name: str, label: str = "名称") -> str:
     """Reject path traversal and names unsafe for generated filenames."""
     value = name.strip()

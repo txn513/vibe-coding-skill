@@ -1456,7 +1456,7 @@ def _classify_stale_plans(project_root: str) -> list[str]:
         return []
     # Import lazily to avoid top-level circular imports.
     try:
-        from common import spec_digest, project_context_digest
+        from common import spec_digest, spec_is_terminal
     except ImportError:
         return []
     stale: list[str] = []
@@ -1492,6 +1492,12 @@ def _classify_stale_plans(project_root: str) -> list[str]:
             with open(spec_full, encoding="utf-8") as f:
                 spec_content = f.read()
         except OSError:
+            continue
+        # 2026-10-17: a terminal spec's plan is a frozen historical
+        # snapshot. Its digest is expected to fall behind current
+        # guidance; flagging it after every AGENTS.md / rule edit is
+        # noise (a real incident produced a 273-plan commit this way).
+        if spec_is_terminal(spec_content):
             continue
         if spec_digest(spec_content) != plan_digest:
             stale.append(f".agents/plans/{entry}")

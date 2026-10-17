@@ -364,6 +364,12 @@ Plans are bound to two digests and can go stale for different reasons. `vibe doc
 
 Use `--force` when the spec itself changed: the plan's spec digest no longer matches the current spec, so the steps need to be re-bound. Use `--refresh-context` when only project guidance changed: the steps still match the spec, but the captured context digest is out of date.
 
+Terminal specs are exempt: once a spec is `done`, `cancelled`, or
+`superseded`, its plan is a historical snapshot. Guidance changes neither
+rewrite nor report those plans — `vibe commit` skips them during the
+project-guidance auto-refresh, and `vibe doctor` / `vibe status` stop
+flagging their digest drift.
+
 ```bash
 # Spec changed (frontmatter, body, status, dependencies, scope, AC)
 vibe plan <root> <spec> --force

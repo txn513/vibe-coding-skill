@@ -17,6 +17,7 @@ from common import (
     project_context_digest,
     project_rule_status,
     spec_digest,
+    spec_is_terminal,
     check_skill_version_drift,
 )
 from policy_sources import (
@@ -812,7 +813,12 @@ def doctor(project_root: str) -> dict:
             _audit_read_path_impact(name, content, warnings)
 
             plan = os.path.join(project_root, ".agents", "plans", filename)
-            if os.path.exists(plan):
+            # 2026-10-17: terminal specs keep their plan as a historical
+            # execution snapshot. Their digests are expected to drift from
+            # current guidance — reporting it only produces noise after
+            # every AGENTS.md / rule edit, so skip the drift advisory here
+            # (the same rule that keeps step 2.7 from rewriting them).
+            if os.path.exists(plan) and not spec_is_terminal(content):
                 with open(plan, encoding="utf-8") as handle:
                     plan_content = handle.read()
                 spec_digest_value = spec_digest(content)

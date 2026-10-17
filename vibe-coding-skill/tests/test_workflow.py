@@ -11333,6 +11333,211 @@ class PlanDirStagingScopeTests(unittest.TestCase):
         )
 
 
+class TerminalSpecPlanRefreshTests(unittest.TestCase):
+    """Cover the 2026-10-17 plan-digest noise fix.
+
+    A commit that edits project guidance (AGENTS.md / .agents/rules/ /
+    checklists / workflow.json) invalidates the context digest embedded in
+    every plan header. commit.py step 2.7 used to rewrite all of them, so a
+    one-line AGENTS.md edit landed as a 273-file commit (261 plans belonged
+    to already-done specs). Plans for terminal specs are historical
+    snapshots, not live documents: they must not be refreshed, staged, or
+    reported stale. Only specs still being driven keep tracking the digest.
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        self.env = dict(os.environ, VIBE_SKIP_COMMIT_MSG_HOOK="1")
+        self._git("init", "-q")
+        self._git("config", "user.email", "t@e")
+        self._git("config", "user.name", "T")
+        wf_path = self.project / ".agents" / "workflow.json"
+        wf = json.loads(wf_path.read_text(encoding="utf-8"))
+        wf["commands"]["verify"] = [["true"]]
+        wf["commands"]["verify_scope"] = [["true"]]
+        wf_path.write_text(
+            json.dumps(wf, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (self.project / "seed.txt").write_text("seed\n", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "seed")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _git(self, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args], cwd=str(self.project),
+            capture_output=True, text=True, env=self.env,
+        )
+
+    def _write_spec(self, name: str, status: str) -> Path:
+        path = self.project / ".agents" / "specs" / f"{name}.md"
+        path.write_text(
+            f"# {name}\n\n"
+            f"> 状态: {status}\n\n"
+            "## 意图\n\nbody\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _write_plan(self, name: str) -> Path:
+        from common import spec_digest, project_context_digest
+        spec_content = (
+            self.project / ".agents" / "specs" / f"{name}.md"
+        ).read_text(encoding="utf-8")
+        path = self.project / ".agents" / "plans" / f"{name}.md"
+        path.write_text(
+            f"# {name} — 实施计划\n\n"
+            f"> 基于规格: .agents/specs/{name}.md | "
+            f"规格摘要: {spec_digest(spec_content)} | "
+            f"上下文摘要: {project_context_digest(self.project)} | "
+            f"生成: 2026-10-17 00:00 UTC\n\n"
+            "# body\n\n- [ ] task 1\n",
+            encoding="utf-8",
+        )
+        return path
+
+    def _baseline(self) -> None:
+        self._git("add", "-A")
+        self._git("commit", "-q", "-m", "baseline")
+
+    def _run_full_commit(self, summary: str) -> subprocess.CompletedProcess:
+        argv1 = [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+                 str(self.project), "-m", "full"]
+        self.assertNotEqual(
+            subprocess.run(argv1, cwd=str(self.project), capture_output=True,
+                           text=True, env=self.env).returncode,
+            0,
+        )
+        argv2 = [sys.executable, str(SCRIPTS_DIR / "vibe.py"), "commit",
+                 "--reviewed", "--review-summary", summary,
+                 str(self.project), "-m", "full"]
+        return subprocess.run(
+            argv2, cwd=str(self.project), capture_output=True, text=True,
+            env=self.env,
+        )
+
+    def test_guidance_commit_refreshes_only_live_spec_plans(self) -> None:
+        self._write_spec("live-feat", "in-progress")
+        self._write_plan("live-feat")
+        self._write_spec("old-feat", "done")
+        old_plan = self._write_plan("old-feat")
+        old_before = old_plan.read_text(encoding="utf-8")
+        self._baseline()
+
+        rules = self.project / ".agents" / "rules" / "api.md"
+        rules.write_text(
+            rules.read_text(encoding="utf-8") + "\n- 新增一条项目规则\n",
+            encoding="utf-8",
+        )
+        step2 = self._run_full_commit(".agents/rules/api.md: L35 新增一条项目规则")
+        self.assertEqual(step2.returncode, 0, step2.stdout[-2000:])
+
+        committed = [
+            line.strip()
+            for line in self._git(
+                "show", "--name-only", "--pretty=format:", "HEAD"
+            ).stdout.splitlines()
+            if line.strip()
+        ]
+        self.assertIn(".agents/plans/live-feat.md", committed)
+        self.assertIn(".agents/rules/api.md", committed)
+        self.assertNotIn(
+            ".agents/plans/old-feat.md", committed,
+            f"a terminal spec's plan must not enter a guidance-refresh commit; "
+            f"got {committed}",
+        )
+        self.assertEqual(
+            old_plan.read_text(encoding="utf-8"), old_before,
+            "a terminal spec's plan must stay byte-identical",
+        )
+        dirty = self._git(
+            "status", "--porcelain", "--", ".agents/plans/old-feat.md"
+        )
+        self.assertEqual(
+            dirty.stdout.strip(), "",
+            "terminal plan must not be left dirty by the refresh",
+        )
+
+    def test_classify_stale_plans_ignores_terminal_specs(self) -> None:
+        from common import spec_digest
+        from project_status import _classify_stale_plans
+
+        live_spec = self._write_spec("live-feat", "in-progress")
+        self._write_plan("live-feat")
+        done_spec = self._write_spec("old-feat", "done")
+        self._write_plan("old-feat")
+        # Invalidate both spec digests (plan keeps the old digest).
+        live_spec.write_text(
+            "# live-feat\n\n> 状态: in-progress\n\n## 意图\n\nchanged\n",
+            encoding="utf-8",
+        )
+        done_spec.write_text(
+            "# old-feat\n\n> 状态: done\n\n## 意图\n\nchanged\n",
+            encoding="utf-8",
+        )
+        stale = _classify_stale_plans(str(self.project))
+        self.assertEqual(stale, [".agents/plans/live-feat.md"])
+
+    def test_doctor_ignores_terminal_spec_plan_drift(self) -> None:
+        import doctor_project
+        from common import spec_digest
+
+        live_spec = self._write_spec("live-feat", "in-progress")
+        self._write_plan("live-feat")
+        done_spec = self._write_spec("old-feat", "done")
+        self._write_plan("old-feat")
+        live_spec.write_text(
+            "# live-feat\n\n> 状态: in-progress\n\n## 意图\n\nchanged\n",
+            encoding="utf-8",
+        )
+        done_spec.write_text(
+            "# old-feat\n\n> 状态: done\n\n## 意图\n\nchanged\n",
+            encoding="utf-8",
+        )
+        result = doctor_project.doctor(str(self.project))
+        messages = result["issues"] + result["warnings"]
+        stale = [m for m in messages if "stale plan (spec digest mismatch)" in m]
+        self.assertTrue(
+            any("live-feat" in m for m in stale),
+            f"live spec plan drift must still be reported; got {messages}",
+        )
+        self.assertFalse(
+            any("old-feat" in m for m in stale),
+            f"a terminal spec's plan drift must not be reported; got {messages}",
+        )
+
+
+class SpecStatusNormalizationTests(unittest.TestCase):
+    """Cover common.normalize_spec_status / spec_is_terminal on the dirty
+    status tokens real projects carry (strikethrough, parentheticals)."""
+
+    def test_dirty_values_normalize(self) -> None:
+        from common import normalize_spec_status, spec_is_terminal
+        cases = {
+            "done": ("done", True),
+            "~~done~~": ("done", True),
+            "done（🔴 待补 changelog）": ("done", True),
+            "cancelled": ("cancelled", True),
+            "superseded": ("superseded", True),
+            "spec-ready": ("spec-ready", False),
+            "in-progress": ("in-progress", False),
+            "released": ("released", False),
+            "~~draft~~": ("draft", False),
+            "backlog": ("backlog", False),
+        }
+        for raw, (expected, terminal) in cases.items():
+            self.assertEqual(normalize_spec_status(raw), expected, raw)
+            self.assertEqual(
+                spec_is_terminal(f"> 状态: {raw} | 创建: x\n"),
+                terminal,
+                raw,
+            )
+
+
 class ValidateSpecAbsoluteSuiteClaimTests(unittest.TestCase):
     """Cover 2026-09-21 proj: an acceptance criterion that promises
     "全量测试通过" is literally unreachable when the repo already has failures

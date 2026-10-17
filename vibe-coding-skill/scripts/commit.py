@@ -32,6 +32,7 @@ import subprocess
 import sys
 import code_pattern_gate
 
+from common import spec_is_terminal
 from workflow_state import (
     SCHEMA_VERSION,
     configured_commands,
@@ -2015,6 +2016,17 @@ def commit(
                 spec_name = plan_file[:-3]
                 spec_file = os.path.join(specs_dir, f"{spec_name}.md")
                 if not os.path.exists(spec_file):
+                    continue
+                # 2026-10-17: terminal specs are historical snapshots.
+                # Rewriting their plan headers on every guidance edit is
+                # pure noise — a real incident turned an AGENTS.md edit
+                # into a 273-file commit (261 of them already-done specs).
+                # Only live specs keep tracking the current digest.
+                try:
+                    with open(spec_file, encoding="utf-8") as _sh:
+                        if spec_is_terminal(_sh.read()):
+                            continue
+                except OSError:
                     continue
                 try:
                     import subprocess as _sp3
