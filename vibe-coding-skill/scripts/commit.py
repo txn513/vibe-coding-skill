@@ -1965,8 +1965,19 @@ def commit(
         print(f"🔄 自动刷新 plan digest ({len(_changed_specs_for_commit)} specs, 2026-07-13g):")
         for _cs in _changed_specs_for_commit:
             _pf = os.path.join(project_root, ".agents", "plans", f"{_cs}.md")
+            _sf = os.path.join(project_root, ".agents", "specs", f"{_cs}.md")
+            # 2026-10-17: same invariant as step 2.7 — a terminal spec's
+            # plan is a historical snapshot, so commit-time tooling must
+            # not rewrite it even when that spec file is part of the
+            # commit. Without this, a bulk edit across done specs would
+            # reproduce the 273-plan noise through a different door.
             if os.path.exists(_pf):
                 try:
+                    if os.path.exists(_sf):
+                        with open(_sf, encoding="utf-8") as _sfh:
+                            if spec_is_terminal(_sfh.read()):
+                                print(f"   ⏭️  {_cs}: 终态 spec, 跳过 plan digest 刷新")
+                                continue
                     import subprocess as _sp2
                     _vibe_py = os.path.join(os.path.dirname(__file__), "vibe.py")
                     _r = _sp2.run(

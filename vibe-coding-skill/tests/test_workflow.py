@@ -11462,6 +11462,47 @@ class TerminalSpecPlanRefreshTests(unittest.TestCase):
             "terminal plan must not be left dirty by the refresh",
         )
 
+    def test_spec_change_commit_does_not_refresh_terminal_plan(self) -> None:
+        """A commit that edits a done spec must not rewrite its plan header.
+
+        Step 2.6 refreshes the plan digest for every spec file in the
+        commit. Terminal specs share the same invariant as step 2.7: the
+        plan is a frozen snapshot, so a bulk edit across done specs (a
+        retro link, a changelog note) cannot reproduce the 273-plan
+        noise through this second path.
+        """
+        self._write_spec("old-feat", "done")
+        old_plan = self._write_plan("old-feat")
+        old_before = old_plan.read_text(encoding="utf-8")
+        self._baseline()
+
+        spec_path = self.project / ".agents" / "specs" / "old-feat.md"
+        spec_path.write_text(
+            spec_path.read_text(encoding="utf-8") + "\n## 收尾\n\nretro 链接\n",
+            encoding="utf-8",
+        )
+        step2 = self._run_full_commit(
+            ".agents/specs/old-feat.md: L8 追加收尾小节"
+        )
+        self.assertEqual(step2.returncode, 0, step2.stdout[-2000:])
+        committed = [
+            line.strip()
+            for line in self._git(
+                "show", "--name-only", "--pretty=format:", "HEAD"
+            ).stdout.splitlines()
+            if line.strip()
+        ]
+        self.assertIn(".agents/specs/old-feat.md", committed)
+        self.assertNotIn(
+            ".agents/plans/old-feat.md", committed,
+            f"terminal spec's plan must not be refreshed by a spec-edit "
+            f"commit; got {committed}",
+        )
+        self.assertEqual(
+            old_plan.read_text(encoding="utf-8"), old_before,
+            "terminal spec's plan must stay byte-identical",
+        )
+
     def test_classify_stale_plans_ignores_terminal_specs(self) -> None:
         from common import spec_digest
         from project_status import _classify_stale_plans
