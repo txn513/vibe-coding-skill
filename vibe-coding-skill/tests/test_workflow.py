@@ -5467,6 +5467,109 @@ class ReviewerIdentityStatusSurfaceTests(unittest.TestCase):
         )
 
 
+class RecordReviewConfiguredIdentityAdvisoryTests(unittest.TestCase):
+    """Cover 2026-10-20 proposal P2: `record_review` must surface the
+    configured reviewer identity at WRITE time.
+
+    `vibe advance` compares the review record's `Reviewer:` line against
+    `workflow.json roles.reviewer` with an exact match at every risk level.
+    Recording under any other name used to succeed silently, so the agent
+    only learned at advance time — one full retry later. The advisory must
+    name the configured identity and the one-command fix, without blocking
+    the record (override_approver / self-review paths stay usable).
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        init_project.init_project(str(self.project), "web")
+        subprocess.run(
+            ["git", "init", "-q", str(self.project)],
+            check=False, capture_output=True,
+        )
+        self.wf_path = self.project / ".agents" / "workflow.json"
+        wf = json.loads(self.wf_path.read_text())
+        wf["roles"]["reviewer"] = "reviewer-a"
+        wf["roles"]["override_approver"] = "lance"
+        self.wf_path.write_text(json.dumps(wf, ensure_ascii=False), encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _write_spec(self, name: str) -> None:
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        (self.project / ".agents" / "specs" / f"{name}.md").write_text(
+            f"# {name}\n\n"
+            f"> 状态: review | 创建: {now} | 更新: {now}\n"
+            "> 风险: low\n"
+            "> 风险确认: confirmed\n\n"
+            "## 意图 (Intent)\n\ntext\n\n"
+            "## 涉及范围\n\n"
+            "- **新增文件**: none\n"
+            "- **修改文件**: none\n"
+            "- **不动文件**: none\n"
+            "- **受影响的读路径**: 无读路径影响 (no read path affected)\n\n"
+            "### 正常路径\n\n1. concrete acceptance item\n\n"
+            "## 验收标准\n\n- [ ] AC1 body\n\n"
+            "## 验证方式\n\n- [ ] 相关回归测试已新增或更新\n",
+            encoding="utf-8",
+        )
+
+    def _record(
+        self, spec: str, reviewer: str, role: str = "", reason: str = ""
+    ) -> str:
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            record_review.record_review(
+                str(self.project), spec, "approved",
+                "reviewed scope at api.py:42", "verify evidence",
+                reviewer, role=role, reason=reason,
+            )
+        return buf.getvalue()
+
+    def test_warns_when_reviewer_differs_from_configured(self) -> None:
+        self._write_spec("low-feat")
+        out = self._record("low-feat", "lance")
+        self.assertIn("review_configured_identity_advisory", out)
+        self.assertIn("reviewer-a", out)
+        self.assertIn("reviewer 身份不匹配", out)
+        self.assertIn("--role override_approver", out)
+        self.assertIn("low-risk 也一样", out)
+
+    def test_silent_when_reviewer_matches_configured(self) -> None:
+        self._write_spec("ok-feat")
+        out = self._record("ok-feat", "reviewer-a")
+        self.assertNotIn("review_configured_identity_advisory", out)
+
+    def test_silent_for_matching_override_approver(self) -> None:
+        self._write_spec("ovr-feat")
+        out = self._record(
+            "ovr-feat", "lance", role="override_approver",
+            reason="single-actor project",
+        )
+        self.assertNotIn("review_configured_identity_advisory", out)
+
+    def test_warns_for_forged_override_approver(self) -> None:
+        self._write_spec("fake-ovr-feat")
+        out = self._record(
+            "fake-ovr-feat", "not-lance", role="override_approver",
+            reason="pretend",
+        )
+        self.assertIn("review_configured_identity_advisory", out)
+        self.assertIn("override_approver", out)
+
+    def test_silent_when_no_reviewer_identity_configured(self) -> None:
+        wf = json.loads(self.wf_path.read_text())
+        wf["roles"]["reviewer"] = ""
+        self.wf_path.write_text(json.dumps(wf, ensure_ascii=False), encoding="utf-8")
+        self._write_spec("noconf-feat")
+        out = self._record("noconf-feat", "anyone")
+        self.assertNotIn("review_configured_identity_advisory", out)
+
+
+
 
 class MissingChangelogSoftPromptTests(unittest.TestCase):
     """Cover 2026-07-08 (妙藏 retro): CHANGELOG-missing hint must be
@@ -6929,6 +7032,88 @@ class PreCommitGateTests(unittest.TestCase):
         self.assertIn("git commit -F", combined)
         self.assertIn("COMMIT_EDITMSG", combined)
 
+    def test_hook_failure_keeps_step1_marker_for_retry(self) -> None:
+        """A hook refusal must not consume the step-1 marker.
+
+        2026-10-20 proposal P1: the marker used to be cleared before
+        `git commit` ran, so a hook refusal left step 2 reporting
+        `skipped_step1` on the natural retry — misattributing a hook
+        rejection to a skipped step 1 and costing one project 10+ rounds
+        of rewriting its review-summary. The marker must survive a failed
+        commit and be consumed only when the commit actually lands.
+        """
+        import commit
+        import contextlib
+        import io
+        import os
+        import stat
+        import workflow_state
+        from common import atomic_write_json
+
+        workflow, _ = workflow_state.ensure_workflow(str(self.project))
+        workflow.setdefault("commands", {})["verify"] = [["true"]]
+        atomic_write_json(
+            str(self.project / ".agents" / "workflow.json"),
+            workflow,
+        )
+        self._add_change()
+
+        hook = self.project / ".git" / "hooks" / "pre-commit"
+        hook.write_text(
+            "#!/bin/sh\n"
+            "echo 'HOOK_DENIED_FOR_TEST: R8.43 needs fenced grep evidence' >&2\n"
+            "exit 1\n",
+            encoding="utf-8",
+        )
+        hook.chmod(hook.stat().st_mode | stat.S_IXUSR)
+
+        marker_dir = os.path.join(str(self.project), ".agents")
+        os.makedirs(marker_dir, exist_ok=True)
+        marker_path = os.path.join(marker_dir, ".vibe-review-pending")
+        with open(marker_path, "w") as handle:
+            handle.write("test step1")
+
+        def _step2() -> tuple[int, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = commit.commit(
+                    str(self.project),
+                    ["-m", "hook failure retry"],
+                    reviewed=True,
+                    review_summary=(
+                        "new.txt: L1 add file; workflow.json: L3 configure verify"
+                    ),
+                )
+            return code, out.getvalue() + err.getvalue()
+
+        first_rc, first_out = _step2()
+        self.assertNotEqual(first_rc, 0)
+        self.assertIn("HOOK_DENIED_FOR_TEST", first_out)
+        self.assertTrue(
+            os.path.exists(marker_path),
+            "a hook refusal must keep the step-1 marker",
+        )
+        self.assertIn("step-1 marker 已保留", first_out)
+
+        # The natural retry must reach the hook again, not blame step 1.
+        second_rc, second_out = _step2()
+        self.assertNotEqual(second_rc, 0)
+        self.assertNotIn(
+            "skipped_step1", second_out,
+            f"retry after a hook refusal must not report skipped_step1; "
+            f"got {second_out[-800:]}",
+        )
+        self.assertIn("HOOK_DENIED_FOR_TEST", second_out)
+
+        # Once the hook stops refusing, the same marker still commits.
+        hook.unlink()
+        third_rc, third_out = _step2()
+        self.assertEqual(third_rc, 0, third_out[-2000:])
+        self.assertFalse(
+            os.path.exists(marker_path),
+            "a successful commit must consume the marker",
+        )
+
     def test_succeeds_when_verify_passes(self) -> None:
         """vibe commit must hand off to git commit when verify passes."""
         import commit
@@ -7081,6 +7266,27 @@ class ReviewSummaryGateTests(unittest.TestCase):
             str(self.project), ["-m", "x"], reviewed=True, review_summary="",
         )
         self.assertEqual(rc, 7, "empty summary should be rejected with exit 7")
+
+    def test_step1_sibling_hint_names_review_summary_carrier(self) -> None:
+        """The R70 hint at step 1 must name WHERE the line has to go.
+
+        2026-10-20 proposal P3: the agent put `Sibling-Bug-Scan:` in the
+        commit message (`-m`) and still hit `missing_sibling_scan`,
+        because the gate reads `--review-summary`. Naming the carrier in
+        the step-1 hint removes that retry.
+        """
+        import commit
+        import contextlib
+        import io
+        self._add_change()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(str(self.project), ["-m", "fix(foo): patch"])
+        out = buf.getvalue()
+        self.assertNotEqual(rc, 0, "step 1 must stop at the review gate")
+        self.assertIn("R70", out)
+        self.assertIn("--review-summary", out)
+        self.assertIn("missing_sibling_scan", out)
 
     def test_rejects_whitespace_only_summary(self) -> None:
         """Whitespace-only summary is treated as empty."""

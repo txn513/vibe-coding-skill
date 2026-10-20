@@ -8,6 +8,7 @@ import re
 
 from common import atomic_write, text_digest, validate_artifact_name
 from generate_review import generate_review
+from workflow_state import ensure_workflow
 
 CONCLUSIONS = {"approved", "changes-requested"}
 
@@ -93,6 +94,24 @@ def record_review(
     if identity_warn:
         print(identity_warn)
         print("<!-- vibe:review_identity_advisory: surfaced -->")
+
+    # 2026-10-20 (project proposal P2): early identity check.
+    # The advance gate compares the review record's `Reviewer:` against
+    # `workflow.json roles.reviewer` (exact match, see
+    # set_status._identity_matches) for EVERY risk level. Nothing checked
+    # that at write time, so an agent recorded `--reviewer lance`, got a
+    # clean record, and only learned at `vibe advance` that the identity
+    # was wrong — one full retry cycle later, with the message pointing at
+    # the advance step instead of the write. Surface it here instead:
+    # advisory only (the record is still written), because blocking would
+    # break the override_approver / self-review paths that intentionally
+    # use a different identity.
+    configured_warn = _check_configured_reviewer_identity(
+        project_root, reviewer, role,
+    )
+    if configured_warn:
+        print(configured_warn)
+        print("<!-- vibe:review_configured_identity_advisory: surfaced -->")
 
     # R-D-76: If reviewer claims independent, verify enforcer-log has evidence
     if reviewer and "independent" in reviewer.lower():
@@ -270,6 +289,58 @@ def _check_reviewer_identity(
             "参考 advance released 的等价机制。"
         )
     return ""
+
+
+def _check_configured_reviewer_identity(
+    project_root: str,
+    reviewer: str,
+    role: str,
+) -> str:
+    """Warn when the record's identity cannot pass the advance gate.
+
+    2026-10-20: `vibe advance` compares the review record's `Reviewer:`
+    line against `workflow.json roles.reviewer` with an exact match, at
+    every risk level (see set_status._identity_matches). Recording a
+    review under any other name succeeds silently and only fails later
+    at advance time. Mirror that comparison here so the agent learns at
+    write time, while the fix is still one command.
+
+    Returns a warning string or "" when the identity is fine, when no
+    reviewer identity is configured (then any `Role: reviewer` passes),
+    or when the record uses the override_approver escape.
+    """
+    try:
+        workflow, _ = ensure_workflow(project_root)
+    except Exception:
+        return ""
+    roles = workflow.get("roles", {}) or {}
+    configured = (roles.get("reviewer", "") or "").strip()
+    actor = reviewer.strip()
+    role_norm = (role or "").strip().lower() or "reviewer"
+    if not configured:
+        return ""
+    override = (roles.get("override_approver", "") or "").strip()
+    if role_norm == "override_approver":
+        if override and override == actor:
+            return ""
+        return (
+            f"⚠️  role=override_approver 但 --reviewer={actor!r} 与 "
+            f"workflow.json roles.override_approver={override!r} 不一致；"
+            "advance 会拒绝这条记录。"
+        )
+    if configured == actor and role_norm == "reviewer":
+        return ""
+    return (
+        f"⚠️  审查身份与 workflow.json 不一致（Rule 53 / advance 门禁）:\n"
+        f"   你记录的是 --reviewer {actor!r} --role {role_norm!r}\n"
+        f"   workflow.json roles.reviewer = {configured!r}（精确匹配）\n"
+        f"   `vibe advance` 会在推进时报 `reviewer 身份不匹配` —— 现在改只需一步:\n"
+        f"     vibe review-decision <project_root> <spec> ... "
+        f"--reviewer {configured} --role reviewer\n"
+        f"   若这是单 actor 项目的自审: 改用 --role override_approver "
+        f"--reason '<why>'（且 --reviewer 必须是 roles.override_approver）。\n"
+        f"   low-risk 也一样: 身份门禁不看 risk，只看 roles.reviewer。"
+    )
 
 
 def _enforce_independent_session(project_root: str, reviewer: str) -> None:

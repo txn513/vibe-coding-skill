@@ -852,6 +852,11 @@ def _run_git_commit(
         )
         print("   hook 原始输出已在上方；若未看到原因，运行：", file=sys.stderr)
         print(f"   git commit -F {hint_path}", file=sys.stderr)
+        print(
+            "   step-1 marker 已保留：修好 review-summary 后直接重跑 step 2，"
+            "不需要再跑 step 1。",
+            file=sys.stderr,
+        )
     return completed
 
 
@@ -1452,10 +1457,17 @@ def commit(
             except (ValueError, TypeError):
                 pass
         if marker_content is None:
-            print("🔒 Review 门禁升级 — 检测到跳过第 1 步 (Rule 53):")
-            print("   `--reviewed` 需要在一次 `vibe commit`（不传 --reviewed）之后执行。")
-            print("   上一次 `vibe commit` 在哪个项目跑的？是否跟当前项目不一致？")
-            print("   如果确实要先看 diff: 先跑 `vibe commit`（不带 --reviewed），再跑 `vibe commit --reviewed`。")
+            print("🔒 Review 门禁 — 没有有效的 step-1 marker (Rule 53):")
+            print("   `--reviewed` 必须跟在一次 `vibe commit`（不传 --reviewed）之后。")
+            print("   step 1 和 step 2 可以在**不同**的 shell 调用里跑 —— marker 是")
+            print("   `.agents/.vibe-review-pending` 文件，不是进程内状态。它只在")
+            print("   下面三种情况失效：")
+            print("     1. 超过 30 分钟（TTL）→ 重跑 step 1")
+            print("     2. 上一次 step 2 **成功**提交了 → marker 已消费，重跑 step 1")
+            print("     3. step 1 是在**另一个项目**跑的 → 回到本项目重跑 step 1")
+            print("   ⚠️ 如果上一次 step 2 是被 git / pre-commit hook 拒绝的：旧版本")
+            print("      会先消费 marker 再报这一条（误报）。现在失败不再消费 marker，")
+            print("      直接重试 step 2 即可；先读上面 hook 的原始输出定位真因。")
             print("   如果要跳过 review gate: 用 `--quick`（docs-only）或 `--no-verify`（需说明理由）。")
             print("   注意: 不要手动改 .agents/.vibe-review-pending 或绕 hook 提交。回到 step1 修复问题。")
             print("<!-- vibe:commit_review_gate: skipped_step1 -->")
@@ -1775,6 +1787,8 @@ def commit(
             print("ℹ️  R70: 这是 bug fix，step 2 需要同类问题排查证据。")
             print("   修复 bug 不能只修一个位置。先 grep 排查同根因/同类模式的其他位置：")
             print("   Sibling-Bug-Scan: grep -rn '<模式>' src/ → N 处，已排查/无同类")
+            print("   ⚠️ 这一行必须写进 **--review-summary**（step 2 的参数）；")
+            print("      写进 `-m` 的 commit message 不算，门禁会报 missing_sibling_scan。")
             print("   (新功能/文档不需要此项)")
         # Write the step-1 marker so a subsequent --reviewed can verify step 1 happened.
         _write_review_marker(
@@ -2242,10 +2256,20 @@ def commit(
             _skip_next = True
             continue
         filtered_argv.append(_arg)
-    # Consume the step-1 marker only now that every gate passed.
-    # Previously the marker was deleted on read, so any step-2 gate
-    # failure forced the agent to rerun step 1 before retrying.
-    _clear_review_marker(project_root)
+    # Consume the step-1 marker only after `git commit` actually lands.
+    # History of this ordering:
+    #   - v1 deleted the marker on read, so ANY step-2 failure forced a
+    #     step-1 rerun.
+    #   - v2 moved the consumption here ("every gate passed"), but that is
+    #     still before the commit itself runs. A project pre-commit hook
+    #     rejecting the commit therefore consumed the marker, and the
+    #     natural retry (step 2 with a fixed --review-summary) was then
+    #     reported as `skipped_step1` — a misattribution that cost one
+    #     project 10+ rounds of rewriting the summary (2026-10-20).
+    #   - v3 (this) clears on success only. A hook refusal keeps the marker
+    #     valid, so the retry is a plain step 2 and the hook's own message
+    #     stays the headline. TTL (30 min) + project_root binding still
+    #     bound the marker's lifetime.
     trailer_argv = ["git", "commit", *filtered_argv, "-F", commit_editmsg_path]
     commit_env = {**os.environ, "VIBE_INTERNAL_COMMIT": "1"}
     completed = _run_git_commit(
@@ -2254,6 +2278,8 @@ def commit(
         commit_env,
         editmsg_path=commit_editmsg_path,
     )
+    if completed.returncode == 0:
+        _clear_review_marker(project_root)
     # Rule 53c: --quick skips agent self-review AND vibe review won't auto-trigger.
     # Rule 53d: write pending review marker so vibe next/status can remind later.
     if completed.returncode == 0 and (quick or no_verify):
