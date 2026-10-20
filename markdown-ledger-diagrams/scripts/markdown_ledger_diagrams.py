@@ -1,0 +1,521 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""markdown-ledger-diagrams —— 只支持「**Markdown 台账 + mermaid 图源写在台账里**」✗
+
+作用（4 件 ✓）：① 政策行标记覆盖率 ratchet ② `⏳` 必须指到欠账表 ③ 图源(台账里第 N 个
+mermaid 块) ↔ 磁盘 `.mmd` **逐字一致** ✓ ④ 改代码必须声明政策影响（`Policy-No-Change:` ✓）
+
+子命令：
+  sync <commit-msg-file>    声明制（挂 commit-msg ✓）
+  markers --coverage        标记覆盖率（挂 pre-commit ✓ ratchet 只许降 ✗）
+  markers                   真跑 `checks_file` 里的 auto 判据（CI/手工 ✓）
+  diagrams                  图源 ↔ .mmd 逐字比对（改图必改源 ✗）
+  --selftest                反向探针（证明「故意违规会红」✗ R-D-119 ✓）
+  --config <path>           显式配置（默认读 <root>/.agents/markdown-ledger.json ✓）
+
+配置 5 个旋钮（默认值 = 「.agents/notes/*-DECISIONS.md + docs/diagrams/**」约定 ✓）：
+  ledger           政策台账文件 glob（可多个 ✓）
+  diagrams         [{source, block, file}] —— source 的第 block 个 mermaid 块应等于 file ✓
+  code_paths       「改代码」的路径前缀 ✓
+  checks_file      ✅ 行的判据清单（JSON ✓ row=台账该行唯一子串 ✓）
+  baseline         覆盖率 ratchet 基线 ✓
+
+⚠️ 不支持（明说 ✗）：ADR / YAML / Confluence / Word / 非 git 项目 —— 本项目用户不用 ✓
+"""
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+CFG_REL = ".agents/markdown-ledger.json"
+DEFAULTS = {
+    "ledger": [".agents/notes/*-DECISIONS.md"],
+    "diagrams": [],
+    "code_paths": ["backend/app/", "frontend/"],
+    "checks_file": ".agents/policy-checks.json",
+    "baseline": ".agents/baseline/markdown_ledger_baseline.txt",
+    "row_re": r"^\|\s*\d+\s*\|",
+    "exempt": ["命名表", "文案", "§6"],   # ⚠️ 用「文案」不用「文案清单」✗ —— 实际标题是「toast 文案覆盖清单」✗（2026-10-19 冒烟踩到 ✓）
+    "gap_table_marker": "现状",
+    "markers": ["✅", "⏳", "❓"],
+}
+
+
+def project_root() -> pathlib.Path:
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return pathlib.Path(r.stdout.strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return pathlib.Path.cwd()
+
+
+def load_cfg(root: pathlib.Path, explicit: str | None) -> dict:
+    cfg = dict(DEFAULTS)
+    p = pathlib.Path(explicit) if explicit else root / CFG_REL
+    if p.is_file():
+        cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        print(f"[cfg] {p.name} ✓")
+    else:
+        print(f"[cfg] 无配置 → 用默认约定 ✓（台账 {DEFAULTS['ledger']} · 图 {len(cfg['diagrams'])} 条映射）")
+    return cfg
+
+
+def ledger_files(root: pathlib.Path, cfg: dict) -> list[pathlib.Path]:
+    out: list[pathlib.Path] = []
+    for pat in cfg["ledger"]:
+        out.extend(sorted(f for f in root.glob(pat) if f.is_file()))
+    return out
+
+
+def policy_rows(root: pathlib.Path, cfg: dict) -> list[tuple[str, int, str]]:
+    rows: list[tuple[str, int, str]] = []
+    rr = re.compile(cfg["row_re"])
+    for f in ledger_files(root, cfg):
+        head = ""
+        for i, ln in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
+            if ln.startswith("#"):
+                head = ln
+                continue
+            if rr.match(ln) and not any(k in head for k in cfg["exempt"]):
+                rows.append((str(f.relative_to(root)), i, ln))
+    return rows
+
+
+def mermaid_block(src: pathlib.Path, want: int) -> str | None:
+    """与项目 render_diagrams.sh 的 extract() 逐字同义 ✓（`$0 == \"```mermaid\"` 计数，到 ``` 结束）"""
+    if not src.is_file():
+        return None
+    n, on, buf = 0, False, []
+    for ln in src.read_text(encoding="utf-8").split("\n"):
+        if ln == "```mermaid":
+            n += 1
+            if n == want:
+                on = True
+            continue
+        if on and re.fullmatch(r"```\s*", ln):
+            break
+        if on:
+            buf.append(ln)
+    return "\n".join(buf) if buf else None
+
+
+# ── ① sync 声明制 ──
+def cmd_sync(root: pathlib.Path, cfg: dict, msg_file: str | None) -> int:
+    changed = [x for x in subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=root,
+                                         capture_output=True, text=True).stdout.split("\n") if x.strip()]
+    if not any(any(f.startswith(p) or fnmatch.fnmatch(f, p) for p in cfg["code_paths"]) for f in changed):
+        print("OK ledger-sync: 本次无代码目录改动 → 放行 ✓")
+        return 0
+    if any(f.startswith(".agents/notes/") or f.startswith("docs/diagrams/") for f in changed):
+        print("OK ledger-sync: 同批带了台账/图变化 ✓ → 放行")
+        return 0
+    msg = pathlib.Path(msg_file).read_text(encoding="utf-8", errors="ignore") if msg_file and pathlib.Path(msg_file).is_file() else ""
+    if re.search(r"(?im)^\s*Policy-No-Change:\s*\S", msg):
+        print("OK ledger-sync: 声明 Policy-No-Change（自声明 ✓ 评审会复核 ✗）→ 放行")
+        return 0
+    print("🚫 ledger-sync 拦截：改了代码 ✗ 但没动台账/图 ✗ 也没写 Policy-No-Change ✗", file=sys.stderr)
+    print("   出路：① 同批改台账/图 ✓ ② message 加 `Policy-No-Change: <一句话理由>` ✓", file=sys.stderr)
+    return 1
+
+
+# ── ② markers：覆盖率 + 判据 ──
+def load_checks(root: pathlib.Path, cfg: dict) -> list[dict]:
+    p = root / cfg["checks_file"]
+    if not p.is_file():
+        return []
+    d = json.loads(p.read_text(encoding="utf-8"))
+    return d.get("checks", d if isinstance(d, list) else [])
+
+
+def _baseline(root: pathlib.Path, cfg: dict) -> tuple[pathlib.Path, dict]:
+    """基线文件 = `k=v` 多行 ✓（missing / unmarked / unlinked_todo ✓ 只许降 ✗）"""
+    bp = root / cfg["baseline"]
+    bl: dict[str, int] = {}
+    if bp.is_file():
+        for ln in bp.read_text(encoding="utf-8").split("\n"):
+            kv = ln.split("=", 1)
+            if len(kv) == 2 and kv[1].strip().isdigit():
+                bl[kv[0].strip()] = int(kv[1].strip())
+    return bp, bl
+
+
+def cmd_markers(root: pathlib.Path, cfg: dict, coverage_only: bool) -> int:
+    rows = policy_rows(root, cfg)
+    checks = load_checks(root, cfg)
+    if coverage_only:
+        mk = cfg["markers"]
+        # ① ✅ 行必须有判据（否则「假绿灯」✗）
+        okr = [r for r in rows if "✅" in r[2]]
+        missing = [r for r in okr if not any(c.get("row", "\0") in r[2] for c in checks)]
+        # ② 无标记的政策行 = 未定 ✗（fail-closed ✓）+ 当前图里的政策节点
+        unmarked = [r for r in rows if not any(m in r[2] for m in mk)]
+        if cfg["diagrams"]:                       # 约定：diagrams[0] = **当前版**图 ✓（冻结历史快照不参与 ✗）
+            cur = cfg["diagrams"][0]
+            blk = mermaid_block(root / cur["source"], int(cur["block"])) or ""
+            unmarked += [(cur["file"], 0, ln) for ln in blk.split("\n")
+                         if any(k in ln for k in ("政策", "未实现", "待改")) and not any(m in ln for m in mk)]
+        # ③ `⏳` 必须指到待改点（§4 / #N ✓）否则只是个孤零零的符号 ✗
+        unlinked: list[tuple[str, int, str]] = []
+        for f in ledger_files(root, cfg):
+            for i, ln in enumerate(f.read_text(encoding="utf-8").split("\n"), 1):
+                if "⏳" in ln and not ln.startswith("|") and not re.search(r"§4|待改点|#\d+", ln):
+                    unlinked.append((str(f.relative_to(root)), i, ln))
+        cur_v = {"missing": len(missing), "unmarked": len(unmarked), "unlinked_todo": len(unlinked)}
+        bp, base = _baseline(root, cfg)
+        if not base:                              # bootstrap：首跑写当前值 ✓（之后只许降 ✗）
+            bp.parent.mkdir(parents=True, exist_ok=True)
+            bp.write_text("# markdown-ledger ratchet 基线（只许降 ✗ 禁止调高 ✗）\n"
+                          + "".join(f"{k}={v}\n" for k, v in cur_v.items()), encoding="utf-8")
+            print(f"[cov] 首跑已写基线 ✓ missing={cur_v['missing']} unmarked={cur_v['unmarked']} unlinked_todo={cur_v['unlinked_todo']}")
+            return 0
+        bad: list[str] = []
+        for k, v in cur_v.items():
+            b = base.get(k, 0)                    # 基线缺键 = 0 ✓（严格 ✗）
+            print(f"[cov] {k}: {v} ≤ {b} {'✓' if v <= b else '❌ 新增'}")
+            if v > b:
+                bad.append(k)
+        offenders = {"missing": missing, "unmarked": unmarked, "unlinked_todo": unlinked}
+        for k in bad:
+            for f, i, ln in offenders[k][:5]:
+                print(f"      · {f}{':' + str(i) if i else ''}: {ln.strip()[:60]}")
+        if "missing" in bad:
+            print(f"      → 给该 ✅ 行在 {cfg['checks_file']} 加判据（row=该行唯一子串 ✓）或 mode=manual ✓")
+        if "unmarked" in bad:
+            print("      → 补 ✅/⏳/❓（无标记 = 视为未定 ✗）")
+        if "unlinked_todo" in bad:
+            print("      → 补 `§4-#N` 指向待改点 ✓")
+        return 0 if not bad else 1
+    auto = [c for c in checks if c.get("mode", "auto") == "auto"]
+    fails = 0
+    for c in auto:
+        r = subprocess.run(c["cmd"], shell=True, cwd=str(root), capture_output=True, text=True, timeout=900)
+        if r.returncode == 0:
+            print(f"  ✓ {c['desc']}")
+        else:
+            fails += 1
+            print(f"  ✗ {c['desc']} —— {' | '.join((r.stdout or r.stderr).strip().split(chr(10))[-3:])[:140]}")
+    print(f"── 判据 {len(auto) - fails}/{len(auto)} 通过" + (f" · 人工项 {len(checks) - len(auto)}（未自动验证 ✗）" if len(checks) > len(auto) else ""))
+    return 0 if fails == 0 else 1
+
+
+# ── ③ diagrams：图源 ↔ .mmd 逐字 ──
+def cmd_diagrams(root: pathlib.Path, cfg: dict) -> int:
+    maps = cfg["diagrams"]
+    if not maps:
+        print("· 未配置 diagrams 映射 → 跳过 ✗（配置格式见 SKILL.md §3）")
+        return 0
+    bad = 0
+    for m in maps:
+        src = root / m["source"]
+        tgt = root / m["file"]
+        want = mermaid_block(src, int(m["block"]))
+        if want is None:
+            print(f"  ✗ {m['source']} 第 {m['block']} 个 mermaid 块不存在 ✗")
+            bad += 1
+            continue
+        if not tgt.is_file():
+            print(f"  ✗ 产物缺失: {m['file']} ✗（跑渲染脚本 ✓）")
+            bad += 1
+            continue
+        same = want.rstrip("\n") == tgt.read_text(encoding="utf-8").rstrip("\n")
+        print(f"  {'✓' if same else '✗'} {m['file']} ↔ {m['source']}#{m['block']}" + ("" if same else "  ← 漂移 ✗ 改图必改源 ✓"))
+        bad += 0 if same else 1
+    print(f"── 图源比对：{len(maps) - bad}/{len(maps)} 一致")
+    return 0 if bad == 0 else 1
+
+
+# ── ⑨ init / doctor / uninstall（分享给别人时的一键安装 ✓）──
+BEGIN = "# >>> markdown-ledger-diagrams（由 init 生成 ✓ 删掉本段即卸载 ✓）"
+END = "# <<< markdown-ledger-diagrams"
+
+
+def hook_dir(root: pathlib.Path) -> pathlib.Path:
+    """装到**生效**的那个钩子目录 ✓（core.hooksPath 设了就不能写 .git/hooks ✗ 那里根本不会跑 ✗）"""
+    try:
+        r = subprocess.run(["git", "config", "core.hooksPath"], cwd=root, capture_output=True, text=True, timeout=10)
+        p = r.stdout.strip()
+    except Exception:  # noqa: BLE001
+        p = ""
+    if p:
+        hp = pathlib.Path(p)
+        return hp if hp.is_absolute() else root / hp
+    return root / ".git" / "hooks"
+
+
+def _install_hook(path: pathlib.Path, body: list[str], dry: bool) -> str:
+    """幂等 ✓ 备份 ✓ **插在最后一个 exit 之前**（本项目 pre-commit 末行是 `exit 0` ✗ 追加到末尾=永不执行 ✗）"""
+    block = [BEGIN] + body + [END]
+    if path.is_file():
+        txt = path.read_text(encoding="utf-8", errors="ignore")
+        if "markdown_ledger_diagrams.py" in txt:
+            return f"· {path.name}: 已含本 skill 调用 ✓ 跳过（幂等 ✓）"
+        lines = txt.rstrip("\n").split("\n")
+        last_exit = max((i for i, ln in enumerate(lines) if re.match(r"\s*exit\b", ln)), default=None)
+        at = last_exit if last_exit is not None else len(lines)
+        new = lines[:at] + [""] + block + [""] + lines[at:]
+        how = f"插在第 {at + 1} 行（最后一个 exit 之前 ✓）"
+        if not dry:
+            path.with_suffix(path.suffix + ".bak").write_text(txt, encoding="utf-8")
+            path.write_text("\n".join(new) + "\n", encoding="utf-8")
+            path.chmod(0o755)
+        return f"✓ {path.name}: 追加 ✓ {how}（已备份 .bak ✓ chmod +x ✓）"
+    if not dry:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("#!/usr/bin/env bash\n" + "\n".join(block) + "\n", encoding="utf-8")
+        path.chmod(0o755)
+    return f"✓ {path.name}: **新建** ✓（含 shebang + chmod +x ✓）"
+
+
+def cmd_init(root: pathlib.Path, cfg: dict, dry: bool) -> int:
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode != 0:
+        print("✗ 不是 git 仓库 → 声明制用不了 ✗（其他检查仍可跑 ✓）", file=sys.stderr)
+        return 1
+    hd = hook_dir(root)
+    sk = pathlib.Path(__file__).resolve()
+    print(f"[init] 钩子目录 = {hd}{'（core.hooksPath ✓）' if hd != root / '.git' / 'hooks' else ''}")
+    print(" " + _install_hook(hd / "commit-msg", [f'python3 "{sk}" sync "$1" || exit 1'], dry))
+    print(" " + _install_hook(hd / "pre-commit",
+                             [f'python3 "{sk}" diagrams || exit 1',
+                              f'python3 "{sk}" markers --coverage || exit 1'], dry))
+    # ── pi 扩展：**只装项目级** ✓ 绝不写 ~/.pi/agent/extensions/ ✗（2026-10-19 用户明确 ✗）──
+    ext_src = sk.parent.parent / "pi-extension"
+    ext_dir = root / ".pi" / "extensions"
+    if (root / ".pi").is_dir() and ext_src.is_dir():
+        for fn in ("ledger-nudge.ts", "ledger-nudge-logic.mjs", "ledger-nudge.test.mjs"):
+            src_f, dst = ext_src / fn, ext_dir / fn
+            if not src_f.is_file():
+                continue
+            if dst.is_file() and dst.read_bytes() == src_f.read_bytes():
+                print(f"· .pi/extensions/{fn}: 已是最新 ✓ 跳过")
+                continue
+            if not dry:
+                ext_dir.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(src_f.read_bytes())
+            print(f"✓ .pi/extensions/{fn}: 已安装 ✓（**项目级** ✓）")
+        print("  ⚠️ 扩展**只装本项目** ✓ —— 绝不写 ~/.pi/agent/extensions/ ✗（全局化会波及所有项目 ✗）")
+        print("  ⚠️ 装完需 **reload pi** 才生效 ✗（新扩展不重载不加载 ✓）")
+    else:
+        print("· 未装 pi 扩展 ✗（本项目没有 .pi/ → 不是 pi 项目 ✓ 不需要 ✓；其它 Agent 靠钩子+status ✓）")
+    cfgp = root / CFG_REL
+    if cfgp.is_file():
+        print(f"· {CFG_REL}: 已存在 ✓ 未动 ✗")
+    else:
+        found = sorted(root.glob(".agents/notes/*-DECISIONS.md"))
+        CODE_CANDIDATES = ["backend/app/", "frontend/", "src/", "app/", "lib/", "packages/", "server/", "client/"]
+        detected = [c for c in CODE_CANDIDATES if (root / c).exists()]
+        if found:
+            if not dry:
+                cfgp.parent.mkdir(parents=True, exist_ok=True)
+                cfgp.write_text(json.dumps({
+                    "_comment": "由 init 生成 ✓ 图源映射 diagrams 需手工填（机器猜不出你的图 ✗）；code_paths 只做了启发式探测 ✗ 请核一遍 ✓",
+                    "ledger": [str(f.relative_to(root)) for f in found],
+                    "diagrams": [],
+                    "code_paths": detected,
+                    "checks_file": DEFAULTS["checks_file"],
+                    "baseline": DEFAULTS["baseline"],
+                }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(f"✓ {CFG_REL}: 已根据检测到的 {len(found)} 份台账生成 ✓（diagrams 留空待填 ✗）")
+            print(f"  code_paths 探测到 {len(detected)} 个: {detected if detected else '无 ✗'}")
+        else:
+            print(f"· {CFG_REL}: 未生成 ✗（没找到 .agents/notes/*-DECISIONS.md → 不瞎猜 ✓）")
+        if found and not detected:
+            print("  ⚠️ code_paths 为空 ✗ → 声明制会**永远放行** ✗（write 代码不会报 ✗）→ 必须手填你的源码目录 ✓")
+    rows = policy_rows(root, cfg)
+    if not rows:
+        print("· 基线未建 ✗（台账里 0 条政策行 ✓ 写了台账后第一次跑 markers --coverage 会自动建 ✓）")
+        print("  ⚠️ 不能在这里先写个 0/0/0 的基线 ✗ —— 那会让你写完台账后**首次提交就被打回** ✗（2026-10-19 实测踩到 ✓）")
+    elif not dry:
+        r = subprocess.run([sys.executable, str(sk), "markers", "--coverage"], cwd=str(root), capture_output=True, text=True, timeout=300)
+        for ln in (r.stdout or "").strip().split("\n")[-3:]:
+            print(" " + ln)
+    print("\n── 下一步 ──")
+    print("  ① 写台账（SKILL.md §L 有模板 ✓）② 每条政策行带 ✅/⏳/❓ ✓ ③ 跑 doctor 验 ✓")
+    print("  ⚠️ 台账里 **0 条政策行** = 永远绿 ✗（门禁只保护你写下的政策 ✓ 不替你想政策 ✗）")
+    return 0
+
+
+def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
+    hd = hook_dir(root)
+    fails: list[str] = []
+
+    def chk(ok: bool, label: str, hint: str = "") -> None:
+        print(f"  {'✓' if ok else '✗'} {label}" + ("" if ok else f"  → {hint}"))
+        if not ok:
+            fails.append(label)
+
+    if subprocess.run(["git", "rev-parse", "--git-dir"], cwd=root, capture_output=True).returncode != 0:
+        print("✗ 不是 git 仓库 → 声明制无法使用 ✗")
+        return 1
+    chk((root / CFG_REL).is_file(), f"① 配置 {CFG_REL} 存在", "跑 init ✓ 或手建（可零配置 ✓）")
+    for name, needles in (("commit-msg", "sync"), ("pre-commit", "markers")):
+        p = hd / name
+        has = p.is_file() and "markdown_ledger_diagrams.py" in p.read_text(encoding="utf-8", errors="ignore") \
+            and needles in p.read_text(encoding="utf-8", errors="ignore")
+        chk(has, f"{'②' if name == 'commit-msg' else '③'} {name} 调本 skill", f"跑 init ✓（或手工追加到 {p}）")
+        if p.is_file():
+            chk(bool(p.stat().st_mode & 0o111), f"   {name} 可执行位", "chmod +x ✗（漏了=静默不跑 ✗）")
+    chk((root / cfg["baseline"]).is_file(), "④ ratchet 基线存在", "跑一次 markers --coverage 自动建 ✓")
+    maps = cfg["diagrams"]
+    missing = [m["file"] for m in maps if not (root / m["file"]).is_file()] if maps else []
+    chk(not missing, f"⑤ 图源映射（{len(maps)} 条 ✓）", f"缺产物: {missing[:2]}" if missing else "")
+    chk(bool(cfg["code_paths"]), "⑥ code_paths 非空（否则声明制永远放行 ✗）", "在配置里填你的源码目录 ✓ 如 src/ ✓")
+    print("\n" + ("✓ 全部就绪 ✓ → 现在跑 markers --coverage / diagrams 做真检查 ✓" if not fails
+                  else f"✗ {len(fails)} 项待办 → 跑 init 可一键补齐 ✓（只读体检 ✓ 本命令不写文件 ✗）"))
+    return 0 if not fails else 1
+
+
+def cmd_uninstall(root: pathlib.Path) -> int:
+    hd = hook_dir(root)
+    for name in ("commit-msg", "pre-commit"):
+        p = hd / name
+        if not p.is_file():
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        keep, skip = [], False
+        for ln in txt.split("\n"):
+            if ln.strip() == BEGIN.strip():
+                skip = True
+                continue
+            if ln.strip() == END.strip():
+                skip = False
+                continue
+            if not skip:
+                keep.append(ln)
+        p.write_text("\n".join(keep).rstrip("\n") + "\n", encoding="utf-8")
+        print(f"✓ {name}: 已移除本 skill 段落 ✓（其余部分未动 ✓）")
+    print("· 若要彻底删除：再删 skill 目录 + " + CFG_REL + " ✓")
+    return 0
+
+
+# ── ⑩ status：开发中途随时评估（不必等到 commit ✗）──
+def cmd_status(root: pathlib.Path, cfg: dict, strict: bool) -> int:
+    r = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True)
+    files = [ln[3:].strip().split(" -> ")[-1] for ln in (r.stdout or "").split("\n") if ln.strip()]
+    code, ledged, other = [], [], []
+    for f in files:
+        if any(f.startswith(p) or fnmatch.fnmatch(f, p) for p in cfg["code_paths"]):
+            code.append(f)
+        elif f.startswith(".agents/notes/") or f.startswith("docs/diagrams/") or f == CFG_REL:
+            ledged.append(f)
+        else:
+            other.append(f)
+    rows = policy_rows(root, cfg)
+    cnt = {m: sum(m in x[2] for x in rows) for m in cfg["markers"]}
+    _bp, base = _baseline(root, cfg)
+    unmarked = sum(1 for x in rows if not any(m in x[2] for m in cfg["markers"]))
+    todo = cnt.get("⏳", 0)
+    print("自上次提交起（工作区 + 暂存区）：")
+    print(f"  代码           {len(code)} 个文件" + (f"   {', '.join(code[:4])}{' …' if len(code) > 4 else ''}" if code else " ✓"))
+    print(f"  台账/图        {'已动 ✓ ' + ', '.join(ledged[:3]) if ledged else '未动 ✗'}")
+    if other:
+        print(f"  其它（不计）   {len(other)} 个文件 ✓")
+    print(f"台账政策行（不含命名表/文案清单等豁免节 ✓）  ✅{cnt.get('✅',0)} ⏳{cnt.get('⏳',0)} ❓{cnt.get('❓',0)} ｜ 无标记 {unmarked}（基线 {base.get('unmarked', 0)} ✓）｜ 其中 ⏳ {todo} 条")
+    if not code:
+        verdict = "✓ 不动代码 → 无需声明"
+        bad = False
+    elif ledged:
+        verdict = "✓ 同批动了台账/图 → 放行路径"
+        bad = False
+    else:
+        verdict = "✗ 动了代码但台账/图未动 → 要么同批改台账 ✓，要么提交写 Policy-No-Change: <理由> ✓"
+        bad = True
+    print("\n→ " + verdict)
+    if bad:
+        print("  （本命令只评估不拦 ✗；真正拦在 commit-msg ✓。提前知道可避免返工 ✓）")
+    return 1 if (bad and strict) else 0
+
+
+def selftest(root: pathlib.Path) -> int:
+    import tempfile
+    fails = 0
+
+    def t(ok: bool, label: str):
+        nonlocal fails
+        print(("  ✓ " if ok else "  ✗ ") + label)
+        fails += 0 if ok else 1
+
+    # ① mermaid 抽取：与项目 render 脚本同义 ✓（含「不是 ```mermaid 开头不算 ✓」与「第二个块 ✓」）
+    with tempfile.TemporaryDirectory() as d:
+        p = pathlib.Path(d) / "a.md"
+        p.write_text("前言\n```mermaid\nA-->B\n```\n中间\n```mermaid\nC-->D\n```\n尾巴\n", encoding="utf-8")
+        t(mermaid_block(p, 1) == "A-->B", "抽取第 1 个 mermaid 块 ✓")
+        t(mermaid_block(p, 2) == "C-->D", "抽取第 2 个 mermaid 块 ✓")
+        t(mermaid_block(p, 3) is None, "不存在的块 → None ✓")
+        t(mermaid_block(p, 1) != "C-->D", "不会把第 2 块当第 1 块 ✓")
+    # ② 政策行正则
+    t(bool(re.match(DEFAULTS["row_re"], "| 3 | ✅ 已实现 |")), "识别政策表行 ✓")
+    t(not re.match(DEFAULTS["row_re"], "普通段落 ✅"), "普通段落不算政策行 ✓")
+    # ③ Policy-No-Change
+    t(bool(re.search(r"(?im)^\s*Policy-No-Change:\s*\S", "x\n\nPolicy-No-Change: 纯样式")), "认声明 ✓")
+    t(not re.search(r"(?im)^\s*Policy-No-Change:\s*\S", "Policy-No-Change:   "), "空理由不算 ✓")
+    # ④ 代码/文档判定
+    t(any("backend/app/x.py".startswith(p) for p in DEFAULTS["code_paths"]), "识别代码路径 ✓")
+    t(not any(".agents/specs/x.md".startswith(p) for p in DEFAULTS["code_paths"]), "纯文档不算代码 ✓")
+    # ⑤ 标记判定 / ⏳ 引用（内联正则 ✓ 与 cmd_markers 同源 ✓）
+    t(not any(m in "| 3 | 政策甲 |" for m in DEFAULTS["markers"]), "无标记的政策行可识别 ✓")
+    t(bool(re.search(r"§4|待改点|#\d+", "⏳ 见 §4-#7")), "⏳ 带待改点引用 ✓")
+    t(not re.search(r"§4|待改点|#\d+", "⏳ 还没落地"), "⏳ 无引用 → 可识别为孤立 ✗")
+    # ⑦ status 的判定（纯逻辑 ✓）
+    t(len([f for f in ["backend/app/x.py", "frontend/a.js"] if any(f.startswith(p) for p in DEFAULTS["code_paths"])]) == 2, "status: 识别代码文件 ✓")
+    t(not any(".agents/notes/x.md".startswith(p) for p in DEFAULTS["code_paths"]), "status: 台账不算代码 ✓")
+    # ⑧ 本机台账可读（装了 skill 的项目 ✓）
+    rows = policy_rows(root, DEFAULTS)
+    t(isinstance(rows, list), f"policy_rows 可运行（读到 {len(rows)} 行 ✓）")
+    print(f"── 自测：{15 - fails}/15 通过")
+    return 0 if fails == 0 else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="markdown-ledger-diagrams（Markdown 台账 + mermaid 图源）")
+    sub = ap.add_subparsers(dest="cmd")
+    def _add_cfg(p):                      # ✓ 让 `--config` 子命令前/后都能用 ✓（argparse 默认只认前 ✓）
+        p.add_argument("--config", default=None)
+    s = sub.add_parser("sync")
+    _add_cfg(s)
+    s.add_argument("msg_file", nargs="?", default=None)
+    m = sub.add_parser("markers")
+    _add_cfg(m)
+    m.add_argument("--coverage", action="store_true")
+    _add_cfg(sub.add_parser("diagrams"))
+    i = sub.add_parser("init")
+    _add_cfg(i)
+    i.add_argument("--dry-run", action="store_true")
+    _add_cfg(sub.add_parser("doctor"))
+    st = sub.add_parser("status")
+    _add_cfg(st)
+    st.add_argument("--strict", action="store_true")
+    sub.add_parser("uninstall")
+    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--config", default=None)
+    a = ap.parse_args()
+    root = project_root()
+    if a.selftest:
+        return selftest(root)
+    cfg = load_cfg(root, a.config)
+    if a.cmd == "sync":
+        return cmd_sync(root, cfg, a.msg_file)
+    if a.cmd == "markers":
+        return cmd_markers(root, cfg, a.coverage)
+    if a.cmd == "diagrams":
+        return cmd_diagrams(root, cfg)
+    if a.cmd == "init":
+        return cmd_init(root, cfg, a.dry_run)
+    if a.cmd == "doctor":
+        return cmd_doctor(root, cfg)
+    if a.cmd == "status":
+        return cmd_status(root, cfg, a.strict)
+    if a.cmd == "uninstall":
+        return cmd_uninstall(root)
+    ap.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
