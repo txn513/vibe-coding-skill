@@ -12,9 +12,14 @@ SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 TEMPLATE_PATH = os.path.join(SKILL_DIR, "templates", "agents-phase-gates.md")
 
 
-def _parse_sections(text: str) -> dict[str, str]:
-    """Parse markdown into sections keyed by heading."""
-    sections: dict[str, str] = {}
+def _parse_sections(text: str) -> list[tuple[str, str]]:
+    """Parse markdown into ordered ``(heading, content)`` pairs.
+
+    A list is used instead of a dict so that section order is preserved and
+    duplicate headings are not silently collapsed. The preamble before the
+    first heading is keyed as ``__header__``.
+    """
+    sections: list[tuple[str, str]] = []
     current_heading = "__header__"
     current_lines: list[str] = []
 
@@ -23,7 +28,7 @@ def _parse_sections(text: str) -> dict[str, str]:
         if heading_match:
             # Save previous section
             if current_lines:
-                sections[current_heading] = "".join(current_lines).rstrip("\n")
+                sections.append((current_heading, "".join(current_lines).rstrip("\n")))
             current_heading = heading_match.group(2).strip()
             current_lines = [line]
         else:
@@ -31,9 +36,38 @@ def _parse_sections(text: str) -> dict[str, str]:
 
     # Save last section
     if current_lines:
-        sections[current_heading] = "".join(current_lines).rstrip("\n")
+        sections.append((current_heading, "".join(current_lines).rstrip("\n")))
 
     return sections
+
+
+def _display_heading(heading: str) -> str:
+    return "文件头" if heading == "__header__" else heading
+
+
+def _join_sections(sections: list[tuple[str, str]], trailing_newline: bool) -> str:
+    text = "\n\n".join(content for _, content in sections)
+    if trailing_newline:
+        text += "\n"
+    return text
+
+
+def _insertion_index(
+    result: list[tuple[str, str]], heading: str, template_rank: dict[str, int]
+) -> int:
+    """Return where a missing template section should be inserted.
+
+    Places it immediately after the last already-present section that precedes
+    it in template order, so a new governance section lands next to its
+    neighbours instead of being appended after unrelated user content.
+    """
+    target = template_rank[heading]
+    position = 0
+    for index, (existing_heading, _) in enumerate(result):
+        rank = template_rank.get(existing_heading)
+        if rank is not None and rank < target:
+            position = index + 1
+    return position
 
 
 def _is_placeholder_content(text: str) -> bool:
@@ -51,54 +85,62 @@ def _is_placeholder_content(text: str) -> bool:
 def merge_agents(existing_text: str, template_text: str) -> tuple[str, list[str]]:
     """Merge existing AGENTS.md with template, preserving user content.
 
-    Strategy:
-    - Section exists in both -> keep existing (user may have edited it)
-    - Section only in template -> append (new section from template)
-    - Section only in existing -> keep (user custom section)
-    - Existing section is placeholder-only -> replace with template
+    Strategy (order-preserving, idempotent):
+    - Existing sections keep their original position and content.
+    - Existing section that is placeholder-only -> replaced by template content.
+    - Template section missing from existing -> inserted near its template
+      neighbours.
+    - Existing sections the template does not know about -> left untouched.
+
+    When nothing needs to change the original text is returned byte-for-byte,
+    so a no-op upgrade never rewrites the file (no reorder churn).
     """
-    existing = _parse_sections(existing_text)
-    template = _parse_sections(template_text)
+    existing_sections = _parse_sections(existing_text)
+    template_sections = _parse_sections(template_text)
+
+    template_content = {heading: content for heading, content in template_sections}
+    template_rank: dict[str, int] = {}
+    for index, (heading, _) in enumerate(template_sections):
+        template_rank.setdefault(heading, index)
+    existing_headings = {heading for heading, _ in existing_sections}
 
     changes: list[str] = []
-    result_sections: list[str] = []
+    result: list[tuple[str, str]] = []
+    replaced = False
 
-    # Track which existing sections we've processed
-    processed: set[str] = set()
-
-    # First pass: iterate template sections in order
-    for heading, tmpl_content in template.items():
-        if heading == "__header__":
-            if "__header__" in existing:
-                result_sections.append(existing["__header__"])
-                changes.append(f"保留: 文件头")
-            else:
-                result_sections.append(tmpl_content)
-                changes.append(f"新增: 文件头")
-            processed.add("__header__")
-        elif heading in existing:
-            # Section exists in both
-            if _is_placeholder_content(existing[heading]) and not _is_placeholder_content(tmpl_content):
-                # Existing is still placeholder -> replace with template
-                result_sections.append(tmpl_content)
-                changes.append(f"替换: {heading} (原内容仍是占位符)")
-            else:
-                # Keep existing user content
-                result_sections.append(existing[heading])
-                changes.append(f"保留: {heading}")
-            processed.add(heading)
+    # Pass 1: keep the existing file's order; only swap placeholder-only sections.
+    for heading, content in existing_sections:
+        tmpl_content = template_content.get(heading)
+        if (
+            tmpl_content is not None
+            and _is_placeholder_content(content)
+            and not _is_placeholder_content(tmpl_content)
+        ):
+            result.append((heading, tmpl_content))
+            replaced = True
+            changes.append(f"替换: {_display_heading(heading)} (原内容仍是占位符)")
         else:
-            # New section from template
-            result_sections.append(tmpl_content)
-            changes.append(f"新增: {heading}")
+            result.append((heading, content))
+            if tmpl_content is not None:
+                changes.append(f"保留: {_display_heading(heading)}")
+            else:
+                changes.append(f"保留自定义: {_display_heading(heading)}")
 
-    # Second pass: find sections in existing that are not in template
-    for heading, content in existing.items():
-        if heading not in processed:
-            result_sections.append(content)
-            changes.append(f"保留自定义: {heading}")
+    # Pass 2: insert template sections that the existing file is missing.
+    inserted = False
+    for heading, tmpl_content in template_sections:
+        if heading in existing_headings:
+            continue
+        position = _insertion_index(result, heading, template_rank)
+        result.insert(position, (heading, tmpl_content))
+        inserted = True
+        changes.append(f"新增: {_display_heading(heading)}")
 
-    return "\n\n".join(result_sections), changes
+    if not replaced and not inserted:
+        # Nothing changed: return the original text byte-for-byte (no churn).
+        return existing_text, changes
+
+    return _join_sections(result, existing_text.endswith("\n")), changes
 
 def _inject_mandatory_section(existing_text: str, template_text: str) -> tuple[str, list[str]]:
     """Inject AGENT-MANDATORY section if missing from existing AGENTS.md.

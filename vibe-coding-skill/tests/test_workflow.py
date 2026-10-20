@@ -16555,6 +16555,85 @@ class UpgradeAgentsTests(unittest.TestCase):
         merged, changes = upgrade_agents.merge_agents(existing, template)
         self.assertIn("## Custom", merged)
 
+    def test_merge_is_byte_identical_when_nothing_changes(self) -> None:
+        """A no-op upgrade must not rewrite the file (no reorder churn)."""
+        from scripts import upgrade_agents
+        existing = (
+            "# Title\n\nintro line\n\n"
+            "## A\nuser a\n\n"
+            "## Custom\nmy custom block\n\n"
+            "## B\nuser b\n"
+        )
+        template = "## A\ntmpl a\n\n## B\ntmpl b\n"
+        merged, changes = upgrade_agents.merge_agents(existing, template)
+        self.assertEqual(merged, existing)
+
+    def test_merge_keeps_custom_section_in_place(self) -> None:
+        """Custom sections keep their original position instead of moving to the end."""
+        from scripts import upgrade_agents
+        existing = "# Title\n\n## A\na\n\n## Custom\nc\n\n## B\nb\n"
+        template = "## A\ntmpl a\n\n## B\ntmpl b\n"
+        merged, changes = upgrade_agents.merge_agents(existing, template)
+        self.assertLess(merged.index("## Custom"), merged.index("## B"))
+        self.assertLess(merged.index("## A"), merged.index("## Custom"))
+
+    def test_merge_inserts_new_section_between_template_neighbours(self) -> None:
+        from scripts import upgrade_agents
+        existing = "# Title\n\n## A\na\n\n## C\nc\n\n## Custom\nz\n"
+        template = "## A\nA\n\n## B\nB\n\n## C\nC\n"
+        merged, changes = upgrade_agents.merge_agents(existing, template)
+        self.assertLess(merged.index("## A"), merged.index("## B"))
+        self.assertLess(merged.index("## B"), merged.index("## C"))
+        self.assertIn("## Custom", merged)
+
+    def test_merge_preserves_duplicate_headings(self) -> None:
+        """Two sections sharing a heading must both survive the merge."""
+        from scripts import upgrade_agents
+        existing = "## A\nfirst\n\n## A\nsecond\n"
+        template = "## A\ntmpl\n"
+        merged, changes = upgrade_agents.merge_agents(existing, template)
+        self.assertIn("first", merged)
+        self.assertIn("second", merged)
+
+    def test_merge_preserves_trailing_newline(self) -> None:
+        from scripts import upgrade_agents
+        existing = "## A\na\n\n## C\nc\n"
+        template = "## A\nA\n\n## B\nB\n\n## C\nC\n"
+        merged, changes = upgrade_agents.merge_agents(existing, template)
+        self.assertTrue(merged.endswith("\n"))
+        self.assertIn("## B", merged)
+
+    def test_upgrade_agents_leaves_current_file_untouched(self) -> None:
+        """End-to-end guard: an AGENTS.md that already covers the template is not rewritten."""
+        import upgrade_agents
+        template_text = Path(upgrade_agents.TEMPLATE_PATH).read_text(encoding="utf-8")
+        sections = upgrade_agents._parse_sections(template_text)
+
+        pieces = ["# Project\n\n<!-- AGENT-MANDATORY-FIRST-ACTION -->\n\nintro"]
+        for index, (heading, content) in enumerate(sections):
+            pieces.append(content)
+            if index == 1:
+                pieces.append("## 项目自定义：场景触发表\n\n| 场景 | 动作 |\n|---|---|\n| 测试失败 | 先跑 diagnose |")
+        existing = "\n\n".join(pieces) + "\n"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            agents_path = Path(tmp) / "AGENTS.md"
+            agents_path.write_text(existing, encoding="utf-8")
+            before = agents_path.read_bytes()
+            rc = upgrade_agents.upgrade_agents(tmp)
+            self.assertEqual(rc, 0)
+            self.assertEqual(agents_path.read_bytes(), before)
+
+    def test_upgrade_agents_still_retrofits_mandatory_section(self) -> None:
+        """The AGENT-MANDATORY retrofit must still fire when the marker is absent."""
+        import upgrade_agents
+        with tempfile.TemporaryDirectory() as tmp:
+            agents_path = Path(tmp) / "AGENTS.md"
+            agents_path.write_text("# Project\n\n## 技术栈\n\n- Python\n", encoding="utf-8")
+            rc = upgrade_agents.upgrade_agents(tmp)
+            self.assertEqual(rc, 0)
+            self.assertIn("<!-- AGENT-MANDATORY", agents_path.read_text(encoding="utf-8"))
+
 
 class SecurityScanTests(unittest.TestCase):
     """Cover OAuth credential-in-URL detection (RFC 6749 §2.3.1)."""
