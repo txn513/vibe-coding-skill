@@ -45,7 +45,7 @@
 | # | 防线 | 机制 | 拦截什么 |
 |---|------|------|----------|
 | 1 | **自律** | 改代码前必停：确认 spec in-progress → 才改代码 | 心理冲动 |
-| 2 | **硬门禁** | pre-commit hook: 业务代码 + 无 in-progress spec → exit 1 | 漏掉自律 |
+| 2 | **硬门禁** | pre-commit hook: 业务代码 + 无**匹配的 spec** → exit 1（`blocked` 也算数；只认 `in-progress` 会逼出「为了提交先把 blocked 改回 in-progress」）| 漏掉自律 |
 | 3 | **事后审计** | retro 必答："spec 是事前指导还是事后编造？" | 绕过门禁 |
 
 ### 事前 spec vs 事后 spec 判断标准

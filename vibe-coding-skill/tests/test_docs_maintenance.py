@@ -245,5 +245,33 @@ class VibeDocsInitCLITests(unittest.TestCase):
         self.assertTrue((self.project / "docs" / "README.md").is_file())
 
 
+class SpecStateGateGuidanceTests(unittest.TestCase):
+    """Guard the spec-state gate guidance shipped to projects.
+
+    2026-10-21: a project's own `pre-commit` hook keyed the gate on
+    "no `in-progress` spec", so a spec marked `blocked` (which its
+    "no dangling in-progress" hygiene rule REQUIRES) became
+    uncommittable — finished code could only be landed by lying the
+    status back to `in-progress`. The Skill's own template taught that
+    wording, so every project re-derived the conflict.
+    """
+
+    def test_template_no_longer_keys_commit_gate_on_in_progress_only(self) -> None:
+        template = (SKILL_DIR / "templates" / "agents.md").read_text(encoding="utf-8")
+        self.assertNotIn("业务代码 + 无 in-progress spec", template)
+        # The 三道防线 row must tell projects that `blocked` counts.
+        gate_row = [
+            line for line in template.splitlines()
+            if "pre-commit hook" in line and "业务代码" in line
+        ]
+        self.assertTrue(gate_row, "三道防线 pre-commit 行不见了")
+        self.assertIn("blocked", gate_row[0])
+
+    def test_skill_md_distinguishes_write_gate_from_commit_gate(self) -> None:
+        skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("Spec-state gates must not conflate", skill)
+        self.assertIn("MUST accept a matching `blocked` spec", skill)
+
+
 if __name__ == "__main__":
     unittest.main()

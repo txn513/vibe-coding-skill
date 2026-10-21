@@ -1076,6 +1076,20 @@ artifacts merely because a template exists.
     first. Projects without `.agents/` (non-vibe projects) are
     automatically skipped. Emergency fixes can bypass via
     `--force` on the `vibe advance` command 
+
+    **Spec-state gates must not conflate "no spec" with "spec not
+    currently in progress"** (2026-10-21, project R-D-63 ⇄ R-D-154
+    conflict). A *write* gate may legitimately require an actively
+    worked spec, but a *commit* gate (typically a project `pre-commit`
+    hook) MUST accept a matching `blocked` spec. Refusing to commit
+    business code that is already written does not un-write it: it only
+    forces the agent to flip `blocked` back to `in-progress` purely to
+    satisfy the gate, which corrupts the status signal and strands
+    finished work in the worktree. Match on "a spec for this work
+    exists and was not abandoned" (`cancelled` / `superseded` are the
+    only hard exclusions), not on a single happy-path status. The
+    `templates/agents.md` 三道防线 table carries the same rule for
+    projects that build their own hook.
 <!-- ENFORCE: id=R53b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit.*--reviewed, action=block_without_review, message=必须先跑 vibe commit (step 1) 看 diff，才能加 --reviewed -->
 
 <!-- ENFORCE: id=R53c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit(?!.*--quick), action=block_governance_batch, message=governance文件>5个时必须分commit或用--quick -->
