@@ -52,6 +52,17 @@ REVIEW_SUMMARY_TEMPLATE = """--review-summary 模板 (per-file + 行号 + 业务
 接受的行号信号: L25 / line 25 / :25 / `code_fragment`
 无行号 → exit 9 (硬门禁, --quick 或 --no-verify 可绕过)
 
+文件名 = 第一个 `:` 之前的内容 (2026-10-21):
+  `app.js: L5053-L5060 修文案` → 文件名 `app.js`, 结论 ` L5053-L5060 修文案` ✓
+  `app.js L5053: 修文案`        → 文件名 `app.js L5053` ✗ (行号混进文件名, 判为缺行号)
+  每条结论里不要塞第二个 `:` 之前的内容以外的说明, 行号必须写在 `:` 之后。
+
+元信息行 (2026-10-21):
+  `Sibling-Bug-Scan` / `业务结论` / `变更文件` / `结论依据` / `同类问题` /
+  `同根因` / `Bypass` 等行**不会被当文件条目**, 但必须**顶格单独一行**:
+  ✅ `Sibling-Bug-Scan: grep -rn '<模式>' src/ → N 处, 已排查/无同类`
+  ❌ `- Sibling-Bug-Scan: ...` (加 `-`/`*` 列表符号会被当文件条目 → 缺行号)
+
 例外: .agents/evidence/ / .agents/plans/ / .agents/reviews/ /
       .agents/changelogs/ / .agents/activity.md 等 vibe 自动生成
       文件不需要行号引用 (Rule 55 排除自动生成文件, 2026-07-10)。
@@ -1627,15 +1638,30 @@ def commit(
         # "- <path>:") are unaffected.
         # Add CJK range (\u4e00-\u9fff) so titles like "变更文件审查结论:"
         # (CJK char directly after "变更文件") are still recognized.
+        # 2026-10-21: tolerate a leading markdown bullet. Agents naturally
+        # write review-summary lines as a list, so the R70 hint line
+        # "Sibling-Bug-Scan: grep ..." frequently arrives as
+        # "- Sibling-Bug-Scan: grep ...". The old `^`-anchored pattern missed
+        # the bullet, the line was classified as a file entry, and the
+        # line-ref gate demanded a line number for a meta line that can never
+        # have one. That produced a two-gate deadlock impression (R70 passes,
+        # R53 blocks on the R70 hint itself). Reproduced with 4 bullet
+        # variants before this fix.
         _NON_FILE_TITLE_PATTERNS = re.compile(
-            r"^(?:"
+            r"^(?:[-*+\u2022]\s*)?"
+            r"(?:"
             r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
             r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling|"
             r"Verify|Review|Bypass|Hotfix"
             r")(?:[\s\u4e00-\u9fff(:：])",
             re.UNICODE | re.IGNORECASE,
         )
-        _SPEC_TITLE_PATTERN = re.compile(r"^spec[:\s]", re.UNICODE | re.IGNORECASE)
+        # 2026-10-21: same bullet tolerance as _NON_FILE_TITLE_PATTERNS above
+        # (sibling-bug scan for the R53 deadlock report). Without it a line
+        # like "- spec: fix-foo" is classified as a file entry.
+        _SPEC_TITLE_PATTERN = re.compile(
+            r"^(?:[-*+\u2022]\s*)?spec[:\s]", re.UNICODE | re.IGNORECASE
+        )
 
         file_parts = []
         for part in re.split(r"[\n;]+", summary_stripped):
@@ -1759,6 +1785,19 @@ def commit(
             print("   请确认你真的重读了 diff 内容，不是只补行号/反引号。")
             print("   review-summary 必须包含基于 diff 观察的业务结论，")
             print("   不能只是形式合规（如 'L25 重命名，语义等价' 但没有真的看每个调用点）")
+            # 2026-10-21: repeat the offending entries at the very END of the
+            # output. The list above is printed mid-message, so agents that
+            # tail the command output never see which line was judged a file
+            # entry — the project burned 6 commit rounds guessing at it.
+            print()
+            print("👉 被判为「文件条目」的行（补行号，或改成不带 `:` 的元信息行）:")
+            for i, p in enumerate(no_line_ref_parts[:3], 1):
+                preview = p[:100] + ("..." if len(p) > 100 else "")
+                print(f"   {i}) {preview}")
+            if len(no_line_ref_parts) > 3:
+                print(f"   ... 还有 {len(no_line_ref_parts) - 3} 条")
+            print("   (元信息行如 Sibling-Bug-Scan/业务结论/变更文件 要顶格单独一行，")
+            print("    别加 `-`/`*` 列表符号，否则会被当文件条目要求行号)")
             print("<!-- vibe:commit_review_gate: active_inspection_advisory -->")
             return 9
 

@@ -7739,6 +7739,76 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertIn("第 1 条缺少行号", out)
         self.assertIn("new.py: 修改逻辑", out)
 
+    def test_bullet_prefixed_meta_line_is_not_a_file_entry(self) -> None:
+        """2026-10-21: `- Sibling-Bug-Scan: ...` must not count as a file entry.
+
+        The R70 gate's own hint line is naturally written as a markdown
+        bullet. Before this fix the bullet defeated the `^`-anchored title
+        whitelist, the line was classified as a file entry, and the R53
+        gate then demanded a line number for a meta line that can never
+        have one — so satisfying R70 appeared to break R53 (the "two-gate
+        deadlock" report). Reproduced live with `-`, `*` and indented forms.
+        """
+        import commit
+        for index, bullet in enumerate(("- ", "* ", "  - ")):
+            with self.subTest(bullet=bullet):
+                (self.project / f"new{index}.py").write_text(
+                    f"x{index}\n", encoding="utf-8",
+                )
+                # A successful commit consumes the step-1 marker; re-arm it.
+                (self.project / ".agents" / ".vibe-review-pending").write_text(
+                    "step1 ok\n", encoding="utf-8",
+                )
+                rc = commit.commit(
+                    str(self.project), ["-m", "fix(foo): patch"],
+                    reviewed=True,
+                    review_summary=(
+                        f"{bullet}Sibling-Bug-Scan: grep -rn pattern src/ → 2 处，无同类\n"
+                        f"new{index}.py: L1 新增内容"
+                    ),
+                )
+                self.assertEqual(rc, 0, f"bullet {bullet!r} must not block")
+
+    def test_missing_line_ref_recap_is_printed_at_tail(self) -> None:
+        """2026-10-21: repeat the offending entries at the very end of output.
+
+        The entry list is printed mid-message, so agents that tail the
+        command output never saw which line was judged a file entry and
+        burned 6 commit rounds guessing at it.
+        """
+        import commit, io, contextlib
+        (self.project / "new.py").write_text("x = 1\n", encoding="utf-8")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.commit(
+                str(self.project), ["-m", "fix(foo): patch"],
+                reviewed=True,
+                review_summary=(
+                    "Sibling-Bug-Scan: grep -rn pattern src/ → 2 处，无同类\n"
+                    "new.py: 缺少行号的结论"
+                ),
+            )
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block, got rc={rc}\n{out[:2000]}")
+        tail = out[-800:]
+        self.assertIn("被判为「文件条目」的行", tail)
+        self.assertIn("new.py: 缺少行号的结论", tail)
+
+    def test_bullet_prefixed_spec_line_is_not_a_file_entry(self) -> None:
+        """Sibling of the bullet fix: `- spec: <name>` is meta, not a file entry."""
+        import commit
+        (self.project / "new.py").write_text("x = 1\n", encoding="utf-8")
+        rc = commit.commit(
+            str(self.project), ["-m", "fix(foo): patch"],
+            reviewed=True,
+            review_summary=(
+                "Sibling-Bug-Scan: grep -rn pattern src/ → 2 处，无同类\n"
+                "- spec: fix-foo\n"
+                "new.py: L1 新增内容"
+            ),
+        )
+        self.assertEqual(rc, 0, "bullet-prefixed spec line must not block")
+
 
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'
