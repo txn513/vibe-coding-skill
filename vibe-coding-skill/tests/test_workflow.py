@@ -15855,6 +15855,154 @@ class EvidenceMissingDigestsDiagnosticTests(unittest.TestCase):
         self.assertIn("--force-overwrite", found)
 
 
+class EvidenceGapReasonsDiagnosticTests(unittest.TestCase):
+    """Cover the 2026-10-21 EVIDENCE-DIGEST-MISMATCH proposal.
+
+    The review gate used to print only the bare line
+    "进入审查前需要当前规格版本的 verify 证据" for ANY evidence
+    failure. A project agent re-recorded the *wrong purpose* four times
+    because nothing named the failing clause. The real gap was "no
+    `verify.md` at all" — the spec was typed `feature`, so its
+    reproduction / fix-regression pair could not stand in for the
+    standard `verify.md` the gate wanted. `_evidence_gap_reasons()` now
+    returns clause-level reasons and `_has_current_evidence()` delegates
+    to it, so the gate and its diagnostic can never disagree.
+    """
+
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.project = Path(self.tempdir.name)
+        init_project.init_project(str(self.project), "web")
+        subprocess.run(["git", "init", "-q"], cwd=str(self.project), check=True)
+
+    def tearDown(self) -> None:
+        self.tempdir.cleanup()
+
+    def _write_spec(self, name: str = "demo", spec_type: str = "feature") -> str:
+        content = (
+            f"# {name}\n\n"
+            "> 状态: in-progress | 创建: 2026-10-21 00:00 UTC | 更新: 2026-10-21 00:00 UTC\n"
+            f"> 类型: {spec_type}\n"
+            "> 风险: medium\n\n"
+            "## 意图\n修复 bug\n\n"
+            "## 验收标准\n"
+            "- AC1 测试通过\n\n"
+            "## 涉及范围\n"
+            "- **修改文件**: src/example.py\n"
+        )
+        (self.project / ".agents" / "specs" / f"{name}.md").write_text(
+            content, encoding="utf-8",
+        )
+        return content
+
+    def _write_standard_verify(
+        self,
+        spec_name: str,
+        spec_content: str,
+        *,
+        spec_digest_value: str | None = None,
+        context_digest_value: str | None = None,
+    ) -> None:
+        from common import spec_digest, project_context_digest
+        digest = spec_digest_value or spec_digest(spec_content)
+        context = context_digest_value or project_context_digest(str(self.project))
+        ev_dir = self.project / ".agents" / "evidence" / spec_name
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / "verify.md").write_text(
+            f"# {spec_name} — verify\n\n"
+            f"> 规格: {spec_name} | 规格摘要: {digest} | 上下文摘要: {context} | 阶段: verify | 结果: passed\n"
+            f"> 用途: standard\n"
+            f"> Actor: lance | Role: builder\n"
+            f"> Command-Digests: N/A\n"
+            f"> Created-At: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n\n"
+            f"AC1 通过\n",
+            encoding="utf-8",
+        )
+
+    def _reasons(self, spec_name: str, spec_content: str) -> list[str]:
+        wf, _ = ensure_workflow(str(self.project))
+        profile = risk_profile(str(self.project), spec_content)
+        return set_status._evidence_gap_reasons(
+            str(self.project), spec_name, spec_content, "verify", profile, wf,
+        )
+
+    def test_happy_path_has_no_reasons(self) -> None:
+        spec_content = self._write_spec("demo")
+        self._write_standard_verify("demo", spec_content)
+        self.assertEqual(self._reasons("demo", spec_content), [])
+        # Boolean view must stay consistent with the reason list.
+        wf, _ = ensure_workflow(str(self.project))
+        profile = risk_profile(str(self.project), spec_content)
+        self.assertTrue(
+            set_status._has_current_evidence(
+                str(self.project), "demo", spec_content, "verify", profile, wf,
+            )
+        )
+
+    def test_missing_standard_verify_names_file_and_purpose_mismatch(self) -> None:
+        """Feature spec with only reproduction / fix-regression evidence:
+        the reason must name the missing `verify.md` AND explain that the
+        bug-only purposes cannot stand in."""
+        spec_content = self._write_spec("demo", spec_type="feature")
+        ev_dir = self.project / ".agents" / "evidence" / "demo"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / "verify-reproduction.md").write_text("x", encoding="utf-8")
+        (ev_dir / "verify-fix-regression.md").write_text("x", encoding="utf-8")
+
+        reasons = self._reasons("demo", spec_content)
+        joined = "\n".join(reasons)
+        self.assertTrue(any("缺少证据文件" in r and "verify.md" in r for r in reasons))
+        self.assertIn("verify-reproduction.md", joined)
+        self.assertIn("verify-fix-regression.md", joined)
+        self.assertIn("用途不匹配", joined)
+
+    def test_spec_digest_mismatch_prints_both_values(self) -> None:
+        spec_content = self._write_spec("demo")
+        self._write_standard_verify(
+            "demo", spec_content, spec_digest_value="deadbeefdeadbeef",
+        )
+        from common import spec_digest
+        reasons = self._reasons("demo", spec_content)
+        joined = "\n".join(reasons)
+        self.assertIn("规格摘要不匹配", joined)
+        self.assertIn(spec_digest(spec_content), joined)
+        self.assertIn("deadbeefdeadbeef", joined)
+
+    def test_context_digest_mismatch_prints_both_values(self) -> None:
+        spec_content = self._write_spec("demo")
+        self._write_standard_verify(
+            "demo", spec_content, context_digest_value="cafebabecafebabe",
+        )
+        from common import project_context_digest
+        reasons = self._reasons("demo", spec_content)
+        joined = "\n".join(reasons)
+        self.assertIn("上下文摘要不匹配", joined)
+        self.assertIn(project_context_digest(str(self.project)), joined)
+        self.assertIn("cafebabecafebabe", joined)
+
+    def test_gate_surfaces_gap_reasons_on_review_advance(self) -> None:
+        """End-to-end: the review gate prints the clause-level reasons,
+        not just the bare header line."""
+        self._write_spec("demo", spec_type="feature")
+        ev_dir = self.project / ".agents" / "evidence" / "demo"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / "verify-reproduction.md").write_text("x", encoding="utf-8")
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = set_status.set_status(
+                str(self.project), "demo", "review",
+                force=False, force_reason="",
+                actor="lance", role="builder",
+                auto_changelog=False,
+            )
+        text = output.getvalue()
+        self.assertIsNone(result)
+        self.assertIn("进入审查前需要当前规格版本的 verify 证据", text)
+        self.assertIn("缺少证据文件", text)
+        self.assertIn("用途不匹配", text)
+
+
 class EvidenceReproductionTraceHintTests(unittest.TestCase):
     """Cover the 2026-07-31 reproduction evidence runtime trace advisory.
 

@@ -277,6 +277,15 @@ def set_status(
                 project_root, spec_name, content, "verify", profile, workflow
             ):
                 print("❌ 进入审查前需要当前规格版本的 verify 证据")
+                # 2026-10-21: name the exact failing clause(s). A bare boolean
+                # sent a project agent through 4+ blind re-records of the
+                # WRONG purpose (it kept re-recording reproduction /
+                # fix-regression while the gate wanted a standard verify.md,
+                # because the spec was typed `feature`).
+                for _gap in _evidence_gap_reasons(
+                    project_root, spec_name, content, "verify", profile, workflow
+                ):
+                    print(f"   - {_gap}")
                 missing_ac = _missing_acceptance_criteria_references(
                     content,
                     _read_evidence(project_root, spec_name, "verify"),
@@ -356,6 +365,10 @@ def set_status(
             project_root, spec_name, content, "release", profile, workflow
         ):
             print("❌ 标记 released 前需要当前规格版本的 release 证据")
+            for _gap in _evidence_gap_reasons(
+                project_root, spec_name, content, "release", profile, workflow
+            ):
+                print(f"   - {_gap}")
             print("   使用 record_evidence.py 记录 passed 或 not-applicable")
             return None
         if new_status == "done":
@@ -373,6 +386,10 @@ def set_status(
                 project_root, spec_name, content, "observe", profile, workflow
             ):
                 print("❌ 标记 done 前需要当前版本的上线观察证据")
+                for _gap in _evidence_gap_reasons(
+                    project_root, spec_name, content, "observe", profile, workflow
+                ):
+                    print(f"   - {_gap}")
                 # 2026-07-12c: same digest-mismatch diagnostic as the
                 # verify path (ab02457) — surface missing Command-Digests
                 # and the --configured retry template so the agent self-
@@ -991,7 +1008,7 @@ def _missing_command_digests(
     return missing, configured
 
 
-def _has_current_evidence(
+def _evidence_gap_reasons(
     project_root: str,
     spec_name: str,
     spec_content: str,
@@ -1001,22 +1018,91 @@ def _has_current_evidence(
     purpose: str = "standard",
     require_current_snapshot: bool = True,
     require_configured_commands: bool = True,
-) -> bool:
+) -> list[str]:
+    """Return why the evidence does NOT satisfy the gate (empty list == OK).
+
+    2026-10-21: this gate used to be a bare boolean, so the review gate could
+    only print "需要当前规格版本的 verify 证据". A project agent re-recorded
+    the *wrong purpose* four times because nothing said which artifact was
+    missing — the real gap was "no `verify.md` at all" (the spec was typed
+    `feature`, so its reproduction / fix-regression files could not stand in),
+    and an AGENTS.md edit had additionally drifted the context digest. The
+    gate and its diagnostic now share one function so they cannot disagree.
+    """
+    reasons: list[str] = []
     evidence_name = phase if purpose == "standard" else f"{phase}-{purpose}"
     evidence_file = os.path.join(
         project_root, ".agents", "evidence", spec_name, f"{evidence_name}.md"
     )
     if not os.path.exists(evidence_file):
-        return False
+        reasons.append(
+            f"缺少证据文件: {os.path.relpath(evidence_file, project_root)}"
+        )
+        evidence_dir = os.path.dirname(evidence_file)
+        siblings: list[str] = []
+        if os.path.isdir(evidence_dir):
+            siblings = sorted(
+                name for name in os.listdir(evidence_dir)
+                if name.startswith(f"{phase}") and name.endswith(".md")
+            )
+        if siblings:
+            reasons.append(
+                f"该 spec 现有的 {phase} 证据: {', '.join(siblings)}"
+                " —— 用途不匹配不会顶替（非 bug spec 需要 standard "
+                f"{phase}.md；reproduction/fix-regression 只对 bug spec 生效）"
+            )
+        else:
+            reasons.append(f"该 spec 还没有任何 {phase} 证据")
+        return reasons
+
     with open(evidence_file, encoding="utf-8") as handle:
         evidence = handle.read()
+
+    if f"规格: {spec_name}" not in evidence:
+        reasons.append(f"证据里的 spec 名不是 {spec_name}")
+
     expected_digest = spec_digest(spec_content)
+    if f"规格摘要: {expected_digest}" not in evidence:
+        found = re.search(r"规格摘要:\s*([0-9a-f]{16})", evidence)
+        reasons.append(
+            f"规格摘要不匹配: 当前 spec = {expected_digest}, "
+            f"证据 = {found.group(1) if found else '缺失'}"
+        )
+
+    if f"阶段: {phase}" not in evidence:
+        reasons.append(f"证据的阶段不是 {phase}")
+
+    if f"用途: {purpose}" not in evidence:
+        found_purpose = re.search(r"用途:\s*(\S+)", evidence)
+        reasons.append(
+            f"用途不匹配: 需要 {purpose}, "
+            f"证据 = {found_purpose.group(1) if found_purpose else '缺失'}"
+        )
+
+    allowed_result = _allowed_result_for_purpose(purpose)
+    if not re.search(
+        rf"\|\s*结果:\s*(?:{allowed_result})\s*$", evidence, re.MULTILINE
+    ):
+        found_result = re.search(r"结果:\s*(\S+)", evidence)
+        reasons.append(
+            f"结果不被接受: {purpose} 只接受 {allowed_result}, "
+            f"证据 = {found_result.group(1) if found_result else '缺失'}"
+        )
+
     expected_context = project_context_digest(project_root)
+    if f"上下文摘要: {expected_context}" not in evidence:
+        found_context = re.search(r"上下文摘要:\s*([0-9a-f]{16})", evidence)
+        reasons.append(
+            f"上下文摘要不匹配: 当前 = {expected_context}, "
+            f"证据 = {found_context.group(1) if found_context else '缺失'}"
+            " —— 改过 AGENTS.md / adopted rules / checklists / workflow 命令"
+            "都会让它失效，重录证据即可"
+        )
+
     git = git_snapshot(project_root)
-    context_ok = f"上下文摘要: {expected_context}" in evidence
-    snapshot_ok = (
-        not require_current_snapshot
-        or f"Snapshot: {git.get('snapshot', 'N/A')}" in evidence
+    if (
+        require_current_snapshot
+        and f"Snapshot: {git.get('snapshot', 'N/A')}" not in evidence
         # 2026-07-12c: accept evidence written within the last 30 min
         # even when current git HEAD differs. Solves the
         # "record evidence → commit → snapshot stale → re-record → loop"
@@ -1024,9 +1110,18 @@ def _has_current_evidence(
         # SHA itself (not the spec / evidence content). Beyond 30 min
         # the gate still rejects — strong consistency is preserved for
         # genuine staleness cases.
-        or _snapshot_recent_enough(evidence, max_age_seconds=1800)
-    )
-    clean_ok = not profile["require_clean_worktree"] or git["worktree"] == "clean"
+        and not _snapshot_recent_enough(evidence, max_age_seconds=1800)
+    ):
+        found_snapshot = re.search(r"Snapshot:\s*(\S+)", evidence)
+        reasons.append(
+            f"Snapshot 过期: 当前 = {git.get('snapshot', 'N/A')}, "
+            f"证据 = {found_snapshot.group(1) if found_snapshot else '缺失'}"
+            "（30 分钟内记录的证据可豁免）"
+        )
+
+    if profile["require_clean_worktree"] and git["worktree"] != "clean":
+        reasons.append(f"工作区不干净: {git['worktree']}（该风险等级要求 clean）")
+
     actor_match = re.search(r"Actor:\s*([^|\n]+)", evidence)
     evidence_actor = actor_match.group(1).strip() if actor_match else ""
     if evidence_actor == "未记录":
@@ -1040,9 +1135,15 @@ def _has_current_evidence(
         "release": "releaser",
         "observe": "observer",
     }[phase]
-    actor_ok = _identity_matches(
+    if not _identity_matches(
         workflow, expected_role, evidence_actor, evidence_role
-    )
+    ):
+        reasons.append(
+            f"身份不匹配: 需要 role={expected_role}, "
+            f"证据 = actor={evidence_actor or '缺失'} "
+            f"role={evidence_role or '缺失'}"
+        )
+
     configured = configured_commands(workflow, phase) if require_configured_commands else []
     expected_commands = {command_digest(command) for command in configured}
     digest_match = re.search(r"^>\s*Command-Digests:\s*(.+)$", evidence, re.MULTILINE)
@@ -1051,24 +1152,44 @@ def _has_current_evidence(
         actual_commands = {
             item.strip() for item in digest_match.group(1).split(",") if item.strip()
         }
-    commands_ok = not expected_commands or expected_commands.issubset(actual_commands)
-    clauses_ok = True
+    if expected_commands and not expected_commands.issubset(actual_commands):
+        missing_commands = sorted(expected_commands - actual_commands)
+        reasons.append(
+            f"Command-Digests 缺少: {', '.join(missing_commands)}"
+            "（用 `--configured` 重录）"
+        )
+
     if phase == "verify" and purpose == "standard":
-        clauses_ok = _verify_evidence_references_acceptance_criteria(
+        missing_ac = _missing_acceptance_criteria_references(
             spec_content, evidence, spec_metadata(spec_content).get("risk", "medium")
         )
-    return bool(
-        f"规格: {spec_name}" in evidence
-        and f"规格摘要: {expected_digest}" in evidence
-        and f"阶段: {phase}" in evidence
-        and f"用途: {purpose}" in evidence
-        and re.search(rf"\|\s*结果:\s*(?:{_allowed_result_for_purpose(purpose)})\s*$", evidence, re.MULTILINE)
-        and context_ok
-        and snapshot_ok
-        and clean_ok
-        and actor_ok
-        and commands_ok
-        and clauses_ok
+        if missing_ac:
+            reasons.append(f"verify 证据缺少验收标准引用: {', '.join(missing_ac)}")
+
+    return reasons
+
+
+def _has_current_evidence(
+    project_root: str,
+    spec_name: str,
+    spec_content: str,
+    phase: str,
+    profile: dict,
+    workflow: dict,
+    purpose: str = "standard",
+    require_current_snapshot: bool = True,
+    require_configured_commands: bool = True,
+) -> bool:
+    return not _evidence_gap_reasons(
+        project_root,
+        spec_name,
+        spec_content,
+        phase,
+        profile,
+        workflow,
+        purpose=purpose,
+        require_current_snapshot=require_current_snapshot,
+        require_configured_commands=require_configured_commands,
     )
 
 
