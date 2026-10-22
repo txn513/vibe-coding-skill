@@ -839,7 +839,24 @@ def _run_git_commit(
     2026-10-15: a failing project pre-commit hook previously surfaced only
     as a bare non-zero exit code in some wrappers. Capture the child output,
     echo it back, and leave a one-line reproduction command on failure.
+
+    2026-10-22: the skill's own failure diagnostic used to go to stderr only.
+    A real project (391-file merge, pre-commit hook that exits non-zero with
+    no output) read the captured output as a *silent* failure: every gate
+    line printed ✅ and the last visible line was "转交 git commit", yet the
+    command returned 1 and nothing landed. Two mechanisms conspired:
+      - tools that capture stdout only never saw the stderr diagnostic;
+      - with merged streams, Python's block-buffered stdout put every gate
+        line AFTER the unbuffered stderr, so the failure reason landed at
+        the *top* of an 800-line dump — the one place nobody re-reads.
+    Flush stdout before the child runs so the gate lines stay ahead of any
+    hook output, and print the skill's own diagnostic to stdout so it is
+    always captured and always in order. Also say explicitly when `git
+    commit` produced no output at all — a silent non-zero hook is itself a
+    smell, not a normal refusal.
     """
+    sys.stdout.flush()
+    sys.stderr.flush()
     completed = subprocess.run(
         argv,
         cwd=cwd,
@@ -857,17 +874,25 @@ def _run_git_commit(
         )
     if completed.returncode != 0:
         hint_path = editmsg_path or _resolve_commit_editmsg_path(cwd)
+        had_output = bool(completed.stdout.strip() or completed.stderr.strip())
         print(
             f"🔴 git commit 被 hook / 环境拒绝 (exit {completed.returncode})。",
-            file=sys.stderr,
         )
-        print("   hook 原始输出已在上方；若未看到原因，运行：", file=sys.stderr)
-        print(f"   git commit -F {hint_path}", file=sys.stderr)
-        print(
-            "   step-1 marker 已保留：修好 review-summary 后直接重跑 step 2，"
-            "不需要再跑 step 1。",
-            file=sys.stderr,
-        )
+        print(f"   argv: {' '.join(argv)}")
+        if had_output:
+            print("   hook 原始输出已在上方。若未看到原因，直接复跑：")
+        else:
+            print(
+                "   ⚠️  git commit 没有任何输出 —— hook 静默退出非 0，或被信号终止。"
+            )
+            print("       正常 hook 会打印原因；静默失败本身就是异常。直接复跑看原始行为：")
+        print(f"   git commit -F {hint_path}")
+        if _read_review_marker(cwd) is not None:
+            print(
+                "   step-1 marker 已保留：修好 hook / review-summary 后直接重跑 step 2，"
+                "不需要再跑 step 1。"
+            )
+        sys.stdout.flush()
     return completed
 
 

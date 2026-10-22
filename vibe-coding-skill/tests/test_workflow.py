@@ -7810,6 +7810,80 @@ class ReviewSummaryGateTests(unittest.TestCase):
         self.assertEqual(rc, 0, "bullet-prefixed spec line must not block")
 
 
+class GitCommitFailureDiagnosticTests(unittest.TestCase):
+    """Cover the 2026-10-22 COMMIT-SILENT-FAILURE proposal.
+
+    `vibe commit` reached "转交 git commit", returned 1, and looked like it
+    printed nothing: the skill's own failure diagnostic went to stderr only,
+    so (a) stdout-only capture dropped it entirely and (b) merged capture
+    buffered it to the *top* of the dump. `_run_git_commit` now flushes
+    stdout before the child and prints its diagnostic to stdout, and it says
+    explicitly when the hook produced no output at all (a silent non-zero
+    hook is itself a smell, not a normal refusal).
+    """
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        subprocess.run(["git", "init", "-q"], cwd=str(self.project), check=True)
+        subprocess.run(
+            ["git", "config", "user.email", "t@e"], cwd=str(self.project), check=True
+        )
+        subprocess.run(
+            ["git", "config", "user.name", "T"], cwd=str(self.project), check=True
+        )
+        (self.project / "a.txt").write_text("hi\n", encoding="utf-8")
+        subprocess.run(["git", "add", "-A"], cwd=str(self.project), check=True)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _install_hook(self, body: str) -> None:
+        hook = self.project / ".git" / "hooks" / "pre-commit"
+        hook.write_text(body, encoding="utf-8")
+        hook.chmod(0o755)
+
+    def _run_commit(self):
+        import commit
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            completed = commit._run_git_commit(
+                ["git", "commit", "-m", "x"],
+                str(self.project),
+                {**os.environ, "VIBE_INTERNAL_COMMIT": "1"},
+            )
+        return completed, out.getvalue(), err.getvalue()
+
+    def test_silent_hook_diagnostic_lands_on_stdout(self) -> None:
+        """A hook that exits non-zero with no output must produce a loud
+        stdout diagnostic (not a stderr-only one that stdout capture drops),
+        and must name the silence instead of claiming 'hook output above'."""
+        self._install_hook("#!/bin/sh\nexit 1\n")
+        completed, out, err = self._run_commit()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("git commit 被 hook / 环境拒绝", out)
+        self.assertIn(f"exit {completed.returncode}", out)
+        self.assertIn("没有任何输出", out)
+        self.assertNotIn("hook 原始输出已在上方", out)
+        self.assertNotIn("git commit 被 hook / 环境拒绝", err)
+
+    def test_hook_output_present_points_at_it(self) -> None:
+        """When the hook does print, echo its stderr and point the agent at
+        it instead of using the 'no output' branch."""
+        self._install_hook("#!/bin/sh\necho 'R8.43 blocked' >&2\nexit 1\n")
+        completed, out, err = self._run_commit()
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("hook 原始输出已在上方", out)
+        self.assertIn("R8.43 blocked", err)
+        self.assertNotIn("没有任何输出", out)
+
+    def test_success_prints_no_failure_block(self) -> None:
+        """A successful commit must not print the failure diagnostic."""
+        completed, out, _ = self._run_commit()
+        self.assertEqual(completed.returncode, 0)
+        self.assertNotIn("git commit 被 hook / 环境拒绝", out)
+
+
 class Rule59CallSitesSectionTests(unittest.TestCase):
     """Cover Rule 59 — spec validation warns when '调用点 (Call Sites)'
     section is present but not addressed by either listing concrete call
