@@ -803,7 +803,48 @@ def build_advance_checklist(
     if hint:
         hints.append(hint)
 
+    # 14. Knowledge artifact for feature specs (2026-10-28,
+    #     SKILL-PROPOSAL-20261028-spec-knowledge-artifact).
+    hint = _check_knowledge_artifact(spec_content, spec_type, target_status)
+    if hint:
+        hints.append(hint)
+
     return hints
+
+
+def _check_knowledge_artifact(
+    spec_content: str, spec_type: str, target_status: str,
+) -> str | None:
+    """2026-10-28 (SKILL-PROPOSAL-20261028-spec-knowledge-artifact).
+
+    Feature specs reaching review/released/done should have answered
+    "what long-term knowledge does this leave behind" (evergreen
+    module doc / ADR equivalent). A real conclusion = non-empty line
+    under 「## 知识产物」 after HTML comments are stripped — the
+    template stub ships comment-only, so an unfilled stub reads as
+    missing. Advisory hint only; strict enforcement belongs to
+    project extensions (they can check file existence / index
+    registration at write time, earlier than any CLI gate could).
+    """
+    if spec_type != "feature":
+        return None
+    if target_status not in {"review", "released", "done"}:
+        return None
+    if "## 知识产物" not in spec_content:
+        return (
+            "知识产物未回答（推荐）：新功能应留下长期知识 —— "
+            "建/沿用常青文档（如 docs/modules/<功能>.md），或在 spec 中写明豁免理由"
+        )
+    body = re.sub(r"<!--.*?-->", "", spec_content, flags=re.DOTALL)
+    m = re.search(
+        r"^##\s*知识产物\s*\n(.*?)(?=^##\s|\Z)", body, re.MULTILINE | re.DOTALL
+    )
+    if not m or not m.group(1).strip():
+        return (
+            "「知识产物」段仍只有注释、没有结论："
+            "建/沿用常青文档，或写明豁免理由"
+        )
+    return None
 
 
 def print_advance_checklist(

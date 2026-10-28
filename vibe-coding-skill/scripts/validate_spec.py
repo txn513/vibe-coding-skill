@@ -92,6 +92,21 @@ def _section_body(content: str, aliases: list[str]) -> str:
     return rest[: nxt.start()] if nxt else rest
 
 
+def _knowledge_artifact_conclusion(content: str) -> str:
+    """First non-empty line of 「知识产物」after HTML comments are stripped.
+
+    The template stub ships as a comment-only section, so an unfilled
+    stub must read as "no conclusion" — hence comment stripping before
+    any emptiness check. (SKILL-PROPOSAL-20261028-spec-knowledge-artifact)
+    """
+    body = _section_body(content, ["知识产物"])
+    stripped = re.sub(r"<!--.*?-->", "", body, flags=re.DOTALL)
+    for line in stripped.splitlines():
+        if line.strip():
+            return line.strip()
+    return ""
+
+
 def validate_spec(spec_path: str) -> dict:
     """Validate a single spec file. Returns dict with issues found."""
     if not os.path.exists(spec_path):
@@ -366,6 +381,31 @@ def validate_spec(spec_path: str) -> dict:
                 "记录基线失败清单；绿基线仓库可忽略本提示。"
             ),
         })
+
+    # 2026-10-28 (SKILL-PROPOSAL-20261028-spec-knowledge-artifact):
+    # type=feature spec should answer "what long-term knowledge does this
+    # leave behind" (evergreen module doc / ADR equivalent). Advisory
+    # only (info — non-blocking, `ready` ignores info): not every project
+    # runs an evergreen-doc convention, and a hard gate belongs in
+    # project extensions that can check file existence at write time.
+    if spec_type_match and spec_type_match.group(1) == "feature":
+        if not re.search(r"^##\s*知识产物\s*$", content, re.MULTILINE):
+            issues.append({
+                "severity": "info",
+                "msg": (
+                    "type=feature spec 缺少「## 知识产物」段。建议回答本功能"
+                    "留下了什么长期知识（建/沿用常青文档，或说明豁免理由）；"
+                    "项目若已用扩展门禁强制本段，可忽略本提示。"
+                ),
+            })
+        elif not _knowledge_artifact_conclusion(content):
+            issues.append({
+                "severity": "info",
+                "msg": (
+                    "「知识产物」段只有模板注释、还没有结论 —— "
+                    "建/沿用常青文档，或写明豁免理由。"
+                ),
+            })
 
     errors = [i for i in issues if i["severity"] == "error"]
     warnings = [i for i in issues if i["severity"] == "warning"]
