@@ -722,7 +722,7 @@ def main() -> None:
 
     root = os.path.abspath(args.project_root)
     if args.operation == "status":
-        project_status.project_status(root)
+        project_status.project_status(root, args=args)
     elif args.operation == "next":
         project_status.project_next(root, args=args)
     elif args.operation == "resume":

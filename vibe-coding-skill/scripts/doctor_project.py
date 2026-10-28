@@ -914,13 +914,10 @@ def doctor(project_root: str) -> dict:
             print("   ⚠️  跳过率超过 50%，考虑在 workflow.json 加 adjacent_protection.required_for 配置项")
         print(f"<!-- vibe:adjacent_protection: total={total} protected={protected} skipped={skipped} -->")
     print(f"<!-- vibe:doctor_health: {health} issues={len(issues)} warnings={len(warnings)} -->")
-        # ENFORCE consistency check (Pi Extension vs CLI gate parity)
-    from enforce_consistency_check import check_cli_implementations, _find_skill_md
-    skill_md = _find_skill_md()
-    for w in check_cli_implementations(skill_md):
-        warnings.append(f"ENFORCE parity: {w}")
-
-    # ENFORCE consistency check (Pi Extension vs CLI gate parity)
+    # ENFORCE consistency check (Pi Extension vs CLI gate parity).
+    # 2026-10-28: this block was duplicated verbatim (P6 of
+    # SKILL-PROPOSAL-20261028-VIBE-CLI-LATENCY) — ran twice per doctor
+    # call and doubled any parity findings. Kept a single copy.
     from enforce_consistency_check import check_cli_implementations, _find_skill_md
     skill_md = _find_skill_md()
     for w in check_cli_implementations(skill_md):

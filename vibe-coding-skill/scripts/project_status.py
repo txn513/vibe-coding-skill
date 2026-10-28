@@ -40,8 +40,22 @@ PLAN_PROGRESS_WARNING_THRESHOLD = 80
 
 from retro_gap_scan import scan_stale_action_items
 
-def project_status(project_root: str) -> None:
+def project_status(project_root: str, args=None) -> None:
+    """Render `vibe status` output.
+
+    Args:
+        args: optional argparse namespace from vibe.py. Carries the
+            `--skip-self-analyze` / `--skip-upgrade-signals` escape
+            hatches (registered for status/next/doctor/... in vibe.py).
+            Before 2026-10-28 these flags were parsed for `status` but
+            never reached this function, so the aggregator chain ran
+            unconditionally — on large projects that meant ~824s of
+            O(N×M) self-analyze per status call
+            (SKILL-PROPOSAL-20261028-VIBE-CLI-LATENCY, P2).
+    """
     project_root = os.path.abspath(project_root)
+    skip_self_analyze = bool(getattr(args, "skip_self_analyze", False))
+    skip_upgrade_signals = bool(getattr(args, "skip_upgrade_signals", False))
     agents_dir = os.path.join(project_root, ".agents")
 
     if not os.path.exists(agents_dir):
@@ -147,8 +161,16 @@ def project_status(project_root: str) -> None:
     # P1+ (2026-07-11): surface unaddressed aggregator candidate counts
     # in `vibe status`. Without this hint, agent has to remember to run
     # `vibe next` / `vibe self-analyze` to see what upgrades are pending.
-    # Lightweight one-liner — full details still in vibe next.
-    _print_aggregator_count_hint(project_root)
+    # NOT lightweight by itself: it fans out into the full aggregator
+    # chain (self_analyze → spec_scorer). The skip flags let batch/test
+    # callers bypass it (P2 fix, 2026-10-28 — previously the flags were
+    # parsed but never threaded through here).
+    if not (skip_self_analyze and skip_upgrade_signals):
+        _print_aggregator_count_hint(
+            project_root,
+            skip_self_analyze=skip_self_analyze,
+            skip_upgrade_signals=skip_upgrade_signals,
+        )
 
     # Reviews pending
     reviews_dir = os.path.join(agents_dir, "reviews")
@@ -732,8 +754,21 @@ def _print_version_drift_hint(project_root: str) -> None:
     print("<!-- vibe:skill_drift: action_required -->")
 
 
-def _print_aggregator_count_hint(project_root: str) -> None:
+def _print_aggregator_count_hint(
+    project_root: str,
+    *,
+    skip_self_analyze: bool = False,
+    skip_upgrade_signals: bool = False,
+) -> None:
     """One-line aggregator candidate count summary for vibe status.
+
+    ⚠️ COST WARNING (P3, 2026-10-28): despite the "one-line" name, this
+    fans out into `_aggregate_signals` → `self_analyze.analyze` →
+    `spec_scorer.rank_specs`, which historically rescan every review
+    file per spec (O(N×M)). With the index-based scorer this is now
+    ~seconds, but it is still far from a print statement. Batch/test
+    callers should pass the skip flags through
+    (SKILL-PROPOSAL-20261028-VIBE-CLI-LATENCY).
 
     P1+ (2026-07-11): closes the gap where `vibe status` showed
     retro count but not candidate count. Agents running status to
@@ -744,7 +779,11 @@ def _print_aggregator_count_hint(project_root: str) -> None:
     Silent when aggregator pool is empty.
     """
     try:
-        aggregated = _aggregate_signals(project_root)
+        aggregated = _aggregate_signals(
+            project_root,
+            skip_self_analyze=skip_self_analyze,
+            skip_upgrade_signals=skip_upgrade_signals,
+        )
     except Exception:  # noqa: BLE001 — never break vibe status
         return
     skill = len(aggregated.get("skill_candidates", []))
