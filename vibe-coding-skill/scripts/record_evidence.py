@@ -838,11 +838,21 @@ if __name__ == "__main__":
     parser.add_argument("evidence", nargs="?", default="", help="Concrete evidence or reason")
     parser.add_argument("--actor", default="", help="Person or agent identity")
     parser.add_argument("--role", default="", help="Workflow role")
-    parser.add_argument("--command", nargs=argparse.REMAINDER, help="Run and capture a real command")
+    parser.add_argument(
+        "--command", nargs=argparse.REMAINDER,
+        help="Run and capture a real command. Takes separate argv tokens, "
+             "NOT one quoted string: use `--command bash -c 'cd backend && pytest -q'` "
+             "(a quoted whole string like `--command \"cd backend && pytest -q\"` is "
+             "treated as a single executable and fails with FileNotFoundError)",
+    )
     parser.add_argument("--configured", action="store_true", help="Run all configured commands for the phase")
     parser.add_argument("--no-configured", action="store_true", help="Disable auto-inferred --configured")
     parser.add_argument("--execute", action="store_true", default=None, help="Actually execute configured commands and capture output (default: auto for verify phase)")
     parser.add_argument("--no-execute", action="store_true", help="Disable auto-execute for verify phase")
+    parser.add_argument("--append", action="store_true",
+                        help="When the evidence file already exists, preserve old content and append the new record (mutually exclusive with --force-overwrite)")
+    parser.add_argument("--force-overwrite", action="store_true",
+                        help="When the evidence file already exists, overwrite it (mutually exclusive with --append)")
     parser.add_argument("--purpose", choices=sorted(PURPOSES), default="standard")
     args = parser.parse_args()
     misplaced = misplaced_vibe_options(args.command)
@@ -867,6 +877,8 @@ if __name__ == "__main__":
                 f"{args.phase} 命令 (显式 --no-configured 可关闭)"
             )
             args.configured = True
+    if args.append and args.force_overwrite:
+        parser.error("--append and --force-overwrite are mutually exclusive")
     record_evidence(
         os.path.abspath(args.project_root),
         args.spec_name,
@@ -879,4 +891,6 @@ if __name__ == "__main__":
         args.configured,
         args.purpose,
         execute=(True if args.execute else (False if args.no_execute else None)),
+        append_mode=args.append,
+        force_overwrite=args.force_overwrite,
     )

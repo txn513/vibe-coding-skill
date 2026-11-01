@@ -1571,7 +1571,7 @@ if __name__ == "__main__":
     )
     args = p.parse_args()
 
-    set_status(
+    result = set_status(
         os.path.abspath(args.project_root),
         args.spec_name,
         args.status,
@@ -1581,3 +1581,11 @@ if __name__ == "__main__":
         args.role,
         allow_dirty=args.allow_dirty,
     )
+    if result is None:
+        # Gate rejected the transition (or spec missing / invalid status).
+        # Function-level contract: truthy new_status on success, None on
+        # rejection — `vibe advance` relies on the same convention. Exit
+        # non-zero so batch callers checking returncode don't read a
+        # rejection as success (FEEDBACK-20261031 defect 1: exit 0 on
+        # gate failure made 12/12 specs report ✓ while 0 advanced).
+        raise SystemExit(1)

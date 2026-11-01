@@ -93,6 +93,8 @@ def generate_plan(project_root: str, spec_name: str, force: bool = False) -> str
     atomic_write(plan_file, content)
 
     print(f"✅ 实施计划已生成: {plan_file}")
+    print("   模板任务是占位勾选框。若规格对应的实施已完成（实施后回填），"
+          "请把每项改成已完成并写实际改动 —— 保留未勾选框等于记录与事实不符 (FEEDBACK-20261031 附录1)")
     return plan_file
 
 
