@@ -79,6 +79,26 @@ Use design documents only when boundaries, contracts, data flow, migration, or
 multiple implementation approaches need a durable decision. Do not create
 artifacts merely because a template exists.
 
+## CLI Entry (the bare `vibe` command)
+
+Governance gates (R66 et al.) require the bare `vibe resume|status|next`
+command form. The canonical invocation is `python3 <skill>/scripts/vibe.py`,
+but when a bare `vibe` command is needed (gate compliance, batch scripts,
+shell rc), install the official wrapper — **never hand-write one**:
+
+```bash
+python3 <skill>/scripts/vibe.py install-wrapper   # 或（wrapper 就绪后）: vibe install-wrapper
+```
+
+Hand-written wrappers are forbidden at any shared path (`~/.local/bin`,
+`/usr/local/bin`, ...): whitelist `case` shims silently drop subcommands
+(2026-11-01 incident: a 3-line shim overwrote the wrapper and broke
+`advance`/`evidence`/`commit` for every other project on the host), and
+unbacked overwrites are unrecoverable. The official wrapper forwards ALL
+arguments, resolves the skill copy at runtime, and backs up before
+overwriting. If you find an existing wrapper that whitelists subcommands,
+reinstall via `install-wrapper --force` instead of hand-editing.
+
 ## Core Rules
 
 <!-- ENFORCE: id=R1, hook=agent_end, action=check_gates, message=确保所有 gate 通过后才确认完成 -->

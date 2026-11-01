@@ -14,6 +14,7 @@ from pathlib import Path
 
 import confirm_risk
 import install_auxiliary
+import install_wrapper
 import create_retro
 import create_intent
 import create_spec
@@ -319,6 +320,18 @@ def main() -> None:
     install_aux.add_argument("--codex-home", default=os.path.expanduser("~/.codex"))
     install_aux.add_argument("--force", action="store_true")
     install_aux.add_argument("--list", action="store_true")
+
+    install_wrap = sub.add_parser(
+        "install-wrapper",
+        help="安装官方全局 vibe CLI wrapper（转发全部子命令，覆盖前备份）",
+    )
+    install_wrap.add_argument("--target", default=None,
+                              help="安装目录或完整路径（默认 ~/.local/bin/vibe）")
+    install_wrap.add_argument("--force", action="store_true",
+                              help="目标已存在且内容不同时，先备份再覆盖")
+    install_wrap.add_argument("--uninstall", action="store_true", help="卸载 wrapper")
+    install_wrap.add_argument("--print-only", action="store_true",
+                              help="只打印将写入的 wrapper 内容，不落盘")
 
     specs = sub.add_parser("specs")
     specs.add_argument("project_root")
@@ -703,6 +716,25 @@ def main() -> None:
                 argv.append("--force")
             sys.argv = argv
             install_auxiliary.main()
+        finally:
+            sys.argv = saved_argv
+        return
+
+    # install-wrapper: project_root 不需要；直接转发到 install_wrapper.main()
+    if args.operation == "install-wrapper":
+        saved_argv = sys.argv
+        try:
+            argv = [saved_argv[0]]
+            if args.target:
+                argv += ["--target", args.target]
+            if args.force:
+                argv.append("--force")
+            if args.uninstall:
+                argv.append("--uninstall")
+            if args.print_only:
+                argv.append("--print-only")
+            sys.argv = argv
+            install_wrapper.main()
         finally:
             sys.argv = saved_argv
         return
