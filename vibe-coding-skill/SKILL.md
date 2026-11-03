@@ -99,6 +99,31 @@ arguments, resolves the skill copy at runtime, and backs up before
 overwriting. If you find an existing wrapper that whitelists subcommands,
 reinstall via `install-wrapper --force` instead of hand-editing.
 
+## Probing whether a spec was already implemented
+
+`vibe status` / `vibe next` surface implementation traces automatically
+(「做完没关」section, 2026-11-03). For manual probing (writing project rules,
+investigating a single spec), use this exact form:
+
+```bash
+git log --grep="spec: <name>$" --grep="spec:<name>$" --oneline
+```
+
+Three non-negotiable details, each measured against real history:
+
+1. **Both trailer forms must be matched** — `spec: name` and `spec:name`
+   coexist (192 no-space commits measured in one project). Matching only
+   one yields a false "0 hits" conclusion.
+2. **Anchor at end-of-line (`$`)** — unanchored `spec: fix-twitter`
+   matches `fix-twitter-image-download-and-cover` too (prefix collision).
+3. **Multiple `--grep` flags are OR** — that is why one command covers
+   both forms.
+
+A hit means the spec owes a **closing pass** (re-verify, evidence, advance
+the state machine) — never re-implementation. `vibe commit` additionally
+warns when a business-code commit lacks the trailer, or when the trailer's
+spec never entered in-progress.
+
 ## Core Rules
 
 <!-- ENFORCE: id=R1, hook=agent_end, action=check_gates, message=确保所有 gate 通过后才确认完成 -->

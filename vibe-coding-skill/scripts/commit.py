@@ -2367,7 +2367,67 @@ def commit(
         print("<!-- vibe:commit_rule53d_marker: written -->")
     if completed.returncode == 0:
         _advise_version_bump_if_needed(project_root)
+        _advise_impl_trace_hygiene(project_root)
     return completed.returncode
+
+
+# S2 (SKILL-PROPOSAL-20261103-DONE-BUT-NOT-CLOSED): 2/7 "done but not
+# closed" commits had no spec: trailer at all, so git-based implementation
+# ownership search (R8.43 / impl-trace probing) can never find them.
+_IMPL_HYGIENE_BUSINESS_PREFIXES = (
+    "app/", "backend/", "frontend/", "scripts/", "android/",
+)
+_IMPL_HYGIENE_TRAIL_RE = re.compile(r"^spec:\s*\S+", re.MULTILINE)
+
+
+def _advise_impl_trace_hygiene(project_root: str) -> None:
+    """Post-commit advisory: business code without a spec: trailer, or a
+    trailer pointing at a spec that never entered in-progress.
+
+    Non-blocking by design — it reminds, it does not gate (the commit is
+    already made; blocking belongs to the pre-commit spec-matching gate).
+    """
+    try:
+        rc_msg, msg_out, _ = _run(["git", "log", "-1", "--format=%B"], project_root)
+        rc_files, files_out, _ = _run(
+            ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
+            project_root,
+        )
+        if rc_msg != 0 or rc_files != 0:
+            return
+        message = msg_out
+        files = [f.strip() for f in files_out.splitlines() if f.strip()]
+    except Exception:  # noqa: BLE001 — advisory must never fail the commit
+        return
+    business_touched = any(
+        f.startswith(p) for f in files for p in _IMPL_HYGIENE_BUSINESS_PREFIXES
+    )
+    trailer = _IMPL_HYGIENE_TRAIL_RE.search(message)
+    if business_touched and not trailer:
+        print("ℹ️  本次提交触碰了业务代码但未写 `spec: <name>` trailer —— 后续无法用 git "
+              "检索实现归属（R8.43），也进不了「做完没关」探测。建议下不为例。")
+        print("<!-- vibe:commit_impl_hygiene: missing_spec_trailer -->")
+        return
+    if not trailer:
+        return
+    match = re.search(r"^spec:\s*([A-Za-z0-9._-]+)[ \t]*$", message, re.MULTILINE)
+    if not match:
+        return
+    spec_name = match.group(1)
+    spec_file = os.path.join(project_root, ".agents", "specs", spec_name + ".md")
+    if not os.path.isfile(spec_file):
+        return
+    try:
+        with open(spec_file, encoding="utf-8") as handle:
+            status_match = re.search(r">\s*状态:\s*(\S+)", handle.read())
+    except OSError:
+        return
+    status = status_match.group(1) if status_match else "unknown"
+    if status in {"draft", "spec-ready"}:
+        print(f"ℹ️  trailer 指向的 spec `{spec_name}` 状态仍是 {status} —— 实现应发生在 "
+              f"in-progress。请补推进（vibe advance {spec_name} in-progress）或说明原因，"
+              "否则它会以「做完没关」姿态挂在队列里。")
+        print("<!-- vibe:commit_impl_hygiene: spec_never_entered_in_progress -->")
 
 
 def _advise_version_bump_if_needed(project_root: str) -> None:

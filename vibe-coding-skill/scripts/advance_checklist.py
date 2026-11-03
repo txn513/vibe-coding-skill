@@ -809,7 +809,42 @@ def build_advance_checklist(
     if hint:
         hints.append(hint)
 
+    # 15. Done-but-not-closed guard (2026-11-03,
+    #     SKILL-PROPOSAL-20261103-DONE-BUT-NOT-CLOSED).
+    hint = _check_impl_trace(project_root, spec_name, current_status, target_status)
+    if hint:
+        hints.append(hint)
+
     return hints
+
+
+def _check_impl_trace(
+    project_root: str, spec_name: str, current_status: str, target_status: str,
+) -> str | None:
+    """Spec not yet in-progress but implementation commits already exist.
+
+    2026-11-03: 7 such specs found in one session (oldest 37 days, one in
+    production 35 days) — implementation landed while the spec stayed at
+    spec-ready, so the queue read as 未开工 and agents nearly re-implemented
+    ~1500 lines. If someone now advances such a spec (start work or block
+    it), remind them closing work comes first: re-verify the existing
+    implementation instead of writing it again. Advisory only — a trace is
+    a prioritization signal, not proof of correctness.
+    """
+    if current_status not in {"draft", "spec-ready"}:
+        return None
+    try:
+        from impl_trace import scan_impl_traces
+        trace = scan_impl_traces(project_root).get(spec_name)
+    except Exception:  # noqa: BLE001 — never break the checklist
+        return None
+    if not trace:
+        return None
+    return (
+        f"该 spec 已有实现痕迹（{trace['count']} commits, 最新 {trace['last_date']}）"
+        f"但状态仍是 {current_status} —— 属「做完没关」：先复验已有实现并走完状态机"
+        f"（vibe advance {spec_name} review），不要重新实施"
+    )
 
 
 def _check_knowledge_artifact(

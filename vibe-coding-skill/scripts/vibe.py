@@ -465,6 +465,9 @@ def main() -> None:
     advance.add_argument("--role", default="")
     advance.add_argument("--force", action="store_true")
     advance.add_argument("--reason", default="")
+    advance.add_argument("--reason-kind", dest="reason_kind", default="",
+                         choices=sorted(set_status.BLOCKED_REASON_KINDS),
+                         help="blocked 分类（acceptance-env/external-dep/product-decision/tech-blocked）")
     advance.add_argument("--skip-changelog", action="store_true",
                         help="released 推进时不自动生成 changelog")
     advance.add_argument("--changelog-version", default="",
@@ -888,6 +891,7 @@ def main() -> None:
             auto_changelog=not args.skip_changelog,
             changelog_version=args.changelog_version,
             no_checklist=args.no_checklist,
+            reason_kind=getattr(args, "reason_kind", ""),
         )
         if result is None:
             raise SystemExit(1)

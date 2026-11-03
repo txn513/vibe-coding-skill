@@ -113,13 +113,44 @@ def project_status(project_root: str, args=None) -> None:
         ready = [s for s in specs if s["status"] == "spec-ready"]
 
         if blocked:
-            print(f"🚫 阻塞: {', '.join(s['name'] for s in blocked)}")
+            # S3: show Blocked-Kind when present so the next agent knows the
+            # unlock path without re-diagnosing.
+            from set_status import read_blocked_kind
+            parts = []
+            for s in blocked:
+                kind = read_blocked_kind(s.get("content", ""))
+                parts.append(f"{s['name']}({kind})" if kind else s["name"])
+            print(f"🚫 阻塞: {', '.join(parts)}")
         if active:
             print(f"🔨 进行中: {', '.join(s['name'] for s in active)}")
         if ready:
             print(f"✅ 待开发: {', '.join(s['name'] for s in ready)}")
         if not active and not blocked and not ready:
             print(f"💤 无活跃任务")
+
+        # S1 (SKILL-PROPOSAL-20261103-DONE-BUT-NOT-CLOSED): surface
+        # "done but not closed" specs — implementation already landed
+        # (spec: trailer in commit history) while the status never
+        # advanced. Without this, spec-ready reads as 未开工 and agents
+        # re-implement (2026-11-03: 7 instances, ~1500 lines nearly
+        # duplicated, one running in production 35 days).
+        try:
+            from impl_trace import non_done_specs_with_traces
+            _traced = non_done_specs_with_traces(project_root)
+        except Exception:  # noqa: BLE001 — never break vibe status
+            _traced = []
+        if _traced:
+            print()
+            print("⚠️  做完没关（有实现提交但状态未走完 —— 先复验收尾，勿重新实施）:")
+            for _name, _status, _t in _traced:
+                _base = re.sub(r"[^\x00-\x7f].*$", "", _status) or _status
+                if _base == "blocked":
+                    _next = "解锁阻塞后推进状态机（Blocked-Kind 见阻塞区）"
+                elif _base == "draft":
+                    _next = f"补建规格内容 → vibe advance {_name} spec-ready → in-progress"
+                else:
+                    _next = f"复验后 vibe advance {_name} in-progress → review 走完状态机"
+                print(f"     {_name} [{_status}] {_t['count']} commits, 最新 {_t['last_date']} → {_next}")
         print()
     else:
         print("📋 暂无功能规格。")

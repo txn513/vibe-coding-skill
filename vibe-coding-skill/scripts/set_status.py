@@ -43,6 +43,18 @@ VALID_STATUSES = [
     "draft", "spec-ready", "in-progress", "review", "released", "done", "blocked",
     "cancelled", "superseded",
 ]
+
+# S3 (SKILL-PROPOSAL-20261103-DONE-BUT-NOT-CLOSED): a bare `blocked` makes
+# the next agent re-diagnose from scratch, and the unlock paths differ
+# completely by category (find a decider vs find a device). Kind is stored
+# as a `> Blocked-Kind:` line under the status line — never inside the
+# status token itself (status parsers match `状态:\s*(\S+)` exactly).
+BLOCKED_REASON_KINDS = {
+    "acceptance-env",     # 验收环境不具备（真机/外网/特定账号）
+    "external-dep",       # 外部依赖未就绪（第三方白名单/商店审核）
+    "product-decision",   # 缺产品口径（定价/政策/体验取舍）
+    "tech-blocked",       # 技术前提不成立
+}
 ALLOWED_TRANSITIONS = {
     "draft": {"spec-ready", "blocked", "cancelled", "superseded"},
     "spec-ready": {"draft", "in-progress", "blocked", "cancelled", "superseded"},
@@ -80,6 +92,7 @@ def set_status(
     changelog_version: str = "",
     allow_dirty: bool = False,
     no_checklist: bool = False,
+    reason_kind: str = "",
 ) -> str | None:
     spec_name = validate_artifact_name(spec_name, "规格名称")
     spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
@@ -161,6 +174,26 @@ def set_status(
     if new_status in {"cancelled", "superseded"} and not (force_reason or "").strip():
         print("❌ cancelled/superseded 必须通过 --reason 记录原因")
         return None
+
+    # S3 (SKILL-PROPOSAL-20261103-DONE-BUT-NOT-CLOSED): blocked 分类
+    if reason_kind and new_status != "blocked":
+        print(f"❌ --reason-kind 仅在推进到 blocked 时有效（当前目标: {new_status}）")
+        return None
+    if new_status == "blocked":
+        if reason_kind and reason_kind not in BLOCKED_REASON_KINDS:
+            print(f"❌ 未知的 --reason-kind: {reason_kind}"
+                  f"（可选: {', '.join(sorted(BLOCKED_REASON_KINDS))}）")
+            return None
+        if reason_kind and not (force_reason or "").strip():
+            print("❌ --reason-kind 必须与 --reason 同用（分类之外还要写清具体卡点）")
+            return None
+        if not reason_kind and not no_checklist:
+            print("ℹ️  建议 blocked 时给出分类 --reason-kind <kind>（不阻塞）:")
+            print("     acceptance-env    验收环境不具备（真机/外网/特定账号）→ 写清缺什么、谁能提供")
+            print("     external-dep      外部依赖未就绪（第三方白名单/商店审核）→ 写清卡在哪一方")
+            print("     product-decision  缺产品口径（定价/政策/取舍）→ 写清要问的 1~2 个问题")
+            print("     tech-blocked      技术前提不成立 → 写清复现证据")
+            print("   不同分类的解锁路径完全不同，分类能让下一个 Agent 不必重新判断。")
 
     if new_status == "spec-ready" and not force:
         conflicts = unresolved_conflicts(
@@ -444,6 +477,7 @@ def set_status(
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     content = set_spec_status(content, new_status, now)
+    content = _apply_blocked_kind_line(content, new_status, reason_kind)
 
     atomic_write(spec_file, content)
     _record_activity(project_root, spec_name, current_status, new_status, actor, role, now)
@@ -1551,6 +1585,31 @@ def _emit_fix_state_advisory(project_root: str, spec_name: str) -> None:
     print("   Suggestion: include explicit anchors such as commit hash / revert to X / applied fix / with the fix")
     print("   This is advisory and does NOT block the gate. The reviewer must judge whether the evidence truly depends on the fix code.")
 
+_BLOCKED_KIND_LINE_RE = re.compile(r"^> Blocked-Kind:.*\n?", re.MULTILINE)
+
+
+def _apply_blocked_kind_line(content: str, new_status: str, reason_kind: str) -> str:
+    """Clear any stale `> Blocked-Kind:` line; re-add it when (re)blocking.
+
+    Keeping the kind OUT of the status token preserves the exact-match
+    contract of `状态:\\s*(\\S+)` parsers everywhere.
+    """
+    content = _BLOCKED_KIND_LINE_RE.sub("", content)
+    if new_status == "blocked" and reason_kind:
+        content = re.sub(
+            r"^(> 状态:.*\n)",
+            lambda m: m.group(1) + f"> Blocked-Kind: {reason_kind}\n",
+            content, count=1, flags=re.MULTILINE,
+        )
+    return content
+
+
+def read_blocked_kind(spec_content: str) -> str:
+    """Return the spec's Blocked-Kind value ('' when absent)."""
+    match = re.search(r"^> Blocked-Kind:\s*(\S+)", spec_content, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description="Update spec status")
     p.add_argument("project_root", help="Project root directory")
@@ -1559,6 +1618,10 @@ if __name__ == "__main__":
                    help=f"New status: {', '.join(VALID_STATUSES)}")
     p.add_argument("--force", action="store_true", help="Allow non-standard status transition")
     p.add_argument("--reason", default="", help="Required reason when using --force")
+    p.add_argument(
+        "--reason-kind", default="", choices=sorted(BLOCKED_REASON_KINDS),
+        help="blocked 分类（acceptance-env/external-dep/product-decision/tech-blocked），须与 --reason 同用",
+    )
     p.add_argument("--actor", default="", help="Person or agent identity")
     p.add_argument("--role", default="", help="Workflow role")
     p.add_argument(
@@ -1580,6 +1643,7 @@ if __name__ == "__main__":
         args.actor,
         args.role,
         allow_dirty=args.allow_dirty,
+        reason_kind=args.reason_kind,
     )
     if result is None:
         # Gate rejected the transition (or spec missing / invalid status).
