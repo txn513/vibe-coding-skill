@@ -333,6 +333,15 @@ def main() -> None:
     install_wrap.add_argument("--print-only", action="store_true",
                               help="只打印将写入的 wrapper 内容，不落盘")
 
+    sync_copies_p = sub.add_parser(
+        "sync-copies",
+        help="同步 skill 源仓库到三个部署副本；--check 作门禁（漂移退 1）",
+    )
+    sync_copies_p.add_argument("--check", action="store_true",
+                               help="只校验不写入；有漂移时退出码 1")
+    sync_copies_p.add_argument("--quiet", action="store_true",
+                               help="干净时不输出（门禁用）")
+
     specs = sub.add_parser("specs")
     specs.add_argument("project_root")
     specs.add_argument("--conflicts", action="store_true")
@@ -738,6 +747,22 @@ def main() -> None:
                 argv.append("--print-only")
             sys.argv = argv
             install_wrapper.main()
+        finally:
+            sys.argv = saved_argv
+        return
+
+    # sync-copies: project_root 不需要；直接转发到 sync_copies.main()
+    if args.operation == "sync-copies":
+        import sync_copies
+        saved_argv = sys.argv
+        try:
+            argv = [saved_argv[0]]
+            if args.check:
+                argv.append("--check")
+            if args.quiet:
+                argv.append("--quiet")
+            sys.argv = argv
+            sync_copies.main()
         finally:
             sys.argv = saved_argv
         return

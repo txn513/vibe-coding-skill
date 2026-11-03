@@ -135,10 +135,11 @@ def project_status(project_root: str, args=None) -> None:
         # re-implement (2026-11-03: 7 instances, ~1500 lines nearly
         # duplicated, one running in production 35 days).
         try:
-            from impl_trace import non_done_specs_with_traces
+            from impl_trace import non_done_specs_with_traces, _DEFAULT_SINCE_DAYS as _trace_window_days
             _traced = non_done_specs_with_traces(project_root)
         except Exception:  # noqa: BLE001 — never break vibe status
             _traced = []
+            _trace_window_days = None
         if _traced:
             print()
             print("⚠️  做完没关（有实现提交但状态未走完 —— 先复验收尾，勿重新实施）:")
@@ -151,6 +152,11 @@ def project_status(project_root: str, args=None) -> None:
                 else:
                     _next = f"复验后 vibe advance {_name} in-progress → review 走完状态机"
                 print(f"     {_name} [{_status}] {_t['count']} commits, 最新 {_t['last_date']} → {_next}")
+            # Audit 2026-11-03: the scan is --since bounded; older traces
+            # are invisible. Say so, or long-lived projects get silent
+            # false negatives.
+            if _trace_window_days:
+                print(f"     （检测窗口：近 {_trace_window_days} 天的提交；更早的痕迹不在扫描范围）")
         print()
     else:
         print("📋 暂无功能规格。")
