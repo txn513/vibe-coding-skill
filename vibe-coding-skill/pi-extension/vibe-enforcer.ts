@@ -317,7 +317,13 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
     switch (rule.hook) {
       case "tool_call": {
         pi.on("tool_call", async (event, ctx) => {
-          if (rule.tool && event.toolName !== rule.tool) return;
+          // 支持 `tool=write|edit` 这种"多工具"写法。
+          // 修：原先是精确比较 `event.toolName !== rule.tool` → 写 `write|edit` 永远不匹配，
+          // 导致 R68 这类 `tool=write|edit` 的多工具规则**静默失效**（2026-09-26 发现并修复）。
+          if (rule.tool) {
+            const tools = String(rule.tool).split("|").map((t) => t.trim()).filter(Boolean);
+            if (tools.length && !tools.includes(event.toolName)) return;
+          }
           const cmd = event.input?.command ?? "";
           if (!rule._compiledRegex || !rule._compiledRegex.test(cmd)) return;
 
