@@ -164,6 +164,80 @@ class GitDirtyTests(unittest.TestCase):
         self.assertIn("f.txt", dirty[0])
 
 
+class DoctorDeployGateTests(unittest.TestCase):
+    """_audit_skill_deploy_gate: doctor-mounted deploy-integrity check."""
+
+    def setUp(self) -> None:
+        import doctor_project
+        self.doctor_project = doctor_project
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.base = Path(self.tempdir.name)
+        self.source = self.base / "src"
+        self.copy_a = self.base / "copies" / "a"
+        self.source.mkdir(parents=True)
+        (self.source / "SKILL.md").write_text("# skill", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tempdir.cleanup()
+
+    def _write(self, root: Path, rel: str, content: str) -> None:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def _committed_source(self) -> None:
+        subprocess.run(["git", "init"], cwd=str(self.source),
+                       capture_output=True, check=True)
+        for arg in (("user.email", "t@t"), ("user.name", "T")):
+            subprocess.run(["git", "config", *arg], cwd=str(self.source),
+                           capture_output=True, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=str(self.source),
+                       capture_output=True, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=str(self.source),
+                       capture_output=True, check=True)
+
+    def test_missing_source_is_silent(self) -> None:
+        warnings: list[str] = []
+        self.doctor_project._audit_skill_deploy_gate(
+            warnings, source=str(self.base / "nope"))
+        self.assertEqual(warnings, [])
+
+    def test_dirty_source_warns(self) -> None:
+        self._committed_source()
+        self._write(self.source, "uncommitted.md", "x")
+        warnings: list[str] = []
+        self.doctor_project._audit_skill_deploy_gate(
+            warnings, source=str(self.source),
+            running_dir=str(self.copy_a))  # copy absent → also drifts
+        self.assertTrue(any("未提交" in w for w in warnings), warnings)
+
+    def test_copy_drift_warns(self) -> None:
+        self._committed_source()
+        sync(str(self.source), [str(self.copy_a)])
+        self._write(self.source, "new.md", "added")
+        warnings: list[str] = []
+        self.doctor_project._audit_skill_deploy_gate(
+            warnings, source=str(self.source), running_dir=str(self.copy_a))
+        self.assertTrue(any("漂移" in w for w in warnings), warnings)
+
+    def test_clean_deploy_is_silent(self) -> None:
+        self._committed_source()
+        sync(str(self.source), [str(self.copy_a)])
+        warnings: list[str] = []
+        self.doctor_project._audit_skill_deploy_gate(
+            warnings, source=str(self.source), running_dir=str(self.copy_a))
+        self.assertEqual(warnings, [])
+
+    def test_running_from_source_checks_all_copies(self) -> None:
+        self._committed_source()
+        sync(str(self.source), [str(self.copy_a)])
+        self._write(self.source, "new.md", "added")  # copy_a behind now
+        warnings: list[str] = []
+        self.doctor_project._audit_skill_deploy_gate(
+            warnings, source=str(self.source), running_dir=str(self.source))
+        self.assertTrue(any("漂移" in w for w in warnings), warnings)
+
+
 class GateCLITests(unittest.TestCase):
     def setUp(self) -> None:
         self.tempdir = tempfile.TemporaryDirectory()

@@ -110,6 +110,67 @@ def _read_project_skill_version(project_root: str) -> str:
         return "unknown"
 
 
+def _audit_skill_deploy_gate(warnings: list[str], source: str | None = None,
+                             running_dir: str | None = None) -> None:
+    """Maintainer-side deploy-integrity audit (2026-11-03, P1 finisher).
+
+    This machine runs a near-real-time watcher that mirrors the skill
+    source WORKING TREE into the deployed copies. Deployment therefore
+    always happens — even for uncommitted changes, which then exist only
+    in copies and never in git history (the 2026-09-26 enforcer incident:
+    5 weeks deployed-but-uncommitted, lost on re-clone). Paired with the
+    VERSION-vs-HEAD drift check above, this audit closes the loop:
+    (a) source worktree must be committed;
+    (b) the running copy — or all copies, when developing from source —
+        must match the canonical source tree.
+    Advisory only; never blocks or raises.
+    """
+    try:
+        import install_wrapper
+        import sync_copies
+    except ImportError:
+        return  # ancient copy without the gate — version-drift check covers it
+    if source is None:
+        try:
+            last = install_wrapper.CANDIDATE_CHAIN[-1]
+            source = os.path.dirname(os.path.dirname(
+                os.path.expandvars(os.path.expanduser(last))))
+        except Exception:  # noqa: BLE001 — never break doctor
+            return
+    if not os.path.isdir(source):
+        return  # canonical source not on this machine — nothing to compare
+    running = os.path.abspath(running_dir or SKILL_DIR)
+
+    dirty: list[str] | None = None
+    try:
+        dirty = sync_copies._git_dirty(source)
+    except Exception:  # noqa: BLE001 — never break doctor
+        dirty = None
+    if dirty:
+        warnings.append(
+            f"Skill 源仓库有 {len(dirty)} 个未提交改动 —— 会被实时镜像到部署副本但不进 git "
+            f"(2026-09-26 enforcer 事故同款)。提交后跑 vibe sync-copies --check 复核。"
+        )
+
+    targets = (sync_copies.COPIES if running == os.path.abspath(source)
+               else [running])
+    try:
+        drift = sync_copies.compute_drift(source, targets)
+    except Exception:  # noqa: BLE001 — never break doctor
+        return
+    drifted = {copy: d for copy, d in drift.items()
+               if d.get("absent") or d.get("missing") or d.get("differing")
+               or d.get("extra")}
+    if drifted:
+        total = sum(len(d.get("missing", [])) + len(d.get("differing", []))
+                    + len(d.get("extra", [])) + (1 if d.get("absent") else 0)
+                    for d in drifted.values())
+        warnings.append(
+            f"Skill 部署副本漂移：{len(drifted)} 个副本共 {total} 个文件与源仓库不一致 "
+            f"— 跑 vibe sync-copies 修复（源: {source}）。"
+        )
+
+
 def _read_current_skill_version() -> str:
     """Return the Skill's currently installed VERSION, or 'unknown' if missing.
 
@@ -688,6 +749,7 @@ def doctor(project_root: str) -> dict:
     skill_drift = check_skill_version_drift(SKILL_DIR)
     if skill_drift:
         warnings.append(skill_drift)
+    _audit_skill_deploy_gate(warnings)
 
     # 2026-07-12: detect if project's AGENTS.md is outdated (per-stage
     # constraints missing). When the template evolves, existing projects
