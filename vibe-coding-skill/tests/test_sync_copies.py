@@ -17,7 +17,7 @@ SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = SKILL_DIR / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
-from sync_copies import _excluded, compute_drift, sync  # noqa: E402
+from sync_copies import _excluded, _git_dirty, compute_drift, sync  # noqa: E402
 
 
 class SyncCopiesTests(unittest.TestCase):
@@ -124,6 +124,44 @@ class SyncCopiesTests(unittest.TestCase):
         self.assertFalse((self.copy_a / "FEEDBACK-20261103-AGENT.md").exists())
         self.assertFalse((self.copy_a / "__pycache__").exists())
         self.assertTrue((self.copy_a / "SKILL.md").is_file())
+
+
+class GitDirtyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tempdir.name) / "repo"
+        self.repo.mkdir(parents=True)
+
+    def tearDown(self) -> None:
+        self.tempdir.cleanup()
+
+    def _git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=str(self.repo),
+                       capture_output=True, check=True)
+
+    def test_non_git_dir_returns_none(self) -> None:
+        self.assertIsNone(_git_dirty(str(self.repo)))
+
+    def test_clean_repo_returns_empty(self) -> None:
+        self._git("init")
+        self._git("config", "user.email", "t@t")
+        self._git("config", "user.name", "T")
+        (self.repo / "f.txt").write_text("x", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-m", "init")
+        self.assertEqual(_git_dirty(str(self.repo)), [])
+
+    def test_uncommitted_change_detected(self) -> None:
+        self._git("init")
+        self._git("config", "user.email", "t@t")
+        self._git("config", "user.name", "T")
+        (self.repo / "f.txt").write_text("x", encoding="utf-8")
+        self._git("add", "-A")
+        self._git("commit", "-m", "init")
+        (self.repo / "f.txt").write_text("y", encoding="utf-8")
+        dirty = _git_dirty(str(self.repo))
+        self.assertEqual(len(dirty), 1)
+        self.assertIn("f.txt", dirty[0])
 
 
 class GateCLITests(unittest.TestCase):

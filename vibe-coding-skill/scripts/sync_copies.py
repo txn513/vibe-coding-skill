@@ -24,6 +24,7 @@ import argparse
 import filecmp
 import os
 import shutil
+import subprocess
 import sys
 
 SOURCE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -113,6 +114,34 @@ def _print_report(report: dict[str, dict]) -> bool:
     return clean
 
 
+def _git_dirty(source: str) -> list[str] | None:
+    """Uncommitted changes under `source` (porcelain lines), or None when
+    git is unavailable / source is not inside a git repo.
+
+    Why the gate needs this (2026-11-03): an active file-watcher on this
+    machine mirrors the source WORKING TREE to the copies in near-real
+    time. Without a clean-tree check, uncommitted edits get deployed and
+    the drift gate stays green while git history lags behind — exactly
+    how the 2026-09-26 enforcer fix survived 5 weeks deployed-but-
+    uncommitted.
+
+    NOTE: the git repo root may be a PARENT of the skill dir (it is:
+    the skill lives at <repo>/vibe-coding-skill/), so never probe for
+    <source>/.git — use pathspec "-- ." to scope the status to the
+    skill subtree only.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain", "--", "."], cwd=source,
+            capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return [ln for ln in proc.stdout.splitlines() if ln.strip()]
+
+
 def sync(source: str = SOURCE_DIR, copies: list[str] | None = None) -> int:
     src_files = _walk(source)
     for copy_root in (copies or COPIES):
@@ -154,7 +183,17 @@ def main() -> None:
 
     if args.check:
         clean = _print_report(compute_drift(source, copies))
+        dirty = _git_dirty(source)
+        if dirty:
+            clean = False
+            print(f"⚠️  源仓库有 {len(dirty)} 个未提交改动 —— 部署态可能领先 git 态:", file=sys.stderr)
+            for ln in dirty[:10]:
+                print(f"   {ln}", file=sys.stderr)
+            print("   提交后再复查；未提交的改动会被实时镜像到副本但不进版本库。", file=sys.stderr)
         raise SystemExit(0 if clean else 1)
+    dirty = _git_dirty(source)
+    if dirty:
+        print(f"⚠️  注意：源仓库有 {len(dirty)} 个未提交改动，即将按工作树镜像（不进 git）。", file=sys.stderr)
     rc = sync(source, copies)
     raise SystemExit(rc)
 
