@@ -119,6 +119,7 @@ def init_project(path: str, project_type: str = "generic", force: bool = False) 
         gitignore_content = """# Vibe Coding generated files
 .agents/.skill-version
 .agents/archive/
+.agents/.cache/
 .agents/evidence/*/verify-reproduction.md
 .agents/evidence/*/verify-fix-regression.md
 .agents/enforcer-log.md

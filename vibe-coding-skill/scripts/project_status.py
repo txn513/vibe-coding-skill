@@ -276,6 +276,13 @@ def _run_doctor_if_needed(project_root: str, max_age_seconds: int = 60) -> dict:
     Runs doctor and surfaces violations BEFORE recommendation.
     Caches results to avoid re-running on rapid successive calls.
     Returns the doctor result dict for downstream inspection.
+
+    2026-11-04 (audit A2): the in-process 60s cache never helped — each
+    `vibe next` is a fresh process, so every call re-ran the full audit
+    (50-83s on the reference project). Now backed by the persistent
+    scan_cache fingerprint (.agents tree + git HEAD + skill VERSION):
+    unchanged state returns the cached result silently, same semantics
+    as an in-process cache hit.
     """
     import time
     now = time.time()
@@ -285,13 +292,27 @@ def _run_doctor_if_needed(project_root: str, max_age_seconds: int = 60) -> dict:
         if now - timestamp < max_age_seconds:
             return cached
 
-    try:
-        result = doctor_project.doctor(project_root)
-    except Exception:  # noqa: BLE001
-        return {"issues": [], "warnings": []}
+    import scan_cache
+
+    def _compute() -> dict:
+        try:
+            return doctor_project.doctor(project_root)
+        except Exception:  # noqa: BLE001
+            return {"issues": [], "warnings": []}
+
+    result, _from_cache = scan_cache.load_or_compute(
+        "doctor", project_root, _compute, ttl_seconds=max(300, max_age_seconds)
+    )
 
     issues = result.get("issues", [])
     warnings = result.get("warnings", [])
+
+    # Cache-hit annotation (audit A2): the printed violations below are
+    # the ONLY place auto-doctor findings become visible, so they must
+    # still print on a persistent-cache hit — but tagged, so nobody
+    # mistakes a replayed result for a fresh scan.
+    if _from_cache and (issues or warnings):
+        print("🩺 doctor 结果 (cached，项目状态未变；改动 .agents/ 或提交后自动重扫)")
 
     # Categorize warnings by type for better visibility
     categorized = {"critical": [], "warning": [], "info": []}
@@ -935,7 +956,48 @@ def _aggregate_signals(project_root: str, *, skip_self_analyze: bool = False, sk
         (Pattern A: upgrade_signals accepts self_analyze_findings=None)
       - aggregator is the only place dedup happens
       - new modules can be added without touching existing ones
+
+    2026-11-04 (audit A2): the whole fan-out (self_analyze + upgrade_signals
+    + dedupe) is cached under the persistent scan_cache fingerprint. The
+    `.acknowledged-candidates.txt` ack file lives under `.agents/`, so an
+    ack write changes the tree hash and invalidates the cache naturally.
+    `raw` (with its Counter objects) is only present on fresh computes;
+    cached hits return empty raw — report persisting below is skipped,
+    which is correct since identical inputs produced identical reports
+    on the compute that populated the cache.
     """
+    import scan_cache
+
+    def _compute() -> dict:
+        full = _aggregate_signals_uncached(
+            project_root,
+            skip_self_analyze=skip_self_analyze,
+            skip_upgrade_signals=skip_upgrade_signals,
+        )
+        # Cache only the JSON-safe projection; `raw` holds Counter
+        # objects that json.dumps would choke on (silently, killing the
+        # cache write — found live on the reference project 2026-11-04).
+        return {
+            "skill_candidates": full["skill_candidates"],
+            "project_signals": full["project_signals"],
+            "acknowledged": full["acknowledged"],
+        }
+
+    payload, _from_cache = scan_cache.load_or_compute(
+        "aggregate-signals", project_root, _compute
+    )
+    return {
+        "skill_candidates": payload.get("skill_candidates", []),
+        "project_signals": payload.get("project_signals", []),
+        "acknowledged": payload.get("acknowledged", []),
+        "raw": payload.get("raw", {}),
+    }
+
+
+def _aggregate_signals_uncached(
+    project_root: str, *, skip_self_analyze: bool = False, skip_upgrade_signals: bool = False
+) -> dict:
+    """The original uncached aggregator body (kept verbatim for clarity)."""
     raw: dict = {}
     sa_findings: dict = {}
     us_findings: dict = {}
@@ -1498,7 +1560,8 @@ def _classify_uncommitted_files(project_root: str) -> dict:
         # porcelain collapses untracked dirs to a single line, which
         # breaks spec-file classification.
         completed = subprocess.run(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
+            ["git", "status", "--porcelain", "--untracked-files=all",
+             ":(exclude).agents/.cache/**"],
             cwd=project_root, capture_output=True, text=True, timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -1727,8 +1790,11 @@ def _print_uncommitted_work_hint(project_root: str) -> None:
         return
     import subprocess
     try:
+        # .agents/.cache/ is machine infrastructure (audit A2 scan cache):
+        # cache writes must never read as uncommitted WORK.
         completed = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain",
+             ":(exclude).agents/.cache/**"],
             cwd=project_root, capture_output=True, text=True, timeout=5,
         )
     except (OSError, subprocess.TimeoutExpired):
