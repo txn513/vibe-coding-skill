@@ -534,6 +534,11 @@ def set_status(
     )
     if new_status == "review" and not force:
         _print_plan_progress_reminder(project_root, spec_name)
+    # Audit C2 (2026-11-04): terminal transitions own the checkbox signal.
+    # No-ops for every non-terminal target and when the plan has no
+    # unchecked boxes left; skipped under --force (see function docstring).
+    if not force:
+        autocheck_plan_tasks(project_root, spec_name, new_status)
 
     # Auto-generate changelog on a successful released transition.
     # Skipped on --force (user opted out of the workflow) and when
@@ -740,6 +745,65 @@ def _plan_progress(project_root: str, spec_name: str) -> dict | None:
         "done": len(re.findall(r"- \[x\]", content)),
         "total": len(re.findall(r"- \[.\]", content)),
     }
+
+
+# 2026-11-04 (audit C2, chore-plan-checkbox-authority): plan checkbox
+# authority transfers to the status machine at terminal transitions.
+# Audit G2-2 measured 247/942 (26%) done specs whose plan stayed 0%
+# checked — a dead signal agents are told to maintain by hand and
+# predictably do not. Instead of one more reminder, advancing to
+# done/released now auto-checks the remaining boxes: those transitions
+# already passed the evidence and review gates, so "all tasks done" is
+# the state machine's own claim and the checkbox view is derived from
+# it. The review-time advisory reminder stays (review is not terminal —
+# a plan's "Code Review" task is still genuinely open there). Escape
+# hatch: VIBE_NO_AUTOCHECK=1. `--force` skips it (the caller opted out
+# of the workflow, so no derived state should be written on its behalf).
+_PLAN_AUTOCHECK_TARGETS = {"done", "released"}
+_PLAN_AUTOCHECK_MARKER = (
+    "<!-- vibe:plan_autochecked: {ts} target={target} count={count} spec={spec} -->"
+)
+
+
+def autocheck_plan_tasks(project_root: str, spec_name: str, to_status: str) -> int:
+    """Auto-check remaining `- [ ]` boxes in the plan on terminal advance.
+
+    Returns the number of boxes flipped (0 = nothing written). Never
+    raises into the advance flow: a plan write failure must not fail a
+    transition that already passed its gates, and a missing/legacy plan
+    is simply not this transition's job.
+    """
+    if to_status not in _PLAN_AUTOCHECK_TARGETS:
+        return 0
+    if os.environ.get("VIBE_NO_AUTOCHECK") == "1":
+        return 0
+    plan_file = os.path.join(project_root, ".agents", "plans", f"{spec_name}.md")
+    if not os.path.exists(plan_file):
+        return 0
+    try:
+        with open(plan_file, encoding="utf-8") as handle:
+            content = handle.read()
+    except OSError:
+        return 0
+    new_content, count = re.subn(
+        r"^(\s*[-*+] )\[ \]", r"\1[x]", content, flags=re.MULTILINE,
+    )
+    if count == 0:
+        return 0
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    marker = _PLAN_AUTOCHECK_MARKER.format(
+        ts=timestamp, target=to_status, count=count, spec=spec_name,
+    )
+    new_content = new_content.rstrip("\n") + "\n\n" + marker + "\n"
+    try:
+        atomic_write(plan_file, new_content)
+    except OSError:
+        return 0
+    print(
+        f"✅ plan 勾选已自动同步: {spec_name} ({count} 项 → 100%, "
+        "checkbox 权威归状态机 — 审计 C2)"
+    )
+    return count
 
 
 def _has_approved_review(
