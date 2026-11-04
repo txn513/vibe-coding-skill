@@ -432,6 +432,224 @@ def _print_evidence_sufficiency_hint(review_summary: str) -> None:
         print()
 
 
+# 2026-07-22: strip fenced code blocks before splitting into parts.
+# Fenced blocks (```bash\n...\n```) contain grep/curl/pytest output
+# that looks like "327:class UserCredit(Base):" - this has a colon
+# and would be misidentified as a file-entry conclusion, triggering
+# false missing_line_refs. Real file-entry lines are outside blocks.
+_FENCED_BLOCK_RE = re.compile(r"`{3}[a-z]*\n[\s\S]+?\n`{3}")
+
+# 2026-07-25e: NON_FILE_PATTERNS whitelist — skip lines that look
+# like titles/meta info but contain ":", which the partition(":")
+# splitter would otherwise misclassify as file-entries. Common
+# false-positive triggers:
+#   "业务结论 (line refs):" — Chinese title line with colon
+#   "变更文件: ..." — section header
+#   "Bypass: <reason>" — meta line
+# The whitelist is conservative: only matches explicit title/meta
+# patterns. Real file-entry lines (which start with "<path>:" or
+# "- <path>:") are unaffected.
+# Add CJK range (\u4e00-\u9fff) so titles like "变更文件审查结论:"
+# (CJK char directly after "变更文件") are still recognized.
+# 2026-10-21: tolerate a leading markdown bullet. Agents naturally
+# write review-summary lines as a list, so the R70 hint line
+# "Sibling-Bug-Scan: grep ..." frequently arrives as
+# "- Sibling-Bug-Scan: grep ...". The old `^`-anchored pattern missed
+# the bullet, the line was classified as a file entry, and the
+# line-ref gate demanded a line number for a meta line that can never
+# have one. That produced a two-gate deadlock impression (R70 passes,
+# R53 blocks on the R70 hint itself). Reproduced with 4 bullet
+# variants before this fix.
+_NON_FILE_TITLE_PATTERNS = re.compile(
+    r"^(?:[-*+\u2022]\s*)?"
+    r"(?:"
+    r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
+    r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling|"
+    r"Verify|Review|Bypass|Hotfix"
+    r")(?:[\s\u4e00-\u9fff(:：])",
+    re.UNICODE | re.IGNORECASE,
+)
+# 2026-10-21: same bullet tolerance as _NON_FILE_TITLE_PATTERNS above
+# (sibling-bug scan for the R53 deadlock report). Without it a line
+# like "- spec: fix-foo" is classified as a file entry.
+_SPEC_TITLE_PATTERN = re.compile(
+    r"^(?:[-*+\u2022]\s*)?spec[:\s]", re.UNICODE | re.IGNORECASE
+)
+
+
+def _split_review_summary_file_parts(review_summary: str) -> list[str]:
+    """Split a review-summary into file-entry parts.
+
+    Module-level (extracted 2026-11-04, audit B2) so the Rule 53
+    format gate and the B2 substance gate parse entries IDENTICALLY —
+    two diverging parsers would let an entry pass one gate and fail
+    the other for purely syntactic reasons.
+
+    2026-07-08: accept either newline OR ";" as file-entry separator.
+    The original ";" separator collided with descriptions that contain
+    ";" (eg "L789 area; L1130 area"), causing false missing-line-ref
+    hits when the post-split tail lacked a colon. Newline is preferred
+    because review-summary templates now routinely emit multi-line
+    forms, but ";" remains as a compatibility fallback so existing
+    agent output still parses.
+    """
+    summary_stripped = _FENCED_BLOCK_RE.sub("", review_summary)
+    file_parts = []
+    for part in re.split(r"[\n;]+", summary_stripped):
+        part = part.strip()
+        if not part:
+            continue
+        if _NON_FILE_TITLE_PATTERNS.match(part) or _SPEC_TITLE_PATTERN.match(part):
+            continue  # skip title/meta lines
+        file_parts.append(part)
+    return file_parts
+
+
+def _parse_diff_hunks(diff_text: str) -> dict[str, dict]:
+    """Parse a unified diff into per-file hunk data for the B2
+    substance gate.
+
+    Returns {path: {"old": set[int], "new": set[int], "body": str}}
+    where old/new are ALL line numbers covered by hunks (context lines
+    included — a reviewer may legitimately cite a line they read in
+    context) and body is the concatenated hunk content (without
+    +/-/space prefix) for plain-substring fragment search.
+    """
+    per_file: dict[str, dict] = {}
+    current: dict | None = None
+    old_ln = new_ln = 0
+    for line in diff_text.splitlines():
+        if line.startswith("+++ "):
+            path = line[4:]
+            if path.startswith("b/"):
+                path = path[2:]
+            path = _decode_git_path(path)
+            current = per_file.setdefault(
+                path, {"old": set(), "new": set(), "body": []}
+            )
+            continue
+        if line.startswith("--- ") or line.startswith("diff ") or line.startswith("index "):
+            continue
+        if line.startswith("@@"):
+            m = re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@", line)
+            if m and current is not None:
+                old_ln = int(m.group(1))
+                new_ln = int(m.group(2))
+            continue
+        if current is None:
+            continue
+        if line.startswith("+"):
+            current["new"].add(new_ln)
+            new_ln += 1
+        elif line.startswith("-"):
+            current["old"].add(old_ln)
+            old_ln += 1
+        elif line.startswith("\\"):
+            pass  # "\ No newline at end of file"
+        else:
+            # context line (may be empty string for blank context)
+            current["old"].add(old_ln)
+            old_ln += 1
+            current["new"].add(new_ln)
+            new_ln += 1
+        current["body"].append(line[1:])
+    return {
+        path: {
+            "old": data["old"],
+            "new": data["new"],
+            "body": "\n".join(data["body"]),
+        }
+        for path, data in per_file.items()
+    }
+
+
+# Cited signals inside a review-summary conclusion (B2). Mirrors the
+# line-ref gate's accepted signals: L25 / L25-L30 / line 25 / :25 /
+# `fragment`. Backtick fragments shorter than 3 chars are ignored —
+# single-char fragments (`x`) match too easily to be evidence.
+_CITED_LINE_RE = re.compile(r"L(\d+)(?:\s*-\s*L?(\d+))?", re.IGNORECASE)
+_CITED_LINERE_RE = re.compile(r"\bline\s+(\d+)", re.IGNORECASE)
+_CITED_COLON_RE = re.compile(r":(\d+)")
+_CITED_FRAGMENT_RE = re.compile(r"`([^`\n]{3,})`")
+
+
+def _verify_review_summary_substance(
+    review_summary: str, diff_text: str
+) -> list[str]:
+    """B2 substance gate (audit G1-1, proposal-governance-gate-audit).
+
+    The Rule 53 format gates only verify SHAPE: every changed file is
+    mentioned, and every entry contains a line-ref signal. An agent
+    can rubber-stamp with "app.py: L9999 检查完毕" where the diff only
+    spans L1-L40, or backtick a fragment that appears nowhere. This
+    function verifies that:
+      - each cited line number (or any line of a cited range) falls
+        inside one of that file's diff hunks (old or new numbering)
+      - each backtick fragment appears verbatim in that file's hunk
+        body
+
+    Returns a list of human-readable violation strings (empty = pass).
+    Advisory by default; the caller decides advisory vs block.
+    Conservative by design (false positives erode trust in gates):
+      - entries whose file is not in the diff are skipped (cross-file
+        references are legitimate)
+      - auto-generated / governance file entries are skipped
+      - a cited range passes if ANY of its lines overlaps a hunk
+    """
+    if not review_summary or not diff_text:
+        return []
+    per_file = _parse_diff_hunks(diff_text)
+    by_basename: dict[str, list[str]] = {}
+    for path in per_file:
+        by_basename.setdefault(os.path.basename(path), []).append(path)
+
+    violations: list[str] = []
+    for part in _split_review_summary_file_parts(review_summary):
+        if ":" not in part:
+            continue
+        filepath, _, conclusion = part.partition(":")
+        filepath = re.sub(r"^[-\s]+", "", filepath).strip()
+        if _is_auto_generated_path(filepath) or _is_governance_file(filepath):
+            continue
+        diff_entry = per_file.get(filepath)
+        if diff_entry is None:
+            candidates = by_basename.get(os.path.basename(filepath), [])
+            diff_entry = per_file.get(candidates[0]) if candidates else None
+        if diff_entry is None:
+            continue  # file not in diff — nothing to verify against
+        covered = diff_entry["old"] | diff_entry["new"]
+        body = diff_entry["body"]
+
+        bad_citations: list[str] = []
+        for m in _CITED_LINE_RE.finditer(conclusion):
+            lo = int(m.group(1))
+            hi = int(m.group(2)) if m.group(2) else lo
+            if not any(ln in covered for ln in range(lo, hi + 1)):
+                bad_citations.append(
+                    f"L{lo}" if lo == hi else f"L{lo}-L{hi}"
+                )
+        for m in _CITED_LINERE_RE.finditer(conclusion):
+            ln = int(m.group(1))
+            if ln not in covered:
+                bad_citations.append(f"line {ln}")
+        for m in _CITED_COLON_RE.finditer(conclusion):
+            ln = int(m.group(1))
+            if ln not in covered:
+                bad_citations.append(f":{ln}")
+        for m in _CITED_FRAGMENT_RE.finditer(conclusion):
+            fragment = m.group(1)
+            if fragment not in body:
+                bad_citations.append(f"`{fragment[:40]}{'…' if len(fragment) > 40 else ''}`")
+
+        if bad_citations:
+            preview = part[:80] + ("..." if len(part) > 80 else "")
+            violations.append(
+                f"{preview} → 不在 diff 中: {', '.join(bad_citations[:4])}"
+                + (f" 等 {len(bad_citations)} 处" if len(bad_citations) > 4 else "")
+            )
+    return violations
+
+
 def _check_rule53b_runtime_bypass(project_root: str, quick: bool, no_verify: bool, no_verify_reason: str) -> None:
     """Rule 53b advisory: --quick / --no-verify should not be used for runtime code.
 
@@ -1636,66 +1854,12 @@ def commit(
         line_ref_pattern = re.compile(
             r"(?:L[0-9]+(?:-[0-9]+)?|line\s+[0-9]+|:[0-9]+|`[^`]+`)", re.IGNORECASE
         )
-        # 2026-07-22: strip fenced code blocks before splitting into parts.
-        # Fenced blocks (```bash\n...\n```) contain grep/curl/pytest output
-        # that looks like "327:class UserCredit(Base):" - this has a colon
-        # and would be misidentified as a file-entry conclusion, triggering
-        # false missing_line_refs. Real file-entry lines are outside blocks.
-        summary_stripped = re.sub(
-            r"`{3}[a-z]*\n[\s\S]+?\n`{3}", "", review_summary
-        )
-        # 2026-07-08: accept either newline OR ";" as file-entry separator.
-        # The original ";" separator collided with descriptions that contain
-        # ";" (eg "L789 area; L1130 area"), causing false missing-line-ref
-        # hits when the post-split tail lacked a colon. Newline is preferred
-        # because review-summary templates now routinely emit multi-line
-        # forms, but ";" remains as a compatibility fallback so existing
-        # agent output still parses.
-        # 2026-07-25e: NON_FILE_PATTERNS whitelist — skip lines that look
-        # like titles/meta info but contain ":", which the partition(":")
-        # splitter would otherwise misclassify as file-entries. Common
-        # false-positive triggers:
-        #   "业务结论 (line refs):" — Chinese title line with colon
-        #   "变更文件: ..." — section header
-        #   "Bypass: <reason>" — meta line
-        # The whitelist is conservative: only matches explicit title/meta
-        # patterns. Real file-entry lines (which start with "<path>:" or
-        # "- <path>:") are unaffected.
-        # Add CJK range (\u4e00-\u9fff) so titles like "变更文件审查结论:"
-        # (CJK char directly after "变更文件") are still recognized.
-        # 2026-10-21: tolerate a leading markdown bullet. Agents naturally
-        # write review-summary lines as a list, so the R70 hint line
-        # "Sibling-Bug-Scan: grep ..." frequently arrives as
-        # "- Sibling-Bug-Scan: grep ...". The old `^`-anchored pattern missed
-        # the bullet, the line was classified as a file entry, and the
-        # line-ref gate demanded a line number for a meta line that can never
-        # have one. That produced a two-gate deadlock impression (R70 passes,
-        # R53 blocks on the R70 hint itself). Reproduced with 4 bullet
-        # variants before this fix.
-        _NON_FILE_TITLE_PATTERNS = re.compile(
-            r"^(?:[-*+\u2022]\s*)?"
-            r"(?:"
-            r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
-            r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling|"
-            r"Verify|Review|Bypass|Hotfix"
-            r")(?:[\s\u4e00-\u9fff(:：])",
-            re.UNICODE | re.IGNORECASE,
-        )
-        # 2026-10-21: same bullet tolerance as _NON_FILE_TITLE_PATTERNS above
-        # (sibling-bug scan for the R53 deadlock report). Without it a line
-        # like "- spec: fix-foo" is classified as a file entry.
-        _SPEC_TITLE_PATTERN = re.compile(
-            r"^(?:[-*+\u2022]\s*)?spec[:\s]", re.UNICODE | re.IGNORECASE
-        )
-
-        file_parts = []
-        for part in re.split(r"[\n;]+", summary_stripped):
-            part = part.strip()
-            if not part:
-                continue
-            if _NON_FILE_TITLE_PATTERNS.match(part) or _SPEC_TITLE_PATTERN.match(part):
-                continue  # skip title/meta lines
-            file_parts.append(part)
+        # 2026-07-22 / 2026-07-08 / 2026-07-25e / 2026-10-21: fenced-block
+        # stripping, newline/";" splitting, meta-line whitelist and bullet
+        # tolerance now live in the shared module-level helper
+        # _split_review_summary_file_parts (extracted 2026-11-04, audit B2)
+        # so this gate and the B2 substance gate parse entries identically.
+        file_parts = _split_review_summary_file_parts(review_summary)
         # 2026-07-08g: substantive-review soft advisory.
         # Lance retro: passing line-ref gate with content like
         # "app.py: L25 重命名变量，语义等价"
@@ -1825,6 +1989,42 @@ def commit(
             print("    别加 `-`/`*` 列表符号，否则会被当文件条目要求行号)")
             print("<!-- vibe:commit_review_gate: active_inspection_advisory -->")
             return 9
+
+        # B2 substance gate (audit G1-1, proposal-governance-gate-audit
+        # 2026-11-04): the format gates above only verify SHAPE — every
+        # changed file mentioned + a line-ref signal present. An agent can
+        # rubber-stamp with "app.py: L9999 检查完毕" when the diff spans
+        # L1-L40, or backtick a fragment that exists nowhere in the diff.
+        # This check verifies cited line numbers fall inside the file's
+        # diff hunks and backtick fragments appear verbatim in the hunk
+        # body. ADVISORY first (proposal §6: run ~2 weeks to collect the
+        # false-positive rate, then flip to block). Escapes:
+        #   VIBE_REVIEW_SUBSTANCE=off    silence the advisory entirely
+        #   VIBE_REVIEW_SUBSTANCE=block  exit 10 on violations (future
+        #                                default once FP rate is known)
+        _substance_mode = os.environ.get("VIBE_REVIEW_SUBSTANCE", "").strip().lower()
+        if _substance_mode != "off" and full_diff and full_diff != "(no tracked changes)":
+            _substance_violations = _verify_review_summary_substance(
+                review_summary, full_diff
+            )
+            if _substance_violations:
+                print()
+                if _substance_mode == "block":
+                    print("🔒 Review-summary 实质门禁 — 引用与 diff 不符 (B2):")
+                else:
+                    print("⚠️  Review-summary 实质 advisory — 部分引用在 diff 中无法验证 (B2, 暂不阻塞):")
+                print(f"   以下 {len(_substance_violations)} 条结论的引用与当前 diff 对不上:")
+                for i, v in enumerate(_substance_violations[:5], 1):
+                    print(f"     {i}) {v}")
+                if len(_substance_violations) > 5:
+                    print(f"     ... 还有 {len(_substance_violations) - 5} 条")
+                print()
+                print("   判据: 行号必须落在该文件 diff hunk 范围内; 反引号片段必须")
+                print("   在 diff 正文中逐字出现。请修正引用或重读 diff 后重写结论。")
+                print("   人工核实的跨文件引用可用 VIBE_REVIEW_SUBSTANCE=off 本次跳过。")
+                print("<!-- vibe:commit_review_gate: summary_substance -->")
+                if _substance_mode == "block":
+                    return 10
 
     # Rule 53b: --quick advisory for runtime code
     if quick:
