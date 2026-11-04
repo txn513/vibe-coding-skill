@@ -156,16 +156,54 @@ def record_review(
         count=1,
         flags=re.MULTILINE,
     )
-    payload = "\n".join([conclusion, basis, evidence, reviewer])
-    content = re.sub(
-        r"^>\s*Decision-Record:\s*.*$",
-        lambda _: f"> Decision-Record: {text_digest(payload)}",
-        content,
-        count=1,
-        flags=re.MULTILINE,
+    # 2026-11-04 (audit G1-2 / B1): the re.sub calls above only REPLACE
+    # existing template lines. On a drifted or hand-edited review file the
+    # missing lines made every sub silently no-op while the function still
+    # printed ✅ — the invalid review only surfaced later at
+    # `vibe advance released` (measured: 48% of historical reviews lack
+    # Decision-Record). Repair policy: the pending-conclusion row is
+    # guaranteed by _latest_pending_review's selection criterion; any of
+    # the four metadata lines that is absent gets INSERTED; the final
+    # content is then validated with the same predicate the advance gate
+    # uses, and failure is loud instead of a false ✅.
+    appended: list[str] = []
+    if not re.search(r"Reviewer:\s*[^|\n]+", content):
+        appended.append(f"Reviewer: {reviewer} ")
+    if not re.search(r"^-\s*结论依据[^:]*:.*$", content, re.MULTILINE):
+        appended.append(f"- 结论依据: {basis}")
+    if not re.search(r"^-\s*已核对的验证证据[^:]*:.*$", content, re.MULTILINE):
+        appended.append(f"- 已核对的验证证据: {evidence}")
+    has_decision_record = re.search(
+        r"^>\s*Decision-Record:\s*.*$", content, re.MULTILINE
     )
+    payload = "\n".join([conclusion, basis, evidence, reviewer])
+    decision_digest = text_digest(payload)
+    if has_decision_record:
+        content = re.sub(
+            r"^>\s*Decision-Record:\s*.*$",
+            f"> Decision-Record: {decision_digest}",
+            content,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    if appended:
+        content = content.rstrip("\n") + "\n\n" + "\n".join(appended) + "\n"
+    if not has_decision_record:
+        content = content.rstrip("\n") + "\n" + f"> Decision-Record: {decision_digest}\n"
+    # End-state self-check: same predicate as the advance released gate
+    # (set_status._review_decision_valid). Lazy import — record_review is
+    # imported by vibe alongside set_status, and set_status does not
+    # import record_review, so there is no cycle at call time.
+    from set_status import _review_decision_valid
+
+    if not _review_decision_valid(content):
+        raise ValueError(
+            "审查记录写入后未通过 Decision-Record 自检——review 文件模板已漂移，"
+            f"请删除后用 vibe 重新生成 review 再记录: {review_file}"
+        )
     atomic_write(review_file, content)
-    print(f"✅ 已记录审查结论: {review_file}")
+    note = f"（补插 {len(appended)} 行缺失的元数据）" if appended else ""
+    print(f"✅ 已记录审查结论: {review_file}{note}")
 
     # Rule 53d: clear pending review marker if one exists.
     # A review decision means the bypassed review has been addressed.
