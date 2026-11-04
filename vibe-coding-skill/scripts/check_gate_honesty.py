@@ -137,6 +137,34 @@ def _probe_b1_record_review_selfcheck() -> tuple[bool, str]:
     return True, "missing Decision-Record flagged"
 
 
+def _probe_s4_long_run_fake_green() -> tuple[bool, str]:
+    """A run killed at 16% (no summary, zero FAILED lines) must NOT judge
+    as evidence — 'grep FAILED → 0' must never equal 'all passed'."""
+    import long_run_batch
+    import tempfile
+    import shutil
+
+    killed = "........[8%] ........[16%] ......"  # no summary, no FAILED
+    tmp = tempfile.mkdtemp(prefix="honesty-s4-")
+    try:
+        p = long_run_batch.batch_paths(tmp, "batch-1")
+        Path(p["log"]).write_text(killed, encoding="utf-8")
+        Path(p["exit"]).write_text("1\n", encoding="utf-8")
+        Path(p["files"]).write_text("a.py\n", encoding="utf-8")
+        v = long_run_batch.judge_batch(p, long_run_batch.DEFAULT_SUMMARY_RE)
+        if v["valid"]:
+            return False, "killed-at-16% run judged as valid evidence"
+        # and a genuine run must stay valid (probe must catch rot, not
+        # reject everything)
+        Path(p["log"]).write_text("2 passed in 0.1s\n", encoding="utf-8")
+        v2 = long_run_batch.judge_batch(p, long_run_batch.DEFAULT_SUMMARY_RE)
+        if not v2["valid"]:
+            return False, f"valid run rejected: {v2['reason']}"
+        return True, "killed run flagged invalid, genuine run accepted"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 # The manifest: gate name → probe. New gates MUST register here
 # (SKILL.md, D-stage exit criterion). Order = report order.
 GATE_PROBES = {
@@ -145,6 +173,7 @@ GATE_PROBES = {
     "b3_evidence_replay": _probe_b3_evidence_replay,
     "b4_review_provenance": _probe_b4_provenance,
     "c2_plan_checkbox_authority": _probe_c2_plan_autocheck,
+    "s4_long_run_fake_green": _probe_s4_long_run_fake_green,
 }
 
 

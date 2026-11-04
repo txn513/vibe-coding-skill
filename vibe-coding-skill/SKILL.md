@@ -693,6 +693,27 @@ project).
     audit again (`--compare`) — and per audit §6, faster alone is not a
     pass: pair it with `check-gate-honesty` to prove nothing went blind.
     Measure on an idle machine; the report says so too.
+    46i. **Long runs must be observable, and green needs proof (S4)**:
+    any test run expected to outlive ~5 minutes (or the tool timeout)
+    must not be a single fire-and-forget command — a run killed at 16%
+    leaves no summary, no failure list, and 30 wasted minutes. Either
+    run it in a pollable background task or split it with `vibe
+    long-run`: `split` cuts an explicit file list (never globs) into
+    bounded manifests; `run` executes batches SERIALLY (local batches
+    share DB/ports/tmp — parallelism is CI's privilege) persisting each
+    batch's triple (log + exit file + file list); `validate` is the
+    fake-green judge — a batch is evidence ONLY if its exit file is
+    numeric AND its summary line matches AND no invalid marker (`no
+    tests ran` / `INTERNALERROR` / `Traceback`) appears. `grep FAILED
+    → 0` is NOT a pass; a missing exit file means killed, never green.
+    `aggregate` is an alias — two names, ONE judge, so no second
+    drifting judge gets written (the B2/B4 single-parser rule). Batch
+    results are for reading failure lists only; characterizing a
+    failure requires a single-file rerun. The judge is registered in
+    `GATE_PROBES` (`s4_long_run_fake_green`): a killed-at-16% output
+    must judge invalid and a genuine run must stay valid. Full
+    protocol (split criteria, worktree baselines, metered-resource
+    dispatch): `references/long-test-batch-protocol.md`.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current

@@ -561,6 +561,14 @@ def main() -> None:
                                help="与基线对比（缺省用 --save 存的路径）")
     latency_audit.add_argument("--json", action="store_true", help="输出机器可读 JSON")
 
+    long_run = sub.add_parser(
+        "long-run",
+        help="长跑批处理：bounded batch + 三件套 + 假绿门禁 (S4)")
+    long_run.add_argument("subargs", nargs=argparse.REMAINDER,
+                          metavar="SUBCOMMAND",
+                          help="split|run|validate|aggregate 及其参数"
+                               "（--help 看 long_run_batch.py）")
+
     tidy_cmd = sub.add_parser("tidy", help="清理 .agents/ 目录结构 (Directory Contract)")
     tidy_cmd.add_argument("project_root")
     tidy_cmd.add_argument("--dry-run", action="store_true", default=True,
@@ -865,6 +873,15 @@ def main() -> None:
     if args.operation == "init":
         import init_project
         init_project.init_project(args.project_root, args.type, args.force)
+        return
+
+    if args.operation == "long-run":
+        # root-less utility (S4): subargs carry their own paths
+        import long_run_batch as _lrb
+        subargs = [a for a in args.subargs if a != "--"]
+        rc = _lrb.main(subargs if subargs else ["--help"])
+        if rc:
+            raise SystemExit(rc)
         return
 
     root = os.path.abspath(args.project_root)
@@ -1297,6 +1314,7 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
             ("vibe gc-archive <path>", "Pack cold archive dirs into one tarball (A3)"),
             ("vibe gate-triage <path>", "Find never-blocking, always-red advisory checks (S1)"),
             ("vibe latency-audit <path>", "Governance perf baseline: timings, sizes, I/O (S2)"),
+            ("vibe long-run split|run|validate", "Bounded test batches + fake-green judge (S4)"),
             ("vibe propose-skill-upgrade <path> <title>", "Create Skill upgrade candidate"),
         ]),
         ("7. Skill admin (admin only)", [
