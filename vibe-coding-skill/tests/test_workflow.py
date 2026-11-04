@@ -3744,7 +3744,14 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=_combined(result))
         self.assertIn("Plan checkbox progress", result.stdout)
 
-    def test_status_warns_when_completed_spec_has_stale_plan_progress(self) -> None:
+    def test_done_advance_autochecks_plan_and_status_stops_warning(self) -> None:
+        """Audit C2 (2026-11-04): checkbox authority transfers to the
+        status machine at terminal transitions. Advancing to
+        done/released auto-checks the remaining plan boxes, so a done
+        spec can no longer read as 0% done (G2-2: 247/942 done specs
+        had 0%-checked plans) and status must stop warning stale for it.
+        The review-time stale warning is unchanged (review is not
+        terminal — the plan's "Code Review" task is still open)."""
         _write_spec(self.project, "stale-done-plan", risk="medium")
 
         self.assertEqual(self._advance("stale-done-plan", "spec-ready").returncode, 0)
@@ -3754,15 +3761,30 @@ class IntegrationTests(unittest.TestCase):
             "stale-done-plan", "verify", "passed", f"测试通过，覆盖 {AC_ALL}"
         )
         self.assertEqual(self._advance("stale-done-plan", "review").returncode, 0)
+
+        # Pre-C2 behavior kept: at review the plan is unchecked and
+        # status still warns stale.
+        result = self._vibe("status", str(self.project))
+        self.assertEqual(result.returncode, 0, msg=_combined(result))
+        self.assertIn("plan progress may be stale", result.stdout)
+        self.assertIn("stale-done-plan", result.stdout)
+
         self._approve_review("stale-done-plan")
         self._record_evidence("stale-done-plan", "release", "passed", "部署成功")
         self.assertEqual(self._advance("stale-done-plan", "released").returncode, 0)
         self.assertEqual(self._advance("stale-done-plan", "done").returncode, 0)
 
+        # C2: the done advance flipped every remaining box and left a
+        # provenance marker.
+        plan = (
+            self.project / ".agents" / "plans" / "stale-done-plan.md"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("- [ ]", plan)
+        self.assertIn("vibe:plan_autochecked", plan)
+
         result = self._vibe("status", str(self.project))
         self.assertEqual(result.returncode, 0, msg=_combined(result))
-        self.assertIn("plan progress may be stale", result.stdout)
-        self.assertIn("stale-done-plan", result.stdout)
+        self.assertNotIn("plan progress may be stale", result.stdout)
 
     def test_changelog_auto_generated_on_release(self) -> None:
         _write_spec(self.project, "feature-x", risk="medium")
