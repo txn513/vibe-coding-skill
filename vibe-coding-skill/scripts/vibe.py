@@ -303,6 +303,12 @@ def main() -> None:
         # auto-fire — when batch jobs want only retros-based signals and
         # don't want proposal-file scans polluting the aggregator output.
         command.add_argument("--skip-upgrade-signals", action="store_true")
+        # A1 (proposal-governance-gate-audit): compressed per-turn output.
+        # Default render unchanged; --brief folds done specs to counts and
+        # collapses the hint tail to a top-5 warning digest.
+        if name in ("status", "next"):
+            command.add_argument("--brief", action="store_true",
+                                 help="压缩输出：done 折叠计数、提示折叠为 top-5 告警 + 总数")
 
     # resume — registered independently so it does NOT inherit the
     # next-only escape hatches (--skip-self-analyze / --skip-upgrade-signals).

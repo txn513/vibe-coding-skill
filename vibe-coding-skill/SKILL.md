@@ -124,6 +124,18 @@ the state machine) — never re-implementation. `vibe commit` additionally
 warns when a business-code commit lacks the trailer, or when the trailer's
 spec never entered in-progress.
 
+### Brief output for per-turn agent loops (--brief, 2026-11-04)
+
+On large projects the full render can be hundreds of lines. When you
+only need the per-turn essentials (current spec / stuck gate / next
+command), use `vibe status <root> --brief` or `vibe next <root>
+--brief`: done/draft specs fold to counts, the hint tail collapses to
+a top-5 warning digest + total, and all `<!-- vibe:* -->` machine
+markers survive. Default output is unchanged; use it whenever you
+would otherwise re-read the full render every turn (audit A1:
+572 → 70 lines, 28,652-char single line eliminated on the reference
+project).
+
 ## Core Rules
 
 <!-- ENFORCE: id=R1, hook=agent_end, action=check_gates, message=确保所有 gate 通过后才确认完成 -->

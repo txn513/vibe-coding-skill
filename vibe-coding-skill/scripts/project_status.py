@@ -52,7 +52,25 @@ def project_status(project_root: str, args=None) -> None:
             unconditionally — on large projects that meant ~824s of
             O(N×M) self-analyze per status call
             (SKILL-PROPOSAL-20261028-VIBE-CLI-LATENCY, P2).
+            `--brief` (2026-11-04, proposal-governance-gate-audit A1):
+            compress the output for per-turn agent consumption — done
+            specs fold to counts, dropped hint lines collapse to a
+            top-5 warning digest + total. Default output is unchanged.
     """
+    if bool(getattr(args, "brief", False)):
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            _project_status_full(project_root, args)
+        for line in _brief_status_lines(buf.getvalue()):
+            print(line)
+        return
+    _project_status_full(project_root, args)
+
+
+def _project_status_full(project_root: str, args=None) -> None:
     project_root = os.path.abspath(project_root)
     skip_self_analyze = bool(getattr(args, "skip_self_analyze", False))
     skip_upgrade_signals = bool(getattr(args, "skip_upgrade_signals", False))
@@ -544,6 +562,31 @@ def _print_skill_upgrade_advisory(project_root: str) -> None:
 
 
 def project_next(project_root: str, args=None) -> dict:
+    """Print only the highest-priority governed next action.
+
+    Auto-fires self_analyze (P1+, 2026-07-11). Pass `args` with a
+    truthy `--skip-self-analyze` to bypass the analyzer side-channel
+    for tests / emergency speed.
+
+    `--brief` (2026-11-04, audit A1): keep the 📍 header + the 💡
+    recommendation block (through its machine markers) + a top-5
+    warning digest; drop the hint tail. Return value is unchanged —
+    downstream callers still get the full recommendation dict.
+    """
+    if bool(getattr(args, "brief", False)):
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            result = _project_next_full(project_root, args)
+        for line in _brief_next_lines(buf.getvalue()):
+            print(line)
+        return result
+    return _project_next_full(project_root, args)
+
+
+def _project_next_full(project_root: str, args=None) -> dict:
     """Print only the highest-priority governed next action.
 
     Auto-fires self_analyze (P1+, 2026-07-11). Pass `args` with a
@@ -2710,6 +2753,172 @@ def _print_recommendation(recommendation: dict) -> None:
     print(f"<!-- vibe:next_action: {recommendation.get('action', '')} -->")
     if recommendation.get("spec"):
         print(f"<!-- vibe:next_target: {recommendation['spec']} -->")
+
+
+# --- --brief output compression (2026-11-04, audit A1) ---------------------
+# proposal-governance-gate-audit H1: full `vibe status` renders 572 lines
+# (~7-9k tokens) per call while the agent needs three things — current
+# spec, stuck gate, next command. Both brief filters are PURE functions
+# over captured full-render text: the default render path is untouched,
+# and the filters are unit-testable without running the aggregator.
+
+_DONE_FOLD_STATUSES = {"done", "cancelled", "superseded"}
+# Brief folds these listing lines to counts. draft names are folded too:
+# they are all zero-artifact placeholders and reappear in full output.
+_BRIEF_FOLD_STATUSES = {"draft", "done", "cancelled", "superseded"}
+_ARTIFACT_ROW = re.compile(r"^     .*\bplan [✓✗]")
+_BRIEF_MODEL_LINE_PREFIXES = ("   模型", "   具体模型", "   升级条件")
+_STATUS_LIST_LINE = re.compile(r"^   (\S+) ([A-Za-z][\w-]*): (.*\S)\s*$")
+_NEXT_ACTION_MARKER = re.compile(r"^<!-- vibe:next_action:.*$")
+_MARKER_LINE = re.compile(r"^<!-- vibe:")
+_WARN_SIGNS = ("⚠️", "❌", "🚫")
+_BRIEF_KEEP_PREFIXES = (
+    "🚫 阻塞:", "🔨 进行中:", "✅ 待开发:", "💤", "📭",
+    "⚠️  做完没关", "👀 待审查:", "📦 已生成", "📝 已完成回顾",
+    "📋 暂无功能规格",
+)
+
+
+def _brief_warning_digest(dropped: list[str], out: list[str]) -> None:
+    """Collapse dropped lines to top-5 warnings + total (audit A1)."""
+    warns = [ln for ln in dropped if any(s in ln for s in _WARN_SIGNS)]
+    if not warns:
+        return
+    out.append("")
+    for ln in warns[:5]:
+        out.append(ln)
+    if len(warns) > 5:
+        out.append(f"   … 另有 {len(warns) - 5} 条告警省略")
+
+
+def _brief_recommendation_block(chunk: list[str]) -> tuple[list[str], list[str]]:
+    """Split a 💡 chunk at its next_action/next_target machine markers.
+
+    _print_recommendation ALWAYS ends with those markers, so everything
+    after them is hint output that leaked into the same blank-line
+    chunk — safe to drop. Model-tier mapping lines (模型建议/具体模型/
+    升级条件) are dropped as low per-turn value; they stay in full
+    output.
+    """
+    stop = len(chunk)
+    for i, ln in enumerate(chunk):
+        if _NEXT_ACTION_MARKER.match(ln):
+            stop = i + 1
+            while stop < len(chunk) and _MARKER_LINE.match(chunk[stop]):
+                stop += 1
+            break
+    kept = [
+        ln for ln in chunk[:stop]
+        if not ln.startswith(_BRIEF_MODEL_LINE_PREFIXES)
+    ]
+    return kept, chunk[stop:]
+
+
+def _sweep_missing_markers(lines: list[str], out: list[str]) -> None:
+    """Rule 52/50 guard: machine markers must survive brief mode even if
+    they were printed inside dropped hint blocks."""
+    emitted = set(out)
+    for ln in lines:
+        if _MARKER_LINE.match(ln) and ln not in emitted:
+            out.append(ln)
+            emitted.add(ln)
+
+
+def _brief_status_lines(text: str) -> list[str]:
+    lines = text.splitlines()
+    chunks: list[list[str]] = []
+    cur: list[str] = []
+    for ln in lines:
+        if ln.strip():
+            cur.append(ln)
+        elif cur:
+            chunks.append(cur)
+            cur = []
+    if cur:
+        chunks.append(cur)
+
+    out: list[str] = []
+    dropped: list[str] = []
+    for chunk in chunks:
+        head = chunk[0]
+        if _MARKER_LINE.match(head):
+            out.extend(chunk)
+        elif head.startswith("💡"):
+            kept, tail = _brief_recommendation_block(chunk)
+            out.extend(kept)
+            dropped.extend(tail)
+        elif head.startswith(("📊", "   项目:", "   阶段:")):
+            out.extend(chunk)
+        elif head.startswith("📋 功能规格"):
+            pre: list[str] = []
+            rows: list[str] = []
+            seen_artifact_header = False
+            for ln in chunk:
+                if ln.startswith("   产物完整度:"):
+                    seen_artifact_header = True
+                    continue
+                if seen_artifact_header and _ARTIFACT_ROW.match(ln):
+                    rows.append(ln)
+                else:
+                    pre.append(ln)
+            for ln in pre:
+                m = _STATUS_LIST_LINE.match(ln)
+                if m and m.group(2) in _BRIEF_FOLD_STATUSES:
+                    count = len(m.group(3).split(", "))
+                    out.append(f"   {m.group(1)} {m.group(2)}: {count} 个（折叠）")
+                else:
+                    out.append(ln)
+            # Keep only specs with at least one artifact present (real
+            # WIP signal); all-✗ rows are placeholder noise that folds
+            # into the summary line below.
+            kept_rows = [ln for ln in rows if "✓" in ln][:10]
+            if kept_rows:
+                out.append("   产物完整度:")
+                out.extend(kept_rows)
+                hidden = len(rows) - len(kept_rows)
+                if hidden > 0:
+                    out.append(
+                        f"     …（--brief 折叠 {hidden} 行产物明细；全量输出查看）")
+            elif rows:
+                out.append(
+                    f"   产物完整度: {len(rows)} 个活跃 spec 均无产物记录（--brief 折叠）")
+        elif head.startswith("📐 整体进度:"):
+            out.append(head)
+            dropped.extend(chunk[1:])
+        elif head.startswith(_BRIEF_KEEP_PREFIXES):
+            out.extend(chunk)
+        else:
+            dropped.extend(chunk)
+
+    _brief_warning_digest(dropped, out)
+    out.append("")
+    out.append(
+        f"（--brief 模式：省略 {len(dropped)} 行明细与提示；全量输出运行 vibe status）"
+    )
+    _sweep_missing_markers(lines, out)
+    return out
+
+
+def _brief_next_lines(text: str) -> list[str]:
+    lines = text.splitlines()
+    idx = next((i for i, ln in enumerate(lines) if ln.startswith("💡")), None)
+    if idx is None:
+        return lines  # no recommendation rendered — pass through untouched
+    out = lines[:1]  # 📍 header
+    dropped = lines[1:idx]
+    chunk: list[str] = []
+    for ln in lines[idx:]:
+        chunk.append(ln)
+    kept, tail = _brief_recommendation_block(chunk)
+    out.extend(kept)
+    dropped.extend(tail)
+    _brief_warning_digest(dropped, out)
+    out.append("")
+    out.append(
+        f"（--brief 模式：省略 {len(dropped)} 行诊断与提示；全量输出运行 vibe next）"
+    )
+    _sweep_missing_markers(lines, out)
+    return out
 
 
 def _apply_model_mapping(project_root: str, recommendation: dict) -> None:
