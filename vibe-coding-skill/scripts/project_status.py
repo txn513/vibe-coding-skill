@@ -968,12 +968,27 @@ def _aggregate_signals(project_root: str, *, skip_self_analyze: bool = False, sk
     """
     import scan_cache
 
+    # Side-channel: on a FRESH compute the caller (report persisting in
+    # _maybe_inject_governance_candidates) needs the full `raw` payload
+    # (with Counter objects) — but raw is not JSON-safe, so it cannot
+    # live in the cached projection. A2 originally stripped raw from
+    # _compute's return, which silently killed report persisting for
+    # EVERY call (fresh ones included) — the self-analyze.md report was
+    # never written again (found 2026-11-04, flake hunt on
+    # test_self_analyze_report_persisted_to_disk). On a cache hit raw
+    # stays empty, which is correct: identical inputs produced identical
+    # reports on the compute that populated the cache, and a report
+    # deletion changes the reports/ filename set in the fingerprint, so
+    # the next call recomputes and re-persists.
+    fresh_raw: dict = {}
+
     def _compute() -> dict:
         full = _aggregate_signals_uncached(
             project_root,
             skip_self_analyze=skip_self_analyze,
             skip_upgrade_signals=skip_upgrade_signals,
         )
+        fresh_raw.update(full.get("raw", {}) or {})
         # Cache only the JSON-safe projection; `raw` holds Counter
         # objects that json.dumps would choke on (silently, killing the
         # cache write — found live on the reference project 2026-11-04).
@@ -990,7 +1005,7 @@ def _aggregate_signals(project_root: str, *, skip_self_analyze: bool = False, sk
         "skill_candidates": payload.get("skill_candidates", []),
         "project_signals": payload.get("project_signals", []),
         "acknowledged": payload.get("acknowledged", []),
-        "raw": payload.get("raw", {}),
+        "raw": {} if _from_cache else dict(fresh_raw),
     }
 
 
