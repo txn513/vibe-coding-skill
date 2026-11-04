@@ -12,6 +12,7 @@ Valid statuses: draft, spec-ready, in-progress, review, done, blocked
 import argparse
 import os
 import re
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1462,14 +1463,65 @@ def _has_bug_evidence(
     return True, None
 
 
+# Artifact dependency reference: `spec@<commit>` (SKILL-PROPOSAL-20261026).
+# Declares "this spec consumes artifacts already merged under that commit",
+# letting a child spec advance while the parent spec waits on unrelated work.
+_ARTIFACT_REF_RE = re.compile(r"^(\S+)@([0-9a-fA-F]{7,40})$")
+
+
+def _artifact_ref_satisfied(project_root: str, spec_name: str, commit_hash: str) -> bool:
+    """True iff the referenced commit is merged AND bound to `spec_name`.
+
+    Three mechanical checks (admin review 2026-11-04 — tightened from the
+    proposal's bare "commit exists"):
+    1. commit exists in history (`git log` resolves any short hash);
+    2. reachable from HEAD (i.e. actually merged into the current line —
+       a commit parked on a side branch does not count);
+    3. its message carries a `spec: <spec_name>` trailer, anchoring the
+       artifact to the declared parent spec (prevents citing an unrelated
+       commit to satisfy the gate).
+    """
+    try:
+        log = subprocess.run(
+            ["git", "log", "-1", "--format=%H%x09%B", commit_hash],
+            cwd=project_root, capture_output=True, text=True, timeout=15,
+        )
+        if log.returncode != 0 or not log.stdout:
+            return False
+        full_hash, _, message = log.stdout.partition("\t")
+        trailer = re.search(
+            rf"^spec:\s*{re.escape(spec_name)}\s*$", message, re.MULTILINE)
+        if not trailer:
+            return False
+        merged = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", full_hash, "HEAD"],
+            cwd=project_root, capture_output=True, text=True, timeout=15,
+        )
+        return merged.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _dependencies_done(project_root: str, dependencies: list[str]) -> bool:
     for dependency in dependencies:
+        artifact_ref = _ARTIFACT_REF_RE.match(dependency)
+        if artifact_ref:
+            if not _artifact_ref_satisfied(
+                    project_root, artifact_ref.group(1), artifact_ref.group(2)):
+                return False
+            continue
         path = os.path.join(project_root, ".agents", "specs", f"{dependency}.md")
         if not os.path.exists(path):
             return False
         with open(path, encoding="utf-8") as handle:
             match = re.search(r">\s*状态:\s*(\S+)", handle.read())
-        if not match or match.group(1) != "done":
+        if not match:
+            return False
+        # Real spec files carry annotated status tokens (`done（🔴 ...`);
+        # strip the non-ASCII suffix before comparing — same convention
+        # as impl_trace. Exact comparison used to reject annotated done.
+        base_status = re.sub(r"[^\x00-\x7f].*$", "", match.group(1)) or match.group(1)
+        if base_status != "done":
             return False
     return True
 

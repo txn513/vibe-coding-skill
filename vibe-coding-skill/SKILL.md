@@ -471,7 +471,14 @@ spec never entered in-progress.
     declared dependencies cannot advance to `in-progress` until all
     dependency specs have reached at least `released` status. If a
     dependency is blocked or stalled, the Agent must surface it as a
-    blocker rather than skipping or softening the dependency.
+    blocker rather than skipping or softening the dependency. Exception
+    (SKILL-PROPOSAL-20261026): a dependency written as `spec@<commit>`
+    is an ARTIFACT dependency — satisfied mechanically when the commit
+    exists, is reachable from HEAD (merged), and its message carries a
+    `spec: <spec>` trailer. Use it only when the child consumes the
+    parent's already-merged artifacts and shares no other state with
+    the parent; NEVER declare a real dependency as `依赖: 无` to route
+    around the gate.
 33. **Auto-record progress before context switch**: When the Agent detects
     that the user is switching from an `in-progress` spec to a different
     task (e.g. a new bug, a new requirement, or a different spec), the
