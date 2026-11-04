@@ -634,6 +634,16 @@ project).
     tarball is verified member-by-member BEFORE any original is removed;
     `--restore <spec>` unpacks one spec dir back. Nothing is destroyed —
     packing is not deletion.
+    46b. **Evidence is replayable, not just archived (B3)**: `vibe
+    evidence-replay <project> <spec> [name]` re-runs the commands recorded
+    in an evidence file (recovered from `$ ` lines whose digest reconciles
+    with the `Command-Digests:` header — output noise cannot fake a match)
+    and compares exit codes with the recorded `| Exit:` values. Verdict
+    REPLAY_OK / REPLAY_DRIFT (rc 0/1; 2 = file missing). Output diffs are
+    REPORTED but never affect the verdict — output normalization is
+    project-specific. A `passed` evidence whose commands now fail is drift:
+    the proof no longer holds. Sibling subcommand (not `vibe evidence
+    --replay`) because the evidence recorder has four required positionals.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current

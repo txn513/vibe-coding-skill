@@ -575,6 +575,17 @@ def main() -> None:
     evidence.epilog = EVIDENCE_EPILOG
     evidence.formatter_class = argparse.RawDescriptionHelpFormatter
 
+    replay = sub.add_parser(
+        "evidence-replay",
+        help="重放 evidence 记录的命令，检测漂移 (B3; REPLAY_OK/REPLAY_DRIFT)")
+    replay.add_argument("project_root")
+    replay.add_argument("spec_name")
+    replay.add_argument("evidence_name", nargs="?", default=None,
+                        help="不填则重放该 spec 全部 evidence 文件")
+    replay.add_argument("--timeout", type=int, default=600,
+                        help="单条命令超时秒数 (默认 600)")
+    replay.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
     decision = sub.add_parser("review-decision")
     decision.add_argument("project_root")
     decision.add_argument("spec_name")
@@ -999,6 +1010,18 @@ def main() -> None:
 
     elif args.operation == "security-scan":
         raise SystemExit(security_scan.main(root, fix=args.fix))
+
+    elif args.operation == "evidence-replay":
+        import evidence_replay as _replay
+        rc = _replay.main([
+            args.project_root,
+            args.spec_name,
+            *( [args.evidence_name] if args.evidence_name else [] ),
+            "--timeout", str(args.timeout),
+            *( ["--json"] if args.json else [] ),
+        ])
+        if rc:
+            raise SystemExit(rc)
 
     elif args.operation == "evidence":
         misplaced = record_evidence.misplaced_vibe_options(args.exec_command)
