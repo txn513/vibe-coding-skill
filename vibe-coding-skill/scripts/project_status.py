@@ -66,8 +66,19 @@ def project_status(project_root: str, args=None) -> None:
             _project_status_full(project_root, args)
         for line in _brief_status_lines(buf.getvalue()):
             print(line)
-        return
-    _project_status_full(project_root, args)
+    else:
+        _project_status_full(project_root, args)
+    # D2 (audit 2026-11-04): latency observability — last recorded
+    # durations + budget advisory. Printed after both render paths so
+    # --brief keeps it too; silent when no data / any failure.
+    try:
+        import latency_budget
+        line = latency_budget.summary_line(project_root)
+        if line:
+            print()
+            print(line)
+    except Exception:  # noqa: BLE001 — observability must not break status
+        pass
 
 
 def _project_status_full(project_root: str, args=None) -> None:

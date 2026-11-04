@@ -171,6 +171,23 @@ def amend_spec(project_root: str, spec_name: str, description: str, apply: bool 
     else:
         print(f"ℹ️  无 plan 文件，跳过 digest 刷新: {spec_name}")
 
+    # C3 (audit 2026-11-04): non-destructive amend keeps review/evidence
+    # in place, so cascade their 规格摘要 to the new spec digest — H3's
+    # "typo fix = re-record three artifacts" ceremony only applies to
+    # destructive amends (which archive downstream per Rule 7 anyway).
+    # The cascade marker makes every touched file visible for review.
+    if not is_destructive:
+        try:
+            import digest_cascade as _dc
+            _result = _dc.cascade(project_root, spec_name, apply=True)
+            if _result["touched"]:
+                print(
+                    f"✅ digest 级联刷新 {len(_result['touched'])} 个下游文件 "
+                    f"(evidence/review)：请核对其语义仍成立"
+                )
+        except Exception as e:  # noqa: BLE001 — advisory, never block amend
+            print(f"⚠️  digest 级联跳过 ({spec_name}): {e}")
+
     # Governance upgrade candidate 2026-07-13: warn about stale evidence digests.
     from common import print_evidence_digest_advisory
     print_evidence_digest_advisory(project_root, spec_name)

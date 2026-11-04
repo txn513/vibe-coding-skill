@@ -514,6 +514,30 @@ def main() -> None:
                         help="从 gc tarball 恢复指定 spec 的归档目录")
     gc_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
 
+    cascade_cmd = sub.add_parser(
+        "digest-cascade",
+        help="刷新下游 plan/evidence/review 的规格摘要 (C3, H3)")
+    cascade_cmd.add_argument("project_root")
+    cascade_cmd.add_argument("spec_name")
+    cascade_cmd.add_argument("--apply", action="store_true",
+                             help="实际刷新；默认 dry-run")
+    cascade_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
+    triage_cmd = sub.add_parser(
+        "rules-triage",
+        help="规则分诊：可绑门禁 vs 经验提示 (C4, H4)")
+    triage_cmd.add_argument("project_root")
+    triage_cmd.add_argument("--apply", action="store_true",
+                            help="实际迁移经验提示文件到 rules/references/")
+    triage_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
+    honesty_cmd = sub.add_parser(
+        "check-gate-honesty",
+        help="门禁诚实性探针：构造违规 → 断言变红 (D1)")
+    honesty_cmd.add_argument("--all", action="store_true", help="运行全部注册探针")
+    honesty_cmd.add_argument("--list", action="store_true", help="列出注册探针")
+    honesty_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
     tidy_cmd = sub.add_parser("tidy", help="清理 .agents/ 目录结构 (Directory Contract)")
     tidy_cmd.add_argument("project_root")
     tidy_cmd.add_argument("--dry-run", action="store_true", default=True,
@@ -1003,6 +1027,37 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
 
+    elif args.operation == "digest-cascade":
+        import digest_cascade as _cascade
+        rc = _cascade.main([
+            args.project_root,
+            args.spec_name,
+            *(["--apply"] if args.apply else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
+    elif args.operation == "rules-triage":
+        import rules_triage as _triage
+        rc = _triage.main([
+            args.project_root,
+            *(["--apply"] if args.apply else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
+    elif args.operation == "check-gate-honesty":
+        import check_gate_honesty as _honesty
+        rc = _honesty.main([
+            *(["--all"] if args.all else []),
+            *(["--list"] if args.list else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
     elif args.operation == "propose-skill-upgrade":
         propose_skill_upgrade.propose_skill_upgrade(
             root, args.title,
@@ -1226,4 +1281,15 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
 
 
 if __name__ == "__main__":
-    main()
+    import time as _time
+    _t0 = _time.monotonic()
+    try:
+        main()
+    finally:
+        # D2 (audit 2026-11-04): governance latency budget — record wall
+        # time (imports + dispatch) for budgeted ops. Silent on failure.
+        try:
+            import latency_budget as _lb
+            _lb.record_from_argv(sys.argv[1:], (_time.monotonic() - _t0) * 1000)
+        except Exception:
+            pass

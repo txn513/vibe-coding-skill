@@ -644,6 +644,29 @@ project).
     project-specific. A `passed` evidence whose commands now fail is drift:
     the proof no longer holds. Sibling subcommand (not `vibe evidence
     --replay`) because the evidence recorder has four required positionals.
+    46c. **Digest cascade kills the re-record ceremony (C3)**: `vibe
+    digest-cascade <root> <spec>` refreshes stale `规格摘要:` values in
+    downstream plan/evidence/review to the current spec digest, appending
+    a `vibe:digest-cascade` marker to every touched file. Dry-run default.
+    ONLY for metadata/typo changes — if acceptance criteria actually
+    changed, re-record evidence instead; the cascade marker makes every
+    touched file reviewable. Non-destructive amends cascade automatically.
+    46d. **Governance latency is observable (D2)**: vibe records wall
+    time of budgeted ops (next/status/commit/...) into
+    `.agents/.cache/latency.json`; `vibe status` ends with a
+    `⏱ 治理耗时:` line, with ⚠️ when an op exceeds budget (next > 5s).
+    46e. **Rules triage separates gate fuel from experience (C4)**: `vibe
+    rules-triage <root>` classifies `.agents/rules/*.md` — gate-bindable
+    (skill scripts reference its R-D ids / ENFORCE hook / skill template)
+    vs experience hints (nothing references them → `--apply` moves to
+    `rules/references/` + INDEX.md). File-level granularity; mixed files
+    are reported for manual splitting. Dry-run default.
+    46f. **Gate honesty ratchet (D1)**: `vibe check-gate-honesty` runs
+    registered probes — each constructs a deliberate violation and
+    asserts its gate goes RED. `GATE_PROBES` in
+    `scripts/check_gate_honesty.py` is the manifest: every NEW gate must
+    register a probe (a gate absent from the registry is not probed).
+    A probe failing means the gate rotted or its signature drifted.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current
