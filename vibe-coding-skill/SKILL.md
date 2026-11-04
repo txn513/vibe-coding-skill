@@ -623,6 +623,17 @@ project).
     artifacts land in `.agents/archive/<UTC-timestamp>/<original-relative-path>`
     with a `manifest.json` describing each move. This rule keeps archive a
     visible, reversible action: no implicit project-state mutation.
+    46a. **Archive self-GC is explicit and reversible (A3)**: when
+    `.agents/archive/` itself bloats (thousands of per-spec dirs), the Agent
+    may propose `vibe gc-archive <project_root>` (dry-run preview) then
+    `--apply`. It keeps the 50 most-recently-touched spec archive dirs and
+    packs the rest into ONE `archive/gc/<stamp>-gc.tar.{zst|xz}` plus a
+    manifest (spec → tar members). Functional dirs (`prune/`,
+    `skill-upgrade-candidates/`, `changelogs/`, `migration/`, `reports/`,
+    `discovery/`) and archive-stale timestamp dirs are NEVER packed; the
+    tarball is verified member-by-member BEFORE any original is removed;
+    `--restore <spec>` unpacks one spec dir back. Nothing is destroyed —
+    packing is not deletion.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current

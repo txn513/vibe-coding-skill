@@ -503,6 +503,17 @@ def main() -> None:
     archive_stale.add_argument("--json", action="store_true",
                                help="输出机器可读 JSON")
 
+    gc_cmd = sub.add_parser(
+        "gc-archive", help="把 .agents/archive 冷目录打包成单个 tarball (A3)")
+    gc_cmd.add_argument("project_root")
+    gc_cmd.add_argument("--apply", action="store_true",
+                        help="实际执行打包；默认 dry-run")
+    gc_cmd.add_argument("--keep", type=int, default=50,
+                        help="保留最近 N 个 spec 归档目录 (默认 50)")
+    gc_cmd.add_argument("--restore", metavar="SPEC",
+                        help="从 gc tarball 恢复指定 spec 的归档目录")
+    gc_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
     tidy_cmd = sub.add_parser("tidy", help="清理 .agents/ 目录结构 (Directory Contract)")
     tidy_cmd.add_argument("project_root")
     tidy_cmd.add_argument("--dry-run", action="store_true", default=True,
@@ -969,6 +980,18 @@ def main() -> None:
         moved = archive_status.archive(args.project_root, findings)
         print(f"\n✅ 已归档 {len(moved)} 个文件。")
 
+    elif args.operation == "gc-archive":
+        import gc_agents_archive as _gc
+        rc = _gc.main([
+            args.project_root,
+            *(["--apply"] if args.apply else []),
+            "--keep", str(args.keep),
+            *(["--restore", args.restore] if args.restore else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
     elif args.operation == "propose-skill-upgrade":
         propose_skill_upgrade.propose_skill_upgrade(
             root, args.title,
@@ -1145,6 +1168,7 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
             ("vibe docs-init <path>", "Create/update docs/ skeleton (idempotent)"),
             ("vibe tidy <path>", "Tidy .agents/ and docs/ (--apply to execute)"),
             ("vibe archive-stale <path>", "Archive old evidence / plans"),
+            ("vibe gc-archive <path>", "Pack cold archive dirs into one tarball (A3)"),
             ("vibe propose-skill-upgrade <path> <title>", "Create Skill upgrade candidate"),
         ]),
         ("7. Skill admin (admin only)", [
