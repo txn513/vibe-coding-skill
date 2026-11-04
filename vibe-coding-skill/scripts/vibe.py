@@ -377,6 +377,12 @@ def main() -> None:
         command.add_argument("spec_name")
         if name == "review":
             command.add_argument("--reviewer", default="")
+            # B4 provenance (audit G1-3): stamp machine facts into the
+            # review context header.
+            command.add_argument("--session-file", default="",
+                                 help="Reviewer session transcript path (B4)")
+            command.add_argument("--token-summary", default="",
+                                 help="Token usage summary (B4, self-reported)")
         if name == "plan":
             command.add_argument(
                 "--force",
@@ -567,6 +573,12 @@ def main() -> None:
     decision.add_argument("--reviewer", required=True)
     decision.add_argument("--role", default="")
     decision.add_argument("--reason", default="")
+    # B4 provenance (audit G1-3): session file is machine-verified
+    # (must exist AND reference the review context file).
+    decision.add_argument("--session-file", default="",
+                          help="Reviewer session transcript (B4; verified)")
+    decision.add_argument("--token-summary", default="",
+                          help="Token usage summary (B4, self-reported)")
 
     amend = sub.add_parser("amend")
     amend.add_argument("project_root")
@@ -864,7 +876,11 @@ def main() -> None:
     elif args.operation == "prompt":
         generate_prompt.generate_and_save(root, args.spec_name)
     elif args.operation == "review":
-        generate_review.generate_review(root, args.spec_name, args.reviewer)
+        generate_review.generate_review(
+            root, args.spec_name, args.reviewer,
+            session_file=getattr(args, "session_file", ""),
+            token_summary=getattr(args, "token_summary", ""),
+        )
     elif args.operation in {"ui-contract", "ui-redesign-contract"}:
         result = create_ui_contract.create_ui_contract(
             root,
@@ -1020,6 +1036,8 @@ def main() -> None:
             root, args.spec_name, args.conclusion, args.basis,
             args.evidence, args.reviewer,
             role=args.role, reason=args.reason,
+            session_file=getattr(args, "session_file", ""),
+            token_summary=getattr(args, "token_summary", ""),
         )
         if result is None:
             raise SystemExit(1)

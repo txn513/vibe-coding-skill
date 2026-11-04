@@ -20,6 +20,8 @@ def generate_review(
     project_root: str,
     spec_name: str | None = None,
     reviewer: str = "",
+    session_file: str = "",
+    token_summary: str = "",
 ) -> str | None:
     if spec_name:
         spec_name = validate_artifact_name(spec_name, "规格名称")
@@ -28,6 +30,13 @@ def generate_review(
 
     now = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     review_file = os.path.join(reviews_dir, f"review-{now}.md")
+
+    # B4 provenance (audit G1-3): machine facts about the generation
+    # process, stamped into the context file header. session/token come
+    # from args or the host environment; anything not provided is
+    # recorded as "none" — never fabricated.
+    session_file = session_file or os.environ.get("VIBE_REVIEW_SESSION_FILE", "")
+    token_summary = token_summary or os.environ.get("VIBE_REVIEW_TOKEN_SUMMARY", "")
 
     diff = _git_diff(project_root)
     branch = _git_branch(project_root)
@@ -43,11 +52,13 @@ def generate_review(
     context_digest = project_context_digest(project_root)
     git = git_snapshot(project_root)
 
+    gen_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     content = f"""# Code Review — {now}
 
 > 规格: {spec_name or 'N/A'} | 规格摘要: {spec_version} | 上下文摘要: {context_digest} | 结论: pending | 分支: {branch}
 > Commit: {git['commit']} | Snapshot: {git.get('snapshot', 'N/A')} | Created-At: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} | 工作区: {git['worktree']} | Reviewer: {reviewer or '未记录'} | Role: reviewer
 > Decision-Record: pending
+> Gen-Provenance: pid={os.getpid()} utc={gen_utc} session={session_file or 'none'} tokens={token_summary or 'none'}
 
 将 `pending` 改为 `approved` 或 `changes-requested`，并在下方记录依据。
 
@@ -191,5 +202,14 @@ if __name__ == "__main__":
     p.add_argument("project_root", help="Project root directory")
     p.add_argument("spec_name", nargs="?", default=None, help="Associated spec name")
     p.add_argument("--reviewer", default="", help="Reviewer identity")
+    p.add_argument("--session-file", default="",
+                   help="Reviewer session transcript path (B4 provenance; "
+                        "fallback env VIBE_REVIEW_SESSION_FILE)")
+    p.add_argument("--token-summary", default="",
+                   help="Token usage summary string (B4 provenance; "
+                        "fallback env VIBE_REVIEW_TOKEN_SUMMARY)")
     args = p.parse_args()
-    generate_review(os.path.abspath(args.project_root), args.spec_name, args.reviewer)
+    generate_review(
+        os.path.abspath(args.project_root), args.spec_name, args.reviewer,
+        session_file=args.session_file, token_summary=args.token_summary,
+    )

@@ -134,6 +134,67 @@ def spec_digest(content: str) -> str:
     return text_digest(normalized)
 
 
+# ---------------------------------------------------------------------------
+# Review provenance (audit B4 / G1-3, 2026-11-04)
+#
+# `Reviewer:` is a self-reported string; the advance gate compares it with
+# string equality, which catches typos but not forged independence. B4 adds
+# machine-verifiable provenance: the recording PID/UTC, the reviewer
+# session file path, a digest OF the session file's content at record
+# time, and a token-usage summary. The provenance line carries its own
+# digest so post-hoc edits of ANY field (including Reviewer above — which
+# already broke Decision-Record) are detectable.
+#
+# Parser lives here (single source) so record_review's writer and
+# set_status's gate can never drift — the B2 lesson: two parsers let an
+# entry pass one gate and fail the other for purely syntactic reasons.
+# ---------------------------------------------------------------------------
+
+_PROVENANCE_LINE_RE = re.compile(
+    r"^>\s*Decision-Provenance:\s*"
+    r"rec-pid=(\S*)\s+rec-utc=(\S*)\s+session=(\S*)\s+"
+    r"session-digest=(\S*)\s+tokens=(.*?)\s*\|\s*"
+    r"Provenance-Digest:\s*([0-9a-f]{16})\s*$",
+    re.MULTILINE,
+)
+
+
+def build_review_provenance(
+    rec_pid: int | str,
+    rec_utc: str,
+    session: str,
+    session_digest: str,
+    tokens: str,
+) -> str:
+    """Render the Decision-Provenance line (with integrity digest)."""
+    payload = "|".join([str(rec_pid), rec_utc, session, session_digest, tokens])
+    digest = text_digest(payload)
+    return (
+        f"> Decision-Provenance: rec-pid={rec_pid} rec-utc={rec_utc} "
+        f"session={session} session-digest={session_digest} "
+        f"tokens={tokens} | Provenance-Digest: {digest}"
+    )
+
+
+def review_provenance_status(review: str) -> str:
+    """Classify a review file's provenance line.
+
+    Returns:
+      "absent"  — no provenance line (legacy record; advisory, never
+                  blocks — history is read-only per the audit's Out of
+                  Scope)
+      "valid"   — line present and Provenance-Digest matches its fields
+      "invalid" — line present but the digest no longer matches: the
+                  record was edited after it was written (tamper signal)
+    """
+    match = _PROVENANCE_LINE_RE.search(review)
+    if not match:
+        return "absent"
+    rec_pid, rec_utc, session, session_digest, tokens, stamped = match.groups()
+    payload = "|".join([rec_pid, rec_utc, session, session_digest, tokens])
+    return "valid" if text_digest(payload) == stamped else "invalid"
+
+
 def collapse_spec_status(content: str, status_line: str) -> str:
     """Replace every `> 状态: ...` frontmatter line with a single `status_line`.
 

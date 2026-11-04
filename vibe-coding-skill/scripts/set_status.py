@@ -22,6 +22,7 @@ from common import (
     git_snapshot,
     project_context_digest,
     project_rule_status,
+    review_provenance_status,
     set_spec_status,
     spec_digest,
     text_digest,
@@ -841,6 +842,10 @@ def _has_approved_review(
     # message. Declared at function scope so an empty reviews/ directory does
     # not leave it unbound at the return below.
     identity_reason: str | None = None
+    # B4: captured when provenance integrity is the ONLY failing
+    # condition, so the message points at tampering instead of the
+    # generic 5-field checklist (same rationale as identity_reason).
+    prov_reason: str | None = None
     for filename in os.listdir(reviews_dir):
         if not filename.endswith(".md"):
             continue
@@ -868,6 +873,13 @@ def _has_approved_review(
                 workflow, "reviewer", reviewer, reviewer_role
             )
             decision_ok = _review_decision_valid(review)
+            # B4 provenance (audit G1-3, 2026-11-04): a present-but-broken
+            # provenance line means the record was edited after it was
+            # written — hard fail. Absent = legacy record (history is
+            # read-only): advisory only, never blocks. Advisory-first
+            # mirrors B2: once the FP window closes, "absent" may tighten.
+            prov_status = review_provenance_status(review)
+            prov_valid = prov_status != "invalid"
             spec_risk = spec_metadata(spec_content).get("risk", "medium")
             required_for = (
                 workflow.get("review_separation", {}).get("required_for")
@@ -923,9 +935,17 @@ def _has_approved_review(
                 and snapshot_ok
                 and reviewer_ok
                 and decision_ok
+                and prov_valid
                 and separated
                 and clean_ok
             ):
+                if prov_status == "absent":
+                    # Legacy record (pre-B4). Non-blocking hint so the
+                    # ecosystem migrates gradually; silently passing would
+                    # make the migration invisible.
+                    print("💡 该 review 无 Decision-Provenance（B4 之前的记录）。"
+                          "新记录请用 vibe review-decision --session-file <会话转录> 提供可验证溯源。")
+                    print("<!-- vibe:review_provenance: absent (advisory) -->")
                 return True, None
             if not reviewer_ok and separation_reason is None:
                 others_ok = (
@@ -953,7 +973,28 @@ def _has_approved_review(
                         f"改成记录中的身份即可通过。改 Reviewer 文本会破坏 "
                         f"Decision-Record 摘要，必须重跑 review-decision。"
                     )
-    return False, separation_reason or identity_reason
+            if not prov_valid and separation_reason is None:
+                prov_others_ok = (
+                    f"规格: {spec_name}" in review
+                    and f"规格摘要: {expected_digest}" in review
+                    and re.search(r"\|\s*结论:\s*approved(?:\s*\||\s*$)", review)
+                    and has_basis
+                    and has_evidence
+                    and context_ok
+                    and snapshot_ok
+                    and reviewer_ok
+                    and decision_ok
+                    and separated
+                    and clean_ok
+                )
+                if prov_others_ok:
+                    prov_reason = (
+                        f"审查记录 {filename} 的 Decision-Provenance 完整性校验失败"
+                        "（Provenance-Digest 与字段不符）——记录在写入后被修改过。"
+                        "Decision-Provenance 行不可手改；删除该 review 后重跑 "
+                        "`vibe review` + `vibe review-decision`。"
+                    )
+    return False, separation_reason or prov_reason or identity_reason
 
 
 def _check_risk_required_rules(project_root: str, spec_content: str) -> list[str]:

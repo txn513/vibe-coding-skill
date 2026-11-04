@@ -6,7 +6,13 @@ import argparse
 import os
 import re
 
-from common import atomic_write, text_digest, validate_artifact_name
+from common import (
+    atomic_write,
+    build_review_provenance,
+    review_provenance_status,
+    text_digest,
+    validate_artifact_name,
+)
 from generate_review import generate_review
 from workflow_state import ensure_workflow
 
@@ -22,11 +28,19 @@ def record_review(
     reviewer: str,
     role: str = "",
     reason: str = "",
+    session_file: str = "",
+    token_summary: str = "",
 ) -> str | None:
     """role/reason 是 2026-07-10 #4 review-decision-identity 配套参数.
 
     默认空字符串 (= role 视为 'reviewer'), reviewer == builder 时 WARN.
     role='override_approver' 必须 reason 非空, 否则 raise.
+
+    session_file/token_summary 是 B4 provenance (2026-11-04, audit G1-3):
+    会话文件路径会被机器校验 —— 必须存在且内容引用了本 review 上下文文件
+    （证明该会话真的打开过审查材料）；校验失败直接 raise，宁可不记也不收
+    假溯源。token 摘要无宿主 API 可验证，如实按自报值落盘（字段本身不参与
+    独立性判定，决策完整性由 Provenance-Digest 保障）。
     """
     spec_name = validate_artifact_name(spec_name, "规格名称")
     if conclusion not in CONCLUSIONS:
@@ -201,6 +215,40 @@ def record_review(
             "审查记录写入后未通过 Decision-Record 自检——review 文件模板已漂移，"
             f"请删除后用 vibe 重新生成 review 再记录: {review_file}"
         )
+    # B4 provenance (audit G1-3, 2026-11-04): stamp machine-verifiable
+    # decision provenance AFTER the decision digest self-check. The line
+    # carries its own Provenance-Digest so any post-write edit of ANY
+    # provenance field is detectable at advance time
+    # (common.review_provenance_status). Session file is machine-checked:
+    # it must exist AND reference this review context file — a session
+    # that never opened the review material cannot satisfy it.
+    session_file = session_file or os.environ.get("VIBE_REVIEW_SESSION_FILE", "")
+    token_summary = token_summary or os.environ.get("VIBE_REVIEW_TOKEN_SUMMARY", "")
+    session_digest = "none"
+    if session_file:
+        _verify_session_file(session_file, review_file)
+        try:
+            with open(session_file, encoding="utf-8") as session_handle:
+                session_digest = text_digest(session_handle.read())
+        except OSError as exc:
+            raise ValueError(
+                f"B4 provenance: 会话文件不可读: {session_file} ({exc})"
+            ) from exc
+    from datetime import datetime, timezone as _tz
+
+    provenance_line = build_review_provenance(
+        os.getpid(),
+        datetime.now(_tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        session_file or "none",
+        session_digest,
+        token_summary or "none",
+    )
+    content = content.rstrip("\n") + "\n" + provenance_line + "\n"
+    if review_provenance_status(content) != "valid":
+        raise ValueError(
+            "Decision-Provenance 写入后未通过完整性自检（不应发生，请上报）: "
+            f"{review_file}"
+        )
     atomic_write(review_file, content)
     note = f"（补插 {len(appended)} 行缺失的元数据）" if appended else ""
     print(f"✅ 已记录审查结论: {review_file}{note}")
@@ -212,6 +260,36 @@ def record_review(
     return review_file
 
 
+
+
+def _verify_session_file(session_file: str, review_file: str) -> None:
+    """B4: machine-check the claimed reviewer session transcript.
+
+    The claim "an independent session reviewed this" is only verifiable
+    if the session artifact (a) exists and (b) actually references the
+    review context file — a session that never opened the material
+    cannot contain its path. Failures raise:宁可拒绝记录也不收下假溯源;
+    omitting --session-file entirely remains allowed (provenance 'none',
+    advisory at advance time once the FP-rate window closes).
+    """
+    if not os.path.isfile(session_file):
+        raise ValueError(
+            f"B4 provenance: --session-file 不存在: {session_file}。"
+            "提供真实的会话转录路径, 或省略该参数（溯源记 none）。"
+        )
+    try:
+        with open(session_file, encoding="utf-8") as handle:
+            session_content = handle.read()
+    except OSError as exc:
+        raise ValueError(
+            f"B4 provenance: 会话文件不可读: {session_file} ({exc})"
+        ) from exc
+    if os.path.basename(review_file) not in session_content:
+        raise ValueError(
+            f"B4 provenance: 会话文件 {session_file} 未引用本 review 上下文 "
+            f"({os.path.basename(review_file)})。独立评审会话必须真实打开过"
+            "审查材料——未引用说明该会话与本次审查无关, 拒绝记录。"
+        )
 
 
 def _clear_pending_review_marker(project_root: str) -> None:
@@ -462,6 +540,11 @@ if __name__ == "__main__":
     parser.add_argument("--reviewer", required=True)
     parser.add_argument("--role", default="")
     parser.add_argument("--reason", default="")
+    parser.add_argument("--session-file", default="",
+                        help="Reviewer session transcript (B4; verified to "
+                             "exist and reference the review context)")
+    parser.add_argument("--token-summary", default="",
+                        help="Token usage summary (B4 provenance, self-reported)")
     args = parser.parse_args()
     record_review(
         os.path.abspath(args.project_root),
@@ -472,4 +555,6 @@ if __name__ == "__main__":
         args.reviewer,
         role=args.role,
         reason=args.reason,
+        session_file=args.session_file,
+        token_summary=args.token_summary,
     )
