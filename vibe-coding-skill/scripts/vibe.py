@@ -538,6 +538,29 @@ def main() -> None:
     honesty_cmd.add_argument("--list", action="store_true", help="列出注册探针")
     honesty_cmd.add_argument("--json", action="store_true", help="输出机器可读 JSON")
 
+    triage_gates = sub.add_parser(
+        "gate-triage",
+        help="常态红门禁探测：hooks 里永不拦的 advisory 检查 (S1)")
+    triage_gates.add_argument("project_root")
+    triage_gates.add_argument("--no-run", action="store_true",
+                              help="只解析 hook，不执行探测脚本")
+    triage_gates.add_argument("--print-patch", action="store_true",
+                              help="为常态红候选输出可套用 unified diff")
+    triage_gates.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
+    latency_audit = sub.add_parser(
+        "latency-audit",
+        help="治理性能审计基线：一条命令产出 §1.2 全套指标 (S2)")
+    latency_audit.add_argument("project_root")
+    latency_audit.add_argument("--runs", type=int, default=3,
+                               help="每条命令测量次数 (默认 3)")
+    latency_audit.add_argument("--save", action="store_true",
+                               help="存为基线 (.agents/.cache/latency-baseline.json)")
+    latency_audit.add_argument("--compare", nargs="?", const="__default__",
+                               default=None, metavar="BASELINE",
+                               help="与基线对比（缺省用 --save 存的路径）")
+    latency_audit.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+
     tidy_cmd = sub.add_parser("tidy", help="清理 .agents/ 目录结构 (Directory Contract)")
     tidy_cmd.add_argument("project_root")
     tidy_cmd.add_argument("--dry-run", action="store_true", default=True,
@@ -1058,6 +1081,31 @@ def main() -> None:
         if rc:
             raise SystemExit(rc)
 
+    elif args.operation == "gate-triage":
+        import gate_triage as _gt
+        rc = _gt.main([
+            args.project_root,
+            *(["--no-run"] if args.no_run else []),
+            *(["--print-patch"] if args.print_patch else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
+    elif args.operation == "latency-audit":
+        import latency_budget as _lb
+        rc = _lb.main([
+            args.project_root,
+            "--runs", str(args.runs),
+            *(["--save"] if args.save else []),
+            *(["--compare"] +
+              ([] if args.compare == "__default__" else [args.compare])
+              if args.compare else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+
     elif args.operation == "propose-skill-upgrade":
         propose_skill_upgrade.propose_skill_upgrade(
             root, args.title,
@@ -1247,6 +1295,8 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
             ("vibe tidy <path>", "Tidy .agents/ and docs/ (--apply to execute)"),
             ("vibe archive-stale <path>", "Archive old evidence / plans"),
             ("vibe gc-archive <path>", "Pack cold archive dirs into one tarball (A3)"),
+            ("vibe gate-triage <path>", "Find never-blocking, always-red advisory checks (S1)"),
+            ("vibe latency-audit <path>", "Governance perf baseline: timings, sizes, I/O (S2)"),
             ("vibe propose-skill-upgrade <path> <title>", "Create Skill upgrade candidate"),
         ]),
         ("7. Skill admin (admin only)", [

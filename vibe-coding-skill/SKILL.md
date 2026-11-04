@@ -667,6 +667,32 @@ project).
     `scripts/check_gate_honesty.py` is the manifest: every NEW gate must
     register a probe (a gate absent from the registry is not probed).
     A probe failing means the gate rotted or its signature drifted.
+    46g. **Permanently-red advisory gates are zero-signal cost (S1)**:
+    `vibe gate-triage <root>` scans git hooks (`.git/hooks/`,
+    `.githooks/`) for ADVISORY checks (`if ! cmd; then` bodies with no
+    `exit`, or `cmd || true` / `cmd || echo`) and runs each
+    project-local script once. rc != 0 ⇒ 常态红候选: a check that never
+    blocks carries no information (P(red|problem) = P(red|clean) = 1)
+    while still paying wall time on every commit. The tool is
+    read-only — it NEVER edits hooks; `--print-patch` emits a
+    ready-to-apply unified diff commenting the block out, and the
+    PROJECT decides (demote out of commit stage, move to a
+    once-per-spec review-stage run, and triage the finding backlog).
+    Scripts resolving outside the project root are reported as skipped,
+    never executed. rc 0/1/2 = clean / candidates found / usage error.
+    46h. **Governance perf has a one-command baseline (S2)**: `vibe
+    latency-audit <root>` encodes the cost-audit measurement protocol —
+    per-command wall time as a min~max RANGE over `--runs` (never a
+    single best run), output lines/bytes/longest-line, `.agents` tree
+    composition per top-level dir, and a pure-I/O read baseline that
+    separates disk cost from Python-layer cost. `--save` persists the
+    baseline to `.agents/.cache/latency-baseline.json` (fingerprint-
+    excluded, like all cache writes); `--compare` diffs against it and
+    flags REGRESSIONS (>25% slower + 250ms grace, or >10% more output).
+    Re-measurement discipline: audit before a change (`--save`), apply,
+    audit again (`--compare`) — and per audit §6, faster alone is not a
+    pass: pair it with `check-gate-honesty` to prove nothing went blind.
+    Measure on an idle machine; the report says so too.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current

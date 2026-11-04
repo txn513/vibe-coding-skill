@@ -77,6 +77,11 @@ def project_status(project_root: str, args=None) -> None:
         if line:
             print()
             print(line)
+        # S3 (2026-11-04): archive-bloat hint from the audit baseline.
+        # Zero-cost (one small cache read) so it never slows status.
+        hint = latency_budget.archive_hint_line(project_root)
+        if hint:
+            print(hint)
     except Exception:  # noqa: BLE001 — observability must not break status
         pass
 
