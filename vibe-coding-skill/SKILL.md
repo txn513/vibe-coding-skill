@@ -1260,7 +1260,7 @@ project).
     projects that build their own hook.
 <!-- ENFORCE: id=R53b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit.*--reviewed, action=block_without_review, message=必须先跑 vibe commit (step 1) 看 diff，才能加 --reviewed -->
 
-<!-- ENFORCE: id=R53c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit(?!.*--quick), action=block_governance_batch, message=governance文件>5个时必须分commit或用--quick -->
+<!-- ENFORCE: id=R53c, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit(?!.*--quick), action=block_governance_batch, message=governance文件超过5个时必须分commit或用--quick -->
 <!-- ENFORCE: id=R53d, hook=tool_call, tool=bash, match=git\s+commit[\s\S]*/tmp/, action=block_tmp_bypass, message=禁止用 /tmp 脚本绕过 vibe commit，必须用 vibe commit 两步流程 -->
 
 <!-- ENFORCE: id=R8.43, hook=tool_call, tool=bash, match=VIBE_SKIP_COMMIT_MSG_HOOK, action=block_skip_hook, message=禁止跳过 commit-msg hook (VIBE_SKIP_COMMIT_MSG_HOOK)，hook 是门禁不是可选步骤 -->

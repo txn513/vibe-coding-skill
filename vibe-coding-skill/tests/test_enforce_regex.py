@@ -130,6 +130,25 @@ class EnforceRegexSemanticsTests(unittest.TestCase):
         self.assertEqual([], offenders,
                          "JS-incompatible inline flags found:\n" + "\n".join(offenders))
 
+    def test_every_enforce_comment_reaches_runtime_parser(self):
+        """A silently skipped ENFORCE comment is a gate that never runs.
+
+        The Pi extension parses with `[^>]+`, so a `>` inside any field makes
+        the whole comment unmatchable — R53c was disabled this way for months
+        (`governance文件>5个时`) while still looking present in SKILL.md.
+        Pin the invariant: every declared comment must be parseable.
+        """
+        content = SKILL_MD.read_text(encoding="utf-8")
+        declared = re.findall(r"^<!-- ENFORCE:\s*id=([^,\s>]+)",
+                              content, re.MULTILINE)
+        parsed = [r.get("id") for r in _all_rules()]
+        missing = [rid for rid in declared if rid not in parsed]
+        self.assertEqual([], missing,
+                         "ENFORCE comments the runtime parser will skip: "
+                         + ", ".join(missing))
+        self.assertEqual(len(declared), len(parsed),
+                         "declared/parsed ENFORCE count mismatch")
+
     def test_ic6_self_check_prompt_is_self_contained(self):
         """IC6 is injected every turn into the system prompt, so it must carry
         the whole self-check by itself — after a compact, SKILL.md body text
