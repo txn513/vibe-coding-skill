@@ -19,6 +19,19 @@ does not need to know commands, statuses, templates, or task decomposition.
    risk.
 4. Execute the next allowed step internally.
 5. Report the artifact created, blockers, evidence, and next action.
+6. **Stop before deepening (Agent self-check)**: before proposing another
+   round on a topic whose last round was accepted, the Agent asks itself four
+   questions: would the next output change an already-verified conclusion?
+   is it driven by an observed failure or a concrete user need (not "might be
+   useful later")? can the user already act on what exists? is there a
+   specific beneficiary for the extra cost (runtime, rules, review time)?
+   If all four are no, deliver now and record the rest as Out of Scope /
+   follow-up (Rule 26). Run this unprompted — do not wait for the user to
+   call a halt. Stopping means *done*, never *unverified*: an unmet
+   Acceptance Criterion is unfinished work, not over-engineering. This is a
+   self-check, not a gate; do not build a blocking rule or probe for it.
+
+<!-- ENFORCE: id=IC6, hook=before_agent_start, action=inject_prompt, message=提出下一轮深化前自查四问：会改变已验证结论吗 / 有真实失败或具体需求吗 / 现有产物已可交付吗 / 增量成本有具体受益方吗 全否则立即交付 余项记 Out of Scope 或 follow-up；停即 done 非未验证；AC 未验证完不适用（详见 SKILL.md Interaction Contract #6） -->
 
 If intent is unclear, use discovery before creating a spec. If the project is
 not initialized, initialize a new project or onboard an existing repository.

@@ -130,6 +130,18 @@ class EnforceRegexSemanticsTests(unittest.TestCase):
         self.assertEqual([], offenders,
                          "JS-incompatible inline flags found:\n" + "\n".join(offenders))
 
+    def test_ic6_self_check_prompt_is_self_contained(self):
+        """IC6 is injected every turn into the system prompt, so it must carry
+        the whole self-check by itself — after a compact, SKILL.md body text
+        may be gone. Parsers split ENFORCE fields on ASCII commas, so one
+        stray comma would silently truncate the four questions."""
+        rule = _rule("IC6", "inject_prompt")
+        self.assertEqual(rule["hook"], "before_agent_start")
+        self.assertNotIn(",", rule["message"])
+        for marker in ("已验证结论", "真实失败", "可交付", "受益方",
+                       "follow-up", "done", "AC"):
+            self.assertIn(marker, rule["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
