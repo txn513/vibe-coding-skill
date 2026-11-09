@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 
+import review_session
 from common import (
     atomic_write,
     build_review_provenance,
@@ -127,9 +128,10 @@ def record_review(
         print(configured_warn)
         print("<!-- vibe:review_configured_identity_advisory: surfaced -->")
 
-    # R-D-76: If reviewer claims independent, verify enforcer-log has evidence
+    # R-D-76: if reviewer claims independent, require a session artifact
+    # bound to THIS spec (not a log grep — see the function docstring).
     if reviewer and "independent" in reviewer.lower():
-        _enforce_independent_session(project_root, reviewer)
+        _enforce_independent_session(project_root, reviewer, spec_name)
 
     # R-D-77: medium/high-risk spec cannot use grep fallback
     if "grep-independent-review-fallback" in reviewer.lower():
@@ -459,42 +461,50 @@ def _check_configured_reviewer_identity(
     )
 
 
-def _enforce_independent_session(project_root: str, reviewer: str) -> None:
-    """R-D-76: Verify that enforcer-log contains evidence of an independent
-    review session before allowing a claim of independent review.
+def _enforce_independent_session(
+    project_root: str, reviewer: str, spec_name: str = ""
+) -> None:
+    """R-D-76: require a version-controllable session artifact, not a log grep.
 
-    Without this check, an agent can call record_review.py directly
-    with --reviewer "independent" and bypass all R-D-59 / R5b / R5d
-    ENFORCE gates that only match vibe CLI commands.
+    2026-11-09: the old implementation grepped enforcer-log.md for words
+    like `subagent` / `pi --print`. Three measured holes: an unrelated old
+    line mentioning `subagent` passed; an `action=block` failed attempt
+    passed; and the Pi R-D-59 block message itself contains
+    "独立 subagent/session", so one failed attempt permanently created a
+    passing condition. That log is also gitignored (gone on another machine)
+    and is produced only by rules that happen to fire — an independent
+    session produces no line there at all.
+
+    Evidence now comes from `.agents/reviews/sessions/<spec>-<UTC>.md`,
+    parsed by review_session.py (single reader/writer, B2/B4 lesson).
+    An agent can still forge an artifact — this gate stops "forgot to
+    run", not deliberate fraud. See SKILL.md R-D-76 "Known limits".
     """
-    log_path = os.path.join(project_root, ".agents", "enforcer-log.md")
-    if not os.path.exists(log_path):
-        raise ValueError(
-            f"R-D-76: claimed independent review by {reviewer!r} but "
-            f"enforcer-log.md does not exist. Run an independent review "
-            f"session first (Pi: 用 reviewer 评审 …; other hosts: native subagent or codex exec)."
-        )
-    try:
-        with open(log_path, encoding="utf-8") as f:
-            log_content = f.read()
-    except OSError:
-        log_content = ""
+    if os.environ.get(review_session.BYPASS_ENV) == "off":
+        print("<!-- vibe:review_session_gate: bypassed -->")
+        return
 
-    # Check for evidence of independent session in enforcer-log
-    has_session = bool(
-        re.search(r"pi\s+(agent|run)?\s*--(print|no-session)", log_content)
-        or re.search(r"pi_review\b|pi\b.*--(print|no-session)", log_content)
-        or re.search(r"codex\s+exec", log_content)
-        or re.search(r"spawn_reviewer", log_content)
-        or re.search(r"subagent|用\s*reviewer|pi-subagent", log_content)
+    result = review_session.find_valid_session(project_root, spec_name)
+    if result["status"] == "ok":
+        return
+
+    hint = (
+        "\n  跑一次独立评审（Pi: 用 reviewer 评审 …；其他宿主: 自身 subagent / "
+        "codex exec），把原始输出落盘：\n"
+        "    vibe session-record <root> <spec> <output-file> "
+        "--command \"...\" --model \"...\"\n"
+        "  产物 .agents/reviews/sessions/<spec>-<UTC>.md 可提交进版本库；"
+        "请人工复核其中的原始输出。"
     )
-    if not has_session:
-        raise ValueError(
-            f"R-D-76: claimed independent review by {reviewer!r} but "
-            f"enforcer-log has no independent session record. "
-            f"Run an independent subagent (Pi: 用 reviewer 评审 <prompt>; other hosts: native subagent) or "
-            f"`codex exec --allowedTools Read,Bash,Grep` to start one."
-        )
+    if result["status"] == "advisory":
+        print("⚠️ R-D-76 (advisory): " + result["reason"] + hint)
+        print("<!-- vibe:review_session_advisory: surfaced -->")
+        return
+
+    raise ValueError(
+        f"R-D-76: claimed independent review by {reviewer!r} but "
+        f"{result['reason']}。" + hint
+    )
 
 
 def _enforce_no_grep_fallback_for_medium_high(project_root: str, spec_name: str) -> None:

@@ -165,6 +165,52 @@ def _probe_s4_long_run_fake_green() -> tuple[bool, str]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def _probe_rd76_session_binding() -> tuple[bool, str]:
+    """R-D-76: log noise / a foreign spec artifact must stay RED; a real
+    artifact bound to this spec must be GREEN. Guards against the gate
+    rotting back into a log grep (self-pollution hole, 2026-11-09)."""
+    import review_session
+    from record_review import _enforce_independent_session
+
+    tmp = tempfile.mkdtemp(prefix="honesty-rd76-")
+    saved = os.environ.pop(review_session.BYPASS_ENV, None)
+    try:
+        spec = "probe-spec"
+        os.makedirs(review_session.sessions_dir(tmp), exist_ok=True)
+        # Poison: the old gate's three passing holes, all in enforcer-log.
+        log = os.path.join(tmp, ".agents", "enforcer-log.md")
+        os.makedirs(os.path.dirname(log), exist_ok=True)
+        Path(log).write_text(
+            "- `2026-07-01T00:00:00Z` `R10` `action=pass` "
+            "message=`之前用 subagent 查过`\n"
+            "- `2026-11-09T00:00:00Z` `R-D-59` `action=block` "
+            "cmd=`pi --print --no-session` message=`独立 subagent/session`\n",
+            encoding="utf-8")
+        # Plus an artifact belonging to a DIFFERENT spec.
+        foreign = os.path.join(review_session.sessions_dir(tmp),
+                               "other-spec-20261109T000000Z.md")
+        Path(foreign).write_text(
+            "# foreign\n> spec: other-spec\n> recorded_at: 20261109T000000Z\n"
+            "> verdict: APPROVED\n\n```text\nVERDICT: APPROVED\n```\n",
+            encoding="utf-8")
+        try:
+            _enforce_independent_session(tmp, "independent-reviewer", spec)
+            return False, "log noise + foreign artifact judged as valid evidence"
+        except ValueError:
+            pass
+        review_session.write_artifact(
+            tmp, spec, "VERDICT: APPROVED\nchecked api.py:42")
+        try:
+            _enforce_independent_session(tmp, "independent-reviewer", spec)
+        except ValueError as exc:
+            return False, f"valid artifact rejected: {exc}"
+        return True, "log noise and foreign spec stay red; bound artifact is green"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if saved is not None:
+            os.environ[review_session.BYPASS_ENV] = saved
+
+
 # The manifest: gate name → probe. New gates MUST register here
 # (SKILL.md, D-stage exit criterion). Order = report order.
 GATE_PROBES = {
@@ -174,6 +220,7 @@ GATE_PROBES = {
     "b4_review_provenance": _probe_b4_provenance,
     "c2_plan_checkbox_authority": _probe_c2_plan_autocheck,
     "s4_long_run_fake_green": _probe_s4_long_run_fake_green,
+    "rd76_session_binding": _probe_rd76_session_binding,
 }
 
 

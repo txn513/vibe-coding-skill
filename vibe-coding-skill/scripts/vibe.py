@@ -657,6 +657,15 @@ def main() -> None:
     decision.add_argument("--token-summary", default="",
                           help="Token usage summary (B4, self-reported)")
 
+    session = sub.add_parser(
+        "session-record",
+        help="落盘独立评审原始输出为 session 产物 (R-D-76; 只记录不发起)")
+    session.add_argument("project_root")
+    session.add_argument("spec")
+    session.add_argument("output_file", help="独立评审命令的原始输出文件")
+    session.add_argument("--command", default="", help="发起会话的命令（自报）")
+    session.add_argument("--model", default="", help="模型标识（自报）")
+
     amend = sub.add_parser("amend")
     amend.add_argument("project_root")
     amend.add_argument("spec_name")
@@ -1207,6 +1216,12 @@ def main() -> None:
         )
         if result is None:
             raise SystemExit(1)
+    elif args.operation == "session-record":
+        import review_session
+        raise SystemExit(review_session.main([
+            args.project_root, args.spec, args.output_file,
+            "--command", args.command, "--model", args.model,
+        ]))
     elif args.operation == "amend":
         spec_amend.amend_spec(root, args.spec_name, args.description, apply=args.apply)
     elif args.operation == "risk":
@@ -1298,6 +1313,7 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
         ("4. Execute", [
             ("vibe evidence <path> <spec> <phase> <result>", "Record evidence (verify / release / observe)"),
             ("vibe review-decision <path> <spec> <conclusion>", "Record reviewer decision (R-D-59/77/83)"),
+            ("vibe session-record <path> <spec> <out-file>", "Persist independent-review output (R-D-76)"),
             ("vibe commit", "Use instead of `git commit` (Rule 53 review + verify gate)"),
             ("vibe changelog <path> <spec>", "Generate changelog for released spec"),
             ("vibe retro <path> <spec>", "Create retro doc"),
