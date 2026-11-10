@@ -94,6 +94,21 @@ def _regression_source_resolves(project_root: str, regression: str) -> bool:
     return False
 
 
+def _warn_invalid_utf8(warnings: list[str], project_root: str,
+                       path: str, audit: str) -> None:
+    """Name the file when a non-UTF-8 file forces an audit to skip it.
+
+    2026-11-10: strict utf-8 reads over directory walks used to catch only
+    OSError, so one bad-byte .md killed the entire doctor report. Policy:
+    skip the file for that audit but NEVER silently — the bad file itself
+    is a finding (UnicodeDecodeError is a ValueError, not an OSError).
+    """
+    warnings.append(
+        f"{os.path.relpath(path, project_root)}: not valid UTF-8 - "
+        f"{audit} skipped"
+    )
+
+
 def _read_project_skill_version(project_root: str) -> str:
     """Return the Skill version recorded in the project's .agents/.
 
@@ -423,6 +438,10 @@ def _audit_inbox_drift(project_root: str, warnings: list[str]) -> None:
         try:
             with open(spec_path, encoding="utf-8") as f:
                 spec_content = f.read()
+        except UnicodeDecodeError:
+            _warn_invalid_utf8(warnings, project_root, spec_path,
+                               "inbox drift audit")
+            continue
         except OSError:
             continue
         # Read status (Chinese field; we accept any prefix per project config).
@@ -525,6 +544,10 @@ def _audit_markdown_frontmatter_trap(project_root: str, warnings: list[str]) -> 
             try:
                 with open(path, encoding="utf-8") as handle:
                     lines = handle.read().splitlines()
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, path,
+                                   "frontmatter-trap check")
+                continue
             except OSError:
                 continue
             bare_lines = [i + 1 for i, line in enumerate(lines) if line.strip() == "---"]
@@ -568,6 +591,10 @@ def _audit_unbound_rules(project_root: str, warnings: list[str]) -> None:
                 try:
                     with open(fpath, encoding="utf-8") as handle:
                         text = handle.read()
+                except UnicodeDecodeError:
+                    _warn_invalid_utf8(warnings, project_root, fpath,
+                                       "rules TBD scan")
+                    continue
                 except OSError:
                     continue
                 matches = tbd_re.findall(text)
@@ -627,6 +654,10 @@ def _audit_rule_bloat(project_root: str, warnings: list[str]) -> None:
                     lines = len(handle.readlines())
                 total_lines += lines
                 rule_files.append((fpath, lines, f))
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, fpath,
+                                   "rules bloat check")
+                continue
             except OSError:
                 continue
 
@@ -659,6 +690,10 @@ def _audit_rule_bloat(project_root: str, warnings: list[str]) -> None:
                     text = handle.read()
                 for m in rule_id_re.finditer(text):
                     recent_retro_refs.add(m.group(1).upper())
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, rf,
+                                   "retro rule-reference scan")
+                continue
             except OSError:
                 continue
 
@@ -672,6 +707,10 @@ def _audit_rule_bloat(project_root: str, warnings: list[str]) -> None:
                     text = handle.read()
                 for m in rule_id_def_re.finditer(text):
                     defined_ids.add(m.group(1).upper())
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, fpath,
+                                   "rule definition scan")
+                continue
             except OSError:
                 continue
 
@@ -707,6 +746,10 @@ def _audit_docs(project_root: str, warnings: list[str]) -> None:
             try:
                 with open(fpath, encoding="utf-8") as fp:
                     head = fp.read(2000)
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, fpath,
+                                   "docs stale audit")
+                continue
             except OSError:
                 continue
             lu = _re.search(r"^last_updated:\s*(\d{4}-\d{2}-\d{2})", head, _re.MULTILINE)
@@ -809,8 +852,15 @@ def doctor(project_root: str) -> dict:
             if not filename.endswith(".md") or filename.endswith("-amendments.md"):
                 continue
             path = os.path.join(specs_dir, filename)
-            with open(path, encoding="utf-8") as handle:
-                content = handle.read()
+            try:
+                with open(path, encoding="utf-8") as handle:
+                    content = handle.read()
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, path,
+                                   "spec workflow audit")
+                continue
+            except OSError:
+                continue
             name = filename[:-3]
             metadata = spec_metadata(content)
             if metadata["risk"] not in workflow["risk_profiles"]:
@@ -862,8 +912,14 @@ def doctor(project_root: str) -> dict:
             if regression:
                 regression_path = os.path.join(specs_dir, f"{regression}.md")
                 if os.path.exists(regression_path):
-                    with open(regression_path, encoding="utf-8") as rh:
-                        reg_status = re.search(r">\s*状态:\s*(\S+)", rh.read())
+                    try:
+                        with open(regression_path, encoding="utf-8") as rh:
+                            reg_status = re.search(r">\s*状态:\s*(\S+)", rh.read())
+                    except UnicodeDecodeError:
+                        _warn_invalid_utf8(warnings, project_root,
+                                           regression_path,
+                                           "regression source check")
+                        reg_status = None
                     if reg_status and reg_status.group(1) != "done":
                         warnings.append(f"{name}: regression source {regression} is not marked done")
                 elif not _regression_source_resolves(project_root, regression):
@@ -914,8 +970,16 @@ def doctor(project_root: str) -> dict:
         for filename in sorted(os.listdir(rules_dir)):
             if not filename.endswith(".md"):
                 continue
-            with open(os.path.join(rules_dir, filename), encoding="utf-8") as handle:
-                status = project_rule_status(handle.read())
+            rpath = os.path.join(rules_dir, filename)
+            try:
+                with open(rpath, encoding="utf-8") as handle:
+                    status = project_rule_status(handle.read())
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, rpath,
+                                   "rule status check")
+                continue
+            except OSError:
+                continue
             if status not in RULE_STATUSES:
                 issues.append(f"{filename}: unknown rule status {status}")
             elif status == "proposed":
@@ -1307,6 +1371,10 @@ def _audit_retro_followup_review(project_root: str, warnings: list[str]) -> None
         try:
             with open(path, encoding="utf-8") as handle:
                 content = handle.read()
+        except UnicodeDecodeError:
+            _warn_invalid_utf8(warnings, project_root, path,
+                               "retro followup review")
+            continue
         except OSError:
             continue
         age_days = (time.time() - os.path.getmtime(path)) / 86400
@@ -1358,6 +1426,10 @@ def _check_skill_candidate_archive_discipline(project_root: str, warnings: list[
         try:
             with open(fpath, encoding="utf-8") as handle:
                 text = handle.read(4000)
+        except UnicodeDecodeError:
+            _warn_invalid_utf8(warnings, project_root, fpath,
+                               "skill candidate archive check")
+            continue
         except OSError:
             continue
         if candidate_terminal_status_search(text):
@@ -1431,6 +1503,10 @@ def _audit_evidence_commit_freshness(project_root: str, warnings: list[str]) -> 
             try:
                 with open(fpath, encoding="utf-8") as handle:
                     content = handle.read()
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, fpath,
+                                   "evidence freshness audit")
+                continue
             except OSError:
                 continue
             m = commit_re.search(content)
@@ -1546,6 +1622,10 @@ def _audit_reproduction_runtime_present(project_root: str, warnings: list[str]) 
         try:
             with open(repro, encoding="utf-8") as handle:
                 content = handle.read()
+        except UnicodeDecodeError:
+            _warn_invalid_utf8(warnings, project_root, repro,
+                               "reproduction audit")
+            continue
         except OSError:
             continue
         if not content.strip():
@@ -1592,6 +1672,10 @@ def _audit_spec_status_drift(project_root: str, warnings: list[str]) -> None:
         try:
             with open(spec_path, encoding="utf-8") as f:
                 content = f.read()
+        except UnicodeDecodeError:
+            _warn_invalid_utf8(warnings, project_root, spec_path,
+                               "spec status drift audit")
+            continue
         except OSError:
             continue
         m = re.search(r">\s*状态:\s*(\S+)", content)
@@ -1641,6 +1725,10 @@ def _audit_test_setdefault(project_root: str, warnings: list[str]) -> None:
             try:
                 with open(filepath, encoding="utf-8") as f:
                     lines = f.readlines()
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, filepath,
+                                   "DB env audit")
+                continue
             except OSError:
                 continue
             for i, line in enumerate(lines, 1):
@@ -1690,6 +1778,10 @@ def _audit_ghost_tests(project_root: str, warnings: list[str]) -> None:
             try:
                 with open(filepath, encoding="utf-8") as f:
                     lines = f.readlines()
+            except UnicodeDecodeError:
+                _warn_invalid_utf8(warnings, project_root, filepath,
+                                   "ghost test audit")
+                continue
             except OSError:
                 continue
             # Extract module path from test file imports
