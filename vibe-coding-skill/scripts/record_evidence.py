@@ -310,36 +310,17 @@ def record_evidence(
     # Use --no-execute to disable auto-execute
     if execute is None:
         execute = (phase == "verify")
-    
-    # 2026-07-22: --execute actually runs configured commands and captures output
-    # Prevents "evidence filled from memory" anti-pattern (R-D-69)
+
+    # execute_outputs feeds the "## 自动执行输出" evidence section. It is
+    # captured exclusively by the main execution block below (`if commands:`),
+    # which is the ONLY place commands are executed. 2026-11-11: removed the
+    # independent configured-commands execution block added 2026-07-22 04:32
+    # (R-D-69) — a same-day follow-up (12:03) gave the main block its own
+    # `if execute: execute_outputs.append(...)`, leaving this block as a pure
+    # duplicate: every configured command ran twice per verify record
+    # (double runtime + duplicated evidence, see
+    # skill-upgrade-candidate-20261111-proj review).
     execute_outputs: list[str] = []
-    if execute and (configured or command) and commands:
-        import subprocess as _sp
-        for cmd in commands:
-            cmd_str = " ".join(cmd)
-            print(f"🔧 执行验证命令: {cmd_str}")
-            try:
-                proc = _sp.run(
-                    cmd, cwd=project_root,
-                    capture_output=True, text=True, timeout=1800,
-                )
-                output = proc.stdout[-2000:] if len(proc.stdout) > 2000 else proc.stdout
-                stderr = proc.stderr[-500:] if len(proc.stderr) > 500 else proc.stderr
-                exit_info = f"exit={proc.returncode}"
-                captured = f"$ {cmd_str}\n{output}"
-                if proc.returncode != 0:
-                    captured += f"\n[{exit_info}] stderr: {stderr}"
-                else:
-                    captured += f"\n[{exit_info}]"
-                execute_outputs.append(captured)
-                print(f"   ✅ {exit_info}")
-            except _sp.TimeoutExpired:
-                execute_outputs.append(f"$ {cmd_str}\n[TIMEOUT after 1800s]")
-                print(f"   ⚠️ 超时 (1800s)")
-            except (OSError, FileNotFoundError) as e:
-                execute_outputs.append(f"$ {cmd_str}\n[ERROR: {e}]")
-                print(f"   ⚠️ 执行失败: {e}")
     if command:
         # Merge, don't overwrite: --configured captures workflow.json
         # verify commands while --command captures an additional real
@@ -480,7 +461,13 @@ def record_evidence(
                 exit_codes.append("timeout")
                 passed = False
                 output = f"command timed out after {error.timeout} seconds"
-            outputs.append(f"$ {_redact_output(shlex.join(argv))}\n{output}")
+            # 2026-11-11: always append an explicit exit marker so the
+            # captured output is re-computable at review time (R-D-166
+            # spirit). "timeout" is the sentinel stored by the handler above.
+            outputs.append(
+                f"$ {_redact_output(shlex.join(argv))}\n{output}"
+                f"\n[exit={exit_codes[-1]}]"
+            )
             # 2026-07-22: also capture into execute_outputs when --execute is on
             if execute:
                 execute_outputs.append(f"$ {_redact_output(shlex.join(argv))}\n{output}")
