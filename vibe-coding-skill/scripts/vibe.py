@@ -496,6 +496,22 @@ def main() -> None:
     advance.add_argument("--no-checklist", action="store_true",
                         help="跳过 advance 前的 advisory action checklist")
 
+    preflight = sub.add_parser(
+        "preflight",
+        help="只读预检：一次列出目标流转的全部 gate 阻塞项 (2026-11-14)",
+        description=(
+            "推进前预检。与 advance 共用同一判据 collector（不会分歧），"
+            "一次报出全部阻塞项，不执行任何 verify 命令（引用 evidence 已捕获结果）。"
+            "rc: 0=可推进 1=有阻塞 2=用法错误。"
+        ),
+    )
+    preflight.add_argument("project_root")
+    preflight.add_argument("spec_name")
+    preflight.add_argument("target", nargs="?", default=None,
+                           help="目标状态 (默认: 生命周期内下一个合法状态)")
+    preflight.add_argument("--actor", default="")
+    preflight.add_argument("--role", default="")
+
     archive_stale = sub.add_parser("archive-stale")
     archive_stale.add_argument("project_root")
     archive_stale.add_argument("--apply", action="store_true",
@@ -1037,6 +1053,12 @@ def main() -> None:
         )
         if result is None:
             raise SystemExit(1)
+    elif args.operation == "preflight":
+        import preflight as _preflight
+        raise SystemExit(_preflight.run_preflight(
+            root, args.spec_name, getattr(args, "target", None),
+            actor=args.actor, role=args.role,
+        ))
     elif args.operation == "tidy":
         tidy.tidy(root, dry_run=not getattr(args, 'apply', False))
     elif args.operation == "docs-init":

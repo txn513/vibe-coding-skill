@@ -82,6 +82,504 @@ def _is_critical_warning(warning):
     return any(kw in w_lower for kw in critical_keywords)
 
 
+# ---------------------------------------------------------------------------
+# Gate finding collection (2026-11-14, preflight / full-report rework).
+#
+# The advance gate used to evaluate its checks serially with
+# `print(❌); return None` at every blocker: an agent advancing to done
+# with missing review AND release AND observe evidence saw one error per
+# attempt and burned a full rework round on each. collect_gate_findings()
+# now runs every check for the target status and returns them all, so:
+#   - set_status() prints the FULL blocker list on rejection (one round
+#     of fixes instead of N), and
+#   - `vibe preflight <spec>` can evaluate the SAME code read-only
+#     before the agent commits to the transition.
+# Single source of truth: the gate and the preflight share this
+# collector, so they cannot disagree (same discipline as
+# _evidence_gap_reasons, 2026-10-21).
+# ---------------------------------------------------------------------------
+GATE_STATS_FILE = os.path.join(".agents", "gate_stats.jsonl")
+
+
+class GateFinding:
+    """One collected gate-check result."""
+
+    __slots__ = ("code", "message", "detail", "blocking")
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        detail: str = "",
+        blocking: bool = True,
+    ):
+        self.code = code
+        self.message = message
+        self.detail = detail
+        self.blocking = blocking
+
+
+def _record_gate_rejection(
+    project_root: str,
+    spec_name: str,
+    target: str,
+    findings: list[GateFinding],
+) -> None:
+    """Append one JSONL line per gate rejection (rework-rate baseline).
+
+    Deliberately cheapest-possible telemetry: no aggregation, no lock,
+    append-and-forget. Lets a project measure "advance rejections per
+    week" before/after the full-report change instead of arguing about
+    whether rework went down. Failure to write must never break the gate.
+    """
+    import json
+
+    codes = [f.code for f in findings if f.blocking]
+    if not codes:
+        return
+    path = os.path.join(project_root, GATE_STATS_FILE)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "spec": spec_name,
+            "target": target,
+            "blocking": len(codes),
+            "codes": codes,
+        }
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def collect_gate_findings(
+    project_root: str,
+    spec_name: str,
+    content: str,
+    current_status: str,
+    new_status: str,
+    workflow: dict,
+    profile: dict,
+    metadata_fields: dict,
+    actor: str = "",
+    role: str = "",
+    force_reason: str = "",
+    mode: str = "apply",
+) -> list[GateFinding]:
+    """Evaluate every hard gate for `<current_status> -> <new_status>`.
+
+    Returns ALL blocking/advisory findings instead of stopping at the
+    first one. mode="apply" (set_status) keeps the original auto-repair
+    side effect (stale plan digest refresh); mode="report" (preflight)
+    is strictly read-only and downgrades the auto-repairable check to an
+    advisory. Transition legality is evaluated FIRST (it used to run
+    last, after a pile of path-specific checks that were moot anyway).
+    """
+    findings: list[GateFinding] = []
+
+    # -- transition legality (was the LAST check, now the first) ---------
+    if new_status not in ALLOWED_TRANSITIONS.get(current_status, set()):
+        allowed = ", ".join(sorted(ALLOWED_TRANSITIONS.get(current_status, set()))) or "无"
+        findings.append(GateFinding(
+            "illegal-transition",
+            f"不允许的状态流转: {current_status} → {new_status}",
+            "   💡 标准顺序: draft → spec-ready → in-progress → review → released → done\n"
+            f"   当前可流转到: {allowed}\n"
+            "   确实需要跳过流程时使用 --force",
+        ))
+
+    # -- spec-ready path --------------------------------------------------
+    if new_status == "spec-ready":
+        conflicts = unresolved_conflicts(
+            Path(project_root), spec_name=spec_name, severity="high"
+        )
+        if conflicts:
+            detail = "".join(
+                f"   - {c.get('id')}: {c.get('topic')}\n" for c in conflicts
+            ) + "   先明确适用规则并记录 resolution"
+            findings.append(GateFinding(
+                "policy-conflict",
+                "存在影响当前规格的未解决高风险规范冲突",
+                detail,
+            ))
+        if metadata_fields.get("risk_confirmation") != "confirmed":
+            findings.append(GateFinding(
+                "risk-not-confirmed",
+                "需求变更后必须重新确认风险等级",
+                "   使用 confirm_risk.py 记录风险等级和理由",
+            ))
+        import validate_spec
+
+        validation = validate_spec.validate_spec(
+            os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
+        )
+        if validation["errors"] or validation["warnings"]:
+            detail_lines = []
+            for issue in validation.get("issues", []):
+                if issue["severity"] == "info":
+                    continue
+                detail_lines.append(f"   [{issue['severity']}] {issue['msg']}")
+                for d in issue.get("detail", []):
+                    detail_lines.append(f"      {d}")
+            findings.append(GateFinding(
+                "spec-not-ready",
+                "规格尚未达到 spec-ready",
+                "\n".join(detail_lines),
+            ))
+        rule_blockers = _check_risk_required_rules(project_root, content)
+        if rule_blockers:
+            findings.append(GateFinding(
+                "risk-required-rules",
+                "高风险 / 项目要求规则的 readiness 未通过:",
+                "".join(f"   - {b}\n" for b in rule_blockers)
+                + "   在 .agents/rules/ 补齐对应 rule 文件并标记为 adopted\n"
+                "   (或在 workflow.json.risk_required_rules 里移除该 stem)",
+            ))
+
+    # -- in-progress path --------------------------------------------------
+    if new_status == "in-progress":
+        if any(spec_name in cycle for cycle in dependency_cycles(project_root)):
+            findings.append(GateFinding(
+                "dependency-cycle",
+                "规格依赖存在循环，必须先修复依赖图",
+            ))
+        if not _dependencies_done(project_root, metadata_fields["dependencies"]):
+            findings.append(GateFinding(
+                "dependencies-not-done",
+                "规格依赖尚未全部完成",
+            ))
+        if profile["require_plan"]:
+            plan_file = os.path.join(
+                project_root, ".agents", "plans", f"{spec_name}.md"
+            )
+            if not os.path.exists(plan_file):
+                findings.append(GateFinding(
+                    "plan-missing",
+                    "开始实施前必须先生成并确认实施计划",
+                ))
+            else:
+                with open(plan_file, encoding="utf-8") as handle:
+                    plan_content = handle.read()
+                digest_match = re.search(
+                    r"规格摘要:\s*([0-9a-f]{16})", plan_content
+                )
+                context_match = re.search(
+                    r"上下文摘要:\s*([0-9a-f]{16})", plan_content
+                )
+                stale_plan = False
+                if not digest_match or digest_match.group(1) != spec_digest(content):
+                    stale_plan = True
+                if not context_match or context_match.group(1) != project_context_digest(project_root):
+                    stale_plan = True
+                if stale_plan and mode == "apply":
+                    # Original side effect: auto-refresh then re-judge.
+                    refreshed = generate_plan.refresh_plan_digests_only(
+                        project_root, spec_name
+                    )
+                    if refreshed:
+                        with open(plan_file, encoding="utf-8") as handle:
+                            plan_content = handle.read()
+                        digest_match = re.search(
+                            r"规格摘要:\s*([0-9a-f]{16})", plan_content
+                        )
+                        context_match = re.search(
+                            r"上下文摘要:\s*([0-9a-f]{16})", plan_content
+                        )
+                if not digest_match or digest_match.group(1) != spec_digest(content):
+                    if mode == "report" and stale_plan:
+                        findings.append(GateFinding(
+                            "plan-spec-digest-stale",
+                            "实施计划对应的规格版本已过期",
+                            "   (advisory: `vibe advance` 会自动刷新 plan digest 后重判，"
+                            "单独只有这个问题时不阻塞)",
+                            blocking=False,
+                        ))
+                    else:
+                        findings.append(GateFinding(
+                            "plan-spec-digest-stale",
+                            "实施计划对应的规格版本已过期，请重新生成计划",
+                        ))
+                if not context_match or context_match.group(1) != project_context_digest(project_root):
+                    findings.append(GateFinding(
+                        "plan-context-digest-stale",
+                        "项目规则或上下文已变化，请重新生成计划",
+                    ))
+                plan_eval_cfg = workflow.get("plan_eval", {}) or {}
+                if plan_eval_cfg.get("required") and advance_checklist.plan_eval_required(
+                    project_root, spec_name, content, plan_content,
+                ):
+                    findings.append(GateFinding(
+                        "plan-eval-missing",
+                        "high/medium-risk spec 需要完成独立方案评估循环 (Rule 71)",
+                        "   至少 1 轮独立 APPROVED；如有修改必须升 Plan-Version 后重评，\n"
+                        "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md",
+                    ))
+        if not _identity_matches(workflow, "builder", actor, role):
+            findings.append(GateFinding(
+                "builder-identity",
+                "当前 actor 与项目配置的 builder 不一致",
+                "   修复: 显式传身份，如:\n"
+                f"     set_status.py . {spec_name} {new_status} "
+                "--actor <你的ID> --role builder\n"
+                "   或确认 workflow.json roles.builder 配置的 identity。",
+            ))
+
+    # -- review path --------------------------------------------------------
+    if new_status == "review":
+        if profile["require_verify"]:
+            if metadata_fields.get("spec_type") == "bug":
+                bug_ok, bug_reason = _has_bug_evidence(
+                    project_root, spec_name, content, profile, workflow
+                )
+                if not bug_ok:
+                    detail = ""
+                    if bug_reason:
+                        detail += f"   Bug 证据缺口: {bug_reason}\n"
+                    for _purpose in ("reproduction", "fix-regression"):
+                        _missing_d, _cfg_cmds = _missing_command_digests(
+                            project_root, spec_name, "verify", workflow,
+                            purpose=_purpose,
+                        )
+                        if _missing_d:
+                            detail += (
+                                f"   ⚠️ verify-{_purpose} Command-Digests 不匹配: "
+                                f"{', '.join(_missing_d)}\n"
+                            )
+                            if _cfg_cmds:
+                                detail += (
+                                    f"      期望命令: "
+                                    f"{' '.join(_cfg_cmds[0]) if _cfg_cmds else 'N/A'}\n"
+                                )
+                            detail += (
+                                f"      修复: vibe evidence . {spec_name} verify passed "
+                                f"--purpose {_purpose} --configured\n"
+                            )
+                    detail += (
+                        "   💡 标准顺序: in-progress → record reproduction → "
+                        "修复 bug → record fix-regression → review"
+                    )
+                    findings.append(GateFinding(
+                        "bug-evidence-incomplete",
+                        "Bug 进入审查前需要 reproduction 与 fix-regression 双向证据"
+                        if not bug_reason
+                        else f"Bug 进入审查前证据不完整: {bug_reason}",
+                        detail,
+                    ))
+                else:
+                    _emit_fix_state_advisory(project_root, spec_name)
+            elif not _has_current_evidence(
+                project_root, spec_name, content, "verify", profile, workflow
+            ):
+                detail_lines = [
+                    f"   - {_gap}" for _gap in _evidence_gap_reasons(
+                        project_root, spec_name, content, "verify", profile, workflow
+                    )
+                ]
+                missing_ac = _missing_acceptance_criteria_references(
+                    content,
+                    _read_evidence(project_root, spec_name, "verify"),
+                    metadata_fields.get("risk", "medium"),
+                )
+                if missing_ac:
+                    detail_lines.append(
+                        f"   verify 证据缺少验收标准引用: {', '.join(missing_ac)}"
+                    )
+                missing_digests, _configured = _missing_command_digests(
+                    project_root, spec_name, "verify", workflow,
+                )
+                if missing_digests:
+                    detail_lines.append(
+                        f"   💡 Missing Command-Digests: {', '.join(missing_digests)}"
+                    )
+                    detail_lines.append(
+                        f"   💡 工作区验证失败时 retry 路径: "
+                        f"`vibe evidence {project_root} {spec_name} verify "
+                        f"passed <...> --configured` 自动抓 workflow.json "
+                        f"verify 命令 digest; "
+                        f"或 `--purpose fix-regression --configured` (bug spec)"
+                    )
+                detail_lines.append(
+                    "   使用 record_evidence.py 记录 passed 或 not-applicable"
+                )
+                findings.append(GateFinding(
+                    "verify-evidence-missing",
+                    "进入审查前需要当前规格版本的 verify 证据",
+                    "\n".join(detail_lines),
+                ))
+
+    # -- released / done path ----------------------------------------------
+    if new_status in {"released", "done"}:
+        if profile["require_review"]:
+            review_ok, review_reason = _has_approved_review(
+                project_root, spec_name, content, profile, workflow,
+                actor=actor, role=role, force_reason=force_reason or "",
+            )
+            if not review_ok:
+                if review_reason:
+                    detail = ""
+                    if "reviewer 身份不匹配" in review_reason:
+                        detail += (
+                            "   用 workflow.json roles.reviewer 配置的身份重跑 review-decision，"
+                            "或把 roles.reviewer 改成审查记录中的身份\n"
+                        )
+                    else:
+                        detail += (
+                            "   调整 workflow.json.review_separation.required_for "
+                            "或使用不同身份重审\n"
+                        )
+                    if "digest" in review_reason.lower() or "摘要" in review_reason:
+                        detail += (
+                            "   💡 Spec frontmatter 变更会导致 digest 不匹配，"
+                            "需重跑 review-decision\n"
+                        )
+                    if "审查身份与构建者身份相同" in review_reason:
+                        detail += (
+                            "\n"
+                            "   🛟 Single-actor escape hatch (no --force needed):\n"
+                            "      vibe advance <spec> released \\\n"
+                            "        --actor <your-identity> \\\n"
+                            "        --role override_approver \\\n"
+                            "        --reason \"single-actor self-review acknowledged\"\n"
+                            "\n"
+                            "   三条必备：(a) role 必须是 override_approver；\n"
+                            "              (b) --reason 非空；\n"
+                            "              (c) --actor 等于 workflow.json roles.override_approver。\n"
+                        )
+                    findings.append(GateFinding(
+                        "review-not-approved",
+                        review_reason,
+                        detail,
+                    ))
+                else:
+                    findings.append(GateFinding(
+                        "review-not-approved",
+                        "标记 done 前需要一份结论为 approved 的关联审查记录",
+                        "   先运行 generate_review.py，并由独立审查者填写结论\n"
+                        "\n"
+                        "   review-decision 必须填齐 5 段必备字段 (缺一段都过不了 review gate):\n"
+                        "     1. > Decision-Record: <16-hex sha>  (record_review.py 自动算)\n"
+                        "     2. | 结论: approved                    (或 changes-requested)\n"
+                        "     3. - 结论依据: <file:line + 业务结论>  (含 grep / call-site / 影响面)\n"
+                        "     4. - 已核对的验证证据: <evidence path 或 AC 引用>\n"
+                        "     5. | Reviewer: <identity, 跟 builder 不同 (high-risk) 或相同可走 override>\n"
+                        "\n"
+                        "   命令: vibe review-decision <project> <spec> approved "
+                        "\"<file:line 业务结论>\" \"<evidence/path 或 AC 引用>\" "
+                        "--reviewer <identity>\n"
+                        "   (advisory: 错误消息列出必填字段，避免 retry 几次才搞清楚 "
+                        "record_review CLI 三参数)\n"
+                        "<!-- vibe:review_decision_fields_remind: 5_fields -->",
+                    ))
+        if new_status == "released" and profile["require_release"] and not _has_current_evidence(
+            project_root, spec_name, content, "release", profile, workflow
+        ):
+            detail_lines = [
+                f"   - {_gap}" for _gap in _evidence_gap_reasons(
+                    project_root, spec_name, content, "release", profile, workflow
+                )
+            ]
+            detail_lines.append(
+                "   使用 record_evidence.py 记录 passed 或 not-applicable"
+            )
+            findings.append(GateFinding(
+                "release-evidence-missing",
+                "标记 released 前需要当前规格版本的 release 证据",
+                "\n".join(detail_lines),
+            ))
+        if new_status == "done":
+            if profile["require_release"] and current_status != "released":
+                findings.append(GateFinding(
+                    "released-first",
+                    "此风险等级要求先进入 released 状态",
+                ))
+            invalid_out_of_scope = _untagged_out_of_scope_items(content)
+            if invalid_out_of_scope:
+                findings.append(GateFinding(
+                    "out-of-scope-untagged",
+                    "标记 done 前需要为 Out of Scope 项标注去向",
+                    "".join(
+                        f"   - {item}\n" for item in invalid_out_of_scope[:5]
+                    )
+                    + "   使用 [included]、[follow-up: spec-id] 或 [abandoned]",
+                ))
+            if profile.get("require_observe", False) and not _has_current_evidence(
+                project_root, spec_name, content, "observe", profile, workflow
+            ):
+                detail_lines = [
+                    f"   - {_gap}" for _gap in _evidence_gap_reasons(
+                        project_root, spec_name, content, "observe", profile, workflow
+                    )
+                ]
+                missing_digests, _configured = _missing_command_digests(
+                    project_root, spec_name, "observe", workflow,
+                    purpose="standard",
+                )
+                if missing_digests:
+                    detail_lines.append(
+                        f"   💡 Missing Command-Digests: {', '.join(missing_digests)}"
+                    )
+                    detail_lines.append(
+                        f"   💡 修复: 重跑 `vibe evidence {project_root} "
+                        f"{spec_name} observe passed <...> --configured` "
+                        f"自动抓 workflow.json observe 命令 digest"
+                    )
+                findings.append(GateFinding(
+                    "observe-evidence-missing",
+                    "标记 done 前需要当前版本的上线观察证据",
+                    "\n".join(detail_lines),
+                ))
+            # 2026-07-22: R-D-69 retro self-proof audit check
+            _retro_path = os.path.join(
+                project_root, ".agents", "retros", f"{spec_name}.md"
+            )
+            if os.path.exists(_retro_path):
+                with open(_retro_path, encoding="utf-8") as _rf:
+                    _retro_content = _rf.read()
+                if "实质合规自证" not in _retro_content:
+                    findings.append(GateFinding(
+                        "retro-selfproof-missing",
+                        "retro 缺少'实质合规自证 (R-D-69)'段",
+                        "   在 retro 中补充 5 条自检: evidence 命令真实执行 / review 真正独立 /\n"
+                        "   observe 真实输出 / spec Fix Scope 一致 / AC 逐条验证\n"
+                        "   缺失 = retro 不完整 = 阻塞 done",
+                    ))
+                else:
+                    _lazy_patterns = [
+                        r"evidence 命令是否真实执行.*:\s*是\s*$",
+                        r"review 是否真正独立.*:\s*是\s*$",
+                        r"AC 验证.*:\s*是\s*$",
+                    ]
+                    for _pat in _lazy_patterns:
+                        if re.search(_pat, _retro_content, re.MULTILINE | re.IGNORECASE):
+                            findings.append(GateFinding(
+                                "retro-selfproof-lazy",
+                                "retro R-D-69 自证段有敷衍回答（只填'是'无具体证据）",
+                                "   每条自检必须附具体证据：命令 + 输出 + 文件引用\n"
+                                "   示例: '是，跑了 pytest tests/ -v → 9/9 passed (exit 0)'",
+                            ))
+                            break
+
+    return findings
+
+
+def _print_gate_findings(findings: list[GateFinding]) -> None:
+    """Print all findings in the legacy gate-output style."""
+    for f in findings:
+        print(f"❌ {f.message}")
+        if f.detail:
+            print(f.detail)
+    if len(findings) > 1:
+        print()
+        print(
+            f"ℹ️  本次共 {len(findings)} 项阻塞 — 以上已全部列出，修完再推，"
+            "无需逐项重试。"
+        )
+        print(
+            "   复查: `vibe preflight . <spec> <target>` 推进前预检全部门禁。"
+        )
+
+
 def set_status(
     project_root: str,
     spec_name: str,
@@ -197,285 +695,22 @@ def set_status(
             print("     tech-blocked      技术前提不成立 → 写清复现证据")
             print("   不同分类的解锁路径完全不同，分类能让下一个 Agent 不必重新判断。")
 
-    if new_status == "spec-ready" and not force:
-        conflicts = unresolved_conflicts(
-            Path(project_root), spec_name=spec_name, severity="high"
+    # Full-report gate evaluation (2026-11-14): every check for the
+    # target status runs and ALL blockers are reported at once. The
+    # collector is the single source of truth shared with
+    # `vibe preflight`. --force keeps skipping every hard gate, exactly
+    # as before.
+    if not force:
+        findings = collect_gate_findings(
+            project_root, spec_name, content, current_status, new_status,
+            workflow, profile, metadata_fields,
+            actor=actor, role=role, force_reason=force_reason or "",
+            mode="apply",
         )
-        if conflicts:
-            print("❌ 存在影响当前规格的未解决高风险规范冲突")
-            for conflict in conflicts:
-                print(f"   - {conflict.get('id')}: {conflict.get('topic')}")
-            print("   先明确适用规则并记录 resolution")
+        if any(f.blocking for f in findings):
+            _print_gate_findings(findings)
+            _record_gate_rejection(project_root, spec_name, new_status, findings)
             return None
-        if metadata_fields.get("risk_confirmation") != "confirmed":
-            print("❌ 需求变更后必须重新确认风险等级")
-            print("   使用 confirm_risk.py 记录风险等级和理由")
-            return None
-        import validate_spec
-
-        validation = validate_spec.validate_spec(spec_file)
-        if validation["errors"] or validation["warnings"]:
-            print("❌ 规格尚未达到 spec-ready")
-            validate_spec.print_result(validation)
-            return None
-        # Rule 15 extension: high-risk (or any risk with required rules) must
-        # have the rule stems listed in workflow.json.risk_required_rules[risk]
-        # present as adopted project rules before spec-ready is granted.
-        rule_blockers = _check_risk_required_rules(project_root, content)
-        if rule_blockers:
-            print("❌ 高风险 / 项目要求规则的 readiness 未通过:")
-            for blocker in rule_blockers:
-                print(f"   - {blocker}")
-            print("   在 .agents/rules/ 补齐对应 rule 文件并标记为 adopted")
-            print("   (或在 workflow.json.risk_required_rules 里移除该 stem)")
-            return None
-
-    if new_status == "in-progress" and not force:
-        if any(spec_name in cycle for cycle in dependency_cycles(project_root)):
-            print("❌ 规格依赖存在循环，必须先修复依赖图")
-            return None
-        if not _dependencies_done(project_root, metadata_fields["dependencies"]):
-            print("❌ 规格依赖尚未全部完成")
-            return None
-        if profile["require_plan"]:
-            plan_file = os.path.join(project_root, ".agents", "plans", f"{spec_name}.md")
-            if not os.path.exists(plan_file):
-                print("❌ 开始实施前必须先生成并确认实施计划")
-                return None
-            with open(plan_file, encoding="utf-8") as handle:
-                plan_content = handle.read()
-            digest_match = re.search(r"规格摘要:\s*([0-9a-f]{16})", plan_content)
-            context_match = re.search(r"上下文摘要:\s*([0-9a-f]{16})", plan_content)
-            # Auto-refresh stale plan digests before blocking (R6.x)
-            stale_plan = False
-            if not digest_match or digest_match.group(1) != spec_digest(content):
-                stale_plan = True
-            if not context_match or context_match.group(1) != project_context_digest(project_root):
-                stale_plan = True
-            if stale_plan:
-                refreshed = generate_plan.refresh_plan_digests_only(project_root, spec_name)
-                if refreshed:
-                    with open(plan_file, encoding="utf-8") as handle:
-                        plan_content = handle.read()
-                    digest_match = re.search(r"规格摘要:\s*([0-9a-f]{16})", plan_content)
-                    context_match = re.search(r"上下文摘要:\s*([0-9a-f]{16})", plan_content)
-            if not digest_match or digest_match.group(1) != spec_digest(content):
-                print("❌ 实施计划对应的规格版本已过期，请重新生成计划")
-                return None
-            if not context_match or context_match.group(1) != project_context_digest(project_root):
-                print("❌ 项目规则或上下文已变化，请重新生成计划")
-                return None
-            plan_eval_cfg = workflow.get("plan_eval", {}) or {}
-            if plan_eval_cfg.get("required") and advance_checklist.plan_eval_required(
-                project_root, spec_name, content, plan_content,
-            ):
-                print("❌ high/medium-risk spec 需要完成独立方案评估循环 (Rule 71)")
-                print("   至少 1 轮独立 APPROVED；如有修改必须升 Plan-Version 后重评，")
-                print("   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md")
-                return None
-        if not force and not _identity_matches(workflow, "builder", actor, role):
-            print("❌ 当前 actor 与项目配置的 builder 不一致")
-            print("   修复: 显式传身份，如:")
-            print(f"     set_status.py . {spec_name} {new_status} "
-                  "--actor <你的ID> --role builder")
-            print("   或确认 workflow.json roles.builder 配置的 identity。")
-            return None
-
-    if new_status == "review" and not force:
-        if profile["require_verify"]:
-            if metadata_fields.get("spec_type") == "bug":
-                bug_ok, bug_reason = _has_bug_evidence(
-                    project_root, spec_name, content, profile, workflow
-                )
-                if not bug_ok:
-                    if bug_reason:
-                        # 2026-07-12d: precise diagnostic (missing vs out-of-order)
-                        print(f"❌ Bug 进入审查前证据不完整: {bug_reason}")
-                    else:
-                        print("❌ Bug 进入审查前需要 reproduction 与 fix-regression 双向证据")
-                    # 2026-07-21g: supplement with Command-Digests diagnostic
-                    # so agent knows if file exists but digest mismatched
-                    for _purpose in ("reproduction", "fix-regression"):
-                        _missing_d, _cfg_cmds = _missing_command_digests(
-                            project_root, spec_name, "verify", workflow,
-                            purpose=_purpose,
-                        )
-                        if _missing_d:
-                            print(f"   ⚠️ verify-{_purpose} Command-Digests 不匹配: {', '.join(_missing_d)}")
-                            if _cfg_cmds:
-                                print(f"      期望命令: {' '.join(_cfg_cmds[0]) if _cfg_cmds else 'N/A'}")
-                            print(f"      修复: vibe evidence . {spec_name} verify passed --purpose {_purpose} --configured")
-                    print("   💡 标准顺序: in-progress → record reproduction → 修复 bug → record fix-regression → review")
-                    return None
-                _emit_fix_state_advisory(project_root, spec_name)
-            elif not _has_current_evidence(
-                project_root, spec_name, content, "verify", profile, workflow
-            ):
-                print("❌ 进入审查前需要当前规格版本的 verify 证据")
-                # 2026-10-21: name the exact failing clause(s). A bare boolean
-                # sent a project agent through 4+ blind re-records of the
-                # WRONG purpose (it kept re-recording reproduction /
-                # fix-regression while the gate wanted a standard verify.md,
-                # because the spec was typed `feature`).
-                for _gap in _evidence_gap_reasons(
-                    project_root, spec_name, content, "verify", profile, workflow
-                ):
-                    print(f"   - {_gap}")
-                missing_ac = _missing_acceptance_criteria_references(
-                    content,
-                    _read_evidence(project_root, spec_name, "verify"),
-                    metadata_fields.get("risk", "medium"),
-                )
-                if missing_ac:
-                    print(f"   verify 证据缺少验收标准引用: {', '.join(missing_ac)}")
-                # Surface missing Command-Digests explicitly so the agent
-                # knows the retry path is `vibe evidence --configured`,
-                # not "patch verify.md" (the 2026-07-12 retro anti-pattern).
-                missing_digests, configured_cmds = _missing_command_digests(
-                    project_root, spec_name, "verify", workflow,
-                )
-                if missing_digests:
-                    print(
-                        f"   💡 Missing Command-Digests: "
-                        f"{', '.join(missing_digests)}"
-                    )
-                    print(
-                        f"   💡 工作区验证失败时 retry 路径: "
-                        f"`vibe evidence {project_root} {spec_name} verify "
-                        f"passed <...> --configured` 自动抓 workflow.json "
-                        f"verify 命令 digest; "
-                        f"或 `--purpose fix-regression --configured` (bug spec)"
-                    )
-                print("   使用 record_evidence.py 记录 passed 或 not-applicable")
-                return None
-
-    if new_status in {"released", "done"} and not force:
-        if profile["require_review"]:
-            review_ok, review_reason = _has_approved_review(
-                project_root, spec_name, content, profile, workflow,
-                actor=actor, role=role, force_reason=force_reason or "",
-            )
-            if not review_ok:
-                if review_reason:
-                    print(f"❌ {review_reason}")
-                    if "reviewer 身份不匹配" in review_reason:
-                        # 2026-09-23: identity mismatch is not a separation
-                        # problem, so the separation hint below would send the
-                        # agent to the wrong config knob.
-                        print("   用 workflow.json roles.reviewer 配置的身份重跑 review-decision，"
-                              "或把 roles.reviewer 改成审查记录中的身份")
-                    else:
-                        print("   调整 workflow.json.review_separation.required_for 或使用不同身份重审")
-                    if "digest" in review_reason.lower() or "摘要" in review_reason:
-                        print("   💡 Spec frontmatter 变更会导致 digest 不匹配，需重跑 review-decision")
-                    # 主动暴露 override_approver bypass 样板（避免用户撞墙再回头查 SKILL.md）
-                    # 当 reason 包含「审查身份与构建者身份相同」时启用
-                    if "审查身份与构建者身份相同" in review_reason:
-                        print()
-                        print("   🛟 Single-actor escape hatch (no --force needed):")
-                        print('      vibe advance <spec> released ' + chr(92))
-                        print('        --actor <your-identity> ' + chr(92))
-                        print('        --role override_approver ' + chr(92))
-                        print('        --reason "single-actor self-review acknowledged"')
-                        print()
-                        print("   三条必备：(a) role 必须是 override_approver；")
-                        print("              (b) --reason 非空；")
-                        print("              (c) --actor 等于 workflow.json roles.override_approver。")
-                else:
-                    print("❌ 标记 done 前需要一份结论为 approved 的关联审查记录")
-                    print("   先运行 generate_review.py，并由独立审查者填写结论")
-                    print()
-                    print("   review-decision 必须填齐 5 段必备字段 (缺一段都过不了 review gate):")
-                    print("     1. > Decision-Record: <16-hex sha>  (record_review.py 自动算)")
-                    print("     2. | 结论: approved                    (或 changes-requested)")
-                    print("     3. - 结论依据: <file:line + 业务结论>  (含 grep / call-site / 影响面)")
-                    print("     4. - 已核对的验证证据: <evidence path 或 AC 引用>")
-                    print("     5. | Reviewer: <identity, 跟 builder 不同 (high-risk) 或相同可走 override>")
-                    print()
-                    print('   命令: vibe review-decision <project> <spec> approved "<file:line 业务结论>" "<evidence/path 或 AC 引用>" --reviewer <identity>')
-                    print("   (advisory: 错误消息列出必填字段，避免 retry 几次才搞清楚 record_review CLI 三参数)")
-                    print("<!-- vibe:review_decision_fields_remind: 5_fields -->")
-                return None
-        if new_status == "released" and profile["require_release"] and not _has_current_evidence(
-            project_root, spec_name, content, "release", profile, workflow
-        ):
-            print("❌ 标记 released 前需要当前规格版本的 release 证据")
-            for _gap in _evidence_gap_reasons(
-                project_root, spec_name, content, "release", profile, workflow
-            ):
-                print(f"   - {_gap}")
-            print("   使用 record_evidence.py 记录 passed 或 not-applicable")
-            return None
-        if new_status == "done":
-            if profile["require_release"] and current_status != "released":
-                print("❌ 此风险等级要求先进入 released 状态")
-                return None
-            invalid_out_of_scope = _untagged_out_of_scope_items(content)
-            if invalid_out_of_scope:
-                print("❌ 标记 done 前需要为 Out of Scope 项标注去向")
-                for item in invalid_out_of_scope[:5]:
-                    print(f"   - {item}")
-                print("   使用 [included]、[follow-up: spec-id] 或 [abandoned]")
-                return None
-            if profile.get("require_observe", False) and not _has_current_evidence(
-                project_root, spec_name, content, "observe", profile, workflow
-            ):
-                print("❌ 标记 done 前需要当前版本的上线观察证据")
-                for _gap in _evidence_gap_reasons(
-                    project_root, spec_name, content, "observe", profile, workflow
-                ):
-                    print(f"   - {_gap}")
-                # 2026-07-12c: same digest-mismatch diagnostic as the
-                # verify path (ab02457) — surface missing Command-Digests
-                # and the --configured retry template so the agent self-
-                # corrects instead of reading retro observe-profile output.
-                missing_digests, _configured = _missing_command_digests(
-                    project_root, spec_name, "observe", workflow,
-                    purpose="standard",
-                )
-                if missing_digests:
-                    print(
-                        f"   💡 Missing Command-Digests: "
-                        f"{', '.join(missing_digests)}"
-                    )
-                    print(
-                        f"   💡 修复: 重跑 `vibe evidence {project_root} "
-                        f"{spec_name} observe passed <...> --configured` "
-                        f"自动抓 workflow.json observe 命令 digest"
-                    )
-                return None
-            # 2026-07-22: R-D-69 retro self-proof audit check
-            # retro must contain "实质合规自证" section before advance to done
-            _retro_path = os.path.join(project_root, ".agents", "retros", f"{spec_name}.md")
-            if os.path.exists(_retro_path):
-                with open(_retro_path, encoding="utf-8") as _rf:
-                    _retro_content = _rf.read()
-                if "实质合规自证" not in _retro_content:
-                    print("❌ retro 缺少'实质合规自证 (R-D-69)'段")
-                    print("   在 retro 中补充 5 条自检: evidence 命令真实执行 / review 真正独立 /")
-                    print("   observe 真实输出 / spec Fix Scope 一致 / AC 逐条验证")
-                    print("   缺失 = retro 不完整 = 阻塞 done")
-                    return None
-                # 2026-07-22: also check for lazy answers (just "是" without evidence)
-                _lazy_patterns = [
-                    r"evidence 命令是否真实执行.*:\s*是\s*$",
-                    r"review 是否真正独立.*:\s*是\s*$",
-                    r"AC 验证.*:\s*是\s*$",
-                ]
-                for _pat in _lazy_patterns:
-                    if re.search(_pat, _retro_content, re.MULTILINE | re.IGNORECASE):
-                        print("❌ retro R-D-69 自证段有敷衍回答（只填'是'无具体证据）")
-                        print("   每条自检必须附具体证据：命令 + 输出 + 文件引用")
-                        print("   示例: '是，跑了 pytest tests/ -v → 9/9 passed (exit 0)'")
-                        return None
-
-    if not force and new_status not in ALLOWED_TRANSITIONS.get(current_status, set()):
-        allowed = ", ".join(sorted(ALLOWED_TRANSITIONS.get(current_status, set()))) or "无"
-        print(f"❌ 不允许的状态流转: {current_status} → {new_status}")
-        print("   💡 标准顺序: draft → spec-ready → in-progress → review → released → done")
-        print(f"   当前可流转到: {allowed}")
-        print("   确实需要跳过流程时使用 --force")
-        return None
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     content = set_spec_status(content, new_status, now)

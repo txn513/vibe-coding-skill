@@ -19,6 +19,50 @@ SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 TEMPLATE_DIR = os.path.join(SKILL_DIR, "templates")
 
 
+def _print_gate_preview(project_root: str, name: str, risk: str) -> None:
+    """Print the gate preview BEFORE the spec file is created (2026-11-14).
+
+    The agent learns, at spec-creation time, which hard gates this
+    project will require for this risk level and whether the gate
+    inputs (verify commands, pi extensions) are even configured —
+    instead of discovering them one rejection at a time. Advisory only:
+    ≤10 lines, never blocks creation, skips silently when data is
+    missing (skip-with-reason contract, no fake red).
+    """
+    try:
+        from workflow_state import configured_commands, ensure_workflow, risk_profile
+        workflow, _ = ensure_workflow(project_root)
+        # Preview against a minimal template-shaped spec: risk_profile only
+        # reads frontmatter fields, and the template carries the same risk
+        # line this spec is about to get.
+        template_ish = f"# {name}\n\n> 状态: draft\n> 风险: {risk}\n"
+        profile = risk_profile(project_root, template_ish)
+        gates = ["draft → spec-ready: 规格 validate + 风险规则 readiness"]
+        if profile.get("require_plan"):
+            gates.append("→ in-progress: 实施计划 digest 一致")
+        if profile.get("require_verify"):
+            gates.append("→ review: 当前版本 verify 证据 (含 AC 引用 + digest 子集)")
+        if profile.get("require_review"):
+            gates.append("→ released: approved 审查记录 (身份/separation)")
+        if profile.get("require_release"):
+            gates.append("→ released: release 证据")
+        if profile.get("require_observe"):
+            gates.append("→ done: observe 证据 + retro 实质自证 (R-D-69)")
+        print("🗺️  门禁预告 (该风险等级的硬门序列):")
+        for gate in gates:
+            print(f"   {gate}")
+        verify_cmds = configured_commands(workflow, "verify") or configured_commands(workflow, "release") or []
+        if verify_cmds:
+            print(f"   ⚙️ workflow.json 已配 {len(verify_cmds)} 条 verify 命令 — "
+                  "record evidence 时加 --configured 自动捕获 digest")
+        else:
+            print("   ⏭️ workflow.json 未配置 verify 命令 (evidence Command-Digests 将为 N/A)")
+        print(f"   💡 推进前预检: vibe preflight . {name} <target>")
+        print()
+    except Exception:
+        pass  # preview must never block creation
+
+
 def create_spec(
     project_root: str,
     name: str,
@@ -42,6 +86,8 @@ def create_spec(
     if not os.path.exists(tmpl_path):
         print(f"❌ 模板不存在: {tmpl_path}")
         return ""
+
+    _print_gate_preview(project_root, name, risk)
 
     with open(tmpl_path) as f:
         template = f.read()
