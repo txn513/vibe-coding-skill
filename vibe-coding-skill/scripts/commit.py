@@ -1667,6 +1667,29 @@ def commit(
         print("<!-- vibe:commit_no_spec_gate: blocked -->")
         return 11
 
+    # 2026-11-15: remaining-gate preview at the commit choke point.
+    # The no-spec gate above handles "no spec at all"; this covers the
+    # complement — a commit WITH an in-progress spec used to pass
+    # silently, so the agent only learned what's still missing by
+    # hitting advance rejections (each one polluting gate_stats).
+    # Read-only multi-hop preview (in-progress -> ... -> done), <=8
+    # lines, opt-out via VIBE_SKIP_GATE_PREVIEW=1. Explicitly exempted
+    # commits (--no-spec-reason) skip the preview: the agent already
+    # declared this commit out of the spec workflow.
+    if not no_spec_reason.strip():
+        _inprog = _get_in_progress_specs(project_root)
+        if len(_inprog) == 1:
+            try:
+                import preflight as _preflight
+                _preflight.print_remaining_gates(project_root, _inprog[0])
+            except Exception:
+                pass  # preview must never block the commit
+        elif len(_inprog) > 1:
+            print(
+                f"  ℹ️ {len(_inprog)} 个 in-progress spec，跳过剩余硬门预览 "
+                "(用 `vibe preflight . <spec>` 指定)"
+            )
+
     # 1. Review — show full diff + stat summary
     # Rule 53: Agent must inspect diff content for unintended
     # modifications, scope creep, or regressions. Showing only

@@ -240,6 +240,118 @@ def run_preflight(
     return 1 if blocking else 0
 
 
+def _forward_path(current: str, target: str) -> list[str]:
+    """Greedy forward lifecycle path from `current` to `target`.
+
+    collect_gate_findings is single-hop (<current> -> <new>), so "what's
+    still missing before done" must walk the lifecycle hop by hop:
+    in-progress -> review -> released -> done. Backward transitions are
+    never taken; returns [] when target is unreachable going forward.
+    """
+    path: list[str] = []
+    status = current
+    seen: set[str] = set()
+    while status != target and status not in seen:
+        seen.add(status)
+        legal = ALLOWED_TRANSITIONS.get(status, set())
+        try:
+            start = _LIFECYCLE_ORDER.index(status)
+        except ValueError:
+            return []  # blocked/cancelled/superseded: no canonical path
+        nxt = next(
+            (c for c in _LIFECYCLE_ORDER[start + 1:] if c in legal), None
+        )
+        if nxt is None:
+            return []
+        path.append(nxt)
+        status = nxt
+    return path if status == target else []
+
+
+def print_remaining_gates(
+    project_root: str,
+    spec_name: str,
+    target: str = "done",
+    max_lines: int = 8,
+) -> None:
+    """Choke-point preview: what hard gates remain before `target`.
+
+    Called from commit.py when exactly one in-progress spec exists, so
+    the agent sees "what's still missing" at the one point it cannot
+    skip — instead of discovering it one advance rejection at a time.
+
+    Contract (mirrors the five-source collector skip rules):
+      - strictly read-only (mode="report"): no gate_stats row, no status
+        change, no plan-digest refresh;
+      - never raises past its caller silently: any failure prints one
+        ⏭️ line (visible skip, never a fake green, never a block);
+      - VIBE_SKIP_GATE_PREVIEW=1 opts out entirely (noise escape hatch);
+      - line budget: header + <=max_lines-2 findings + tail, per the
+        commit-path token discipline.
+    """
+    if os.environ.get("VIBE_SKIP_GATE_PREVIEW") == "1":
+        return
+    try:
+        spec_file = os.path.join(
+            project_root, ".agents", "specs", f"{spec_name}.md"
+        )
+        if not os.path.exists(spec_file):
+            print(f"  ⏭️ 剩余硬门预览跳过: spec 不存在 {spec_name}")
+            return
+        with open(spec_file, encoding="utf-8") as fh:
+            content = fh.read()
+        current_match = re.search(r">\s*状态:\s*(\S+)", content)
+        current_status = current_match.group(1) if current_match else "draft"
+        base_status = (
+            re.sub(r"[^\x00-\x7f].*$", "", current_status) or current_status
+        )
+        if base_status == target:
+            return  # nothing left to preview
+        path = _forward_path(base_status, target)
+        if not path:
+            print(
+                f"  ⏭️ 剩余硬门预览跳过: {base_status} 前向无法到达 {target}"
+            )
+            return
+
+        workflow, _ = set_status.ensure_workflow(project_root)
+        profile = set_status.risk_profile(project_root, content)
+        metadata_fields = set_status.spec_metadata(content)
+
+        findings: list[tuple[str, GateFinding]] = []
+        seen_msgs: set[str] = set()
+        status = base_status
+        for nxt in path:
+            hop = set_status.collect_gate_findings(
+                project_root, spec_name, content, status, nxt,
+                workflow, profile, metadata_fields,
+                actor="", role="", force_reason="",
+                mode="report",
+            )
+            for f in hop:
+                # Cross-hop dedup: the same requirement (e.g. approved
+                # review) is re-checked at every later hop; showing it
+                # once at its EARLIEST hop avoids cascading noise.
+                if f.blocking and f.message not in seen_msgs:
+                    seen_msgs.add(f.message)
+                    findings.append((f"{status}→{nxt}", f))
+            status = nxt
+
+        if not findings:
+            print(f"  ✅ 剩余硬门预览: 到 {target} 的硬门当前全部满足")
+            return
+        budget = max(1, max_lines - 2)
+        print(f"  🗺️ 剩余硬门 ({base_status} → {target}): {len(findings)} 项待补:")
+        for hop_label, f in findings[:budget]:
+            first_line = (f.message or "").splitlines()[0] if f.message else f.code
+            print(f"     [{hop_label}] ❌ {first_line}")
+        if len(findings) > budget:
+            print(f"     …另 {len(findings) - budget} 项未列")
+        print(f"     💡 完整明细: vibe preflight . {spec_name}")
+    except Exception as exc:  # preview must never break the commit path
+        print(f"  ⏭️ 剩余硬门预览跳过: {type(exc).__name__}: {exc}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Read-only advance preflight — list ALL gate blockers at once"
