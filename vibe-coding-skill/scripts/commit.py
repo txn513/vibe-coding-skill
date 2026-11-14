@@ -194,6 +194,47 @@ def _get_in_progress_specs(project_root: str) -> list[str]:
     return in_progress
 
 
+def _business_code_files(project_root: str, files: list[str]) -> list[str]:
+    """Return files that look like business code (2026-11-14).
+
+    Default prefixes mirror the pi enforcer's checkWriteSpecState intent;
+    workflow.json code_paths extends the list. Used by the no-spec commit
+    gate — the enforcer-side check exists but is currently dead code
+    (defined, never wired), so the choke-point gate lives here.
+    """
+    prefixes = ["src/", "backend/", "frontend/", "lib/", "app/"]
+    workflow_path = os.path.join(project_root, ".agents", "workflow.json")
+    if os.path.isfile(workflow_path):
+        try:
+            import json as _json
+            with open(workflow_path, encoding="utf-8") as fh:
+                code_paths = _json.load(fh).get("code_paths")
+            if isinstance(code_paths, list):
+                prefixes.extend(p for p in code_paths if isinstance(p, str))
+        except (OSError, ValueError):
+            pass
+    return [f for f in files if any(f.startswith(p) for p in prefixes)]
+
+
+def _no_spec_in_progress_block(project_root: str) -> bool:
+    """True when the commit contains business code but no spec is in-progress.
+
+    Projects without .agents/specs/ don't use the spec flow and are
+    skipped (no fake red). Docs/governance-only changes are skipped —
+    only business code proves the workflow was bypassed.
+    """
+    specs_dir = os.path.join(project_root, ".agents", "specs")
+    if not os.path.isdir(specs_dir):
+        return False
+    rc, out, _ = _run(["git", "diff", "--cached", "--name-only"], project_root)
+    if rc != 0 or not out.strip():
+        return False
+    staged = [f.strip() for f in out.strip().splitlines() if f.strip()]
+    if not _business_code_files(project_root, staged):
+        return False
+    return not _get_in_progress_specs(project_root)
+
+
 def _review_marker_path(project_root: str) -> str:
     """Path to the marker file that records "step 1 (diff shown) was run".
 
@@ -1534,6 +1575,7 @@ def commit(
     quick: bool = False,
     review_summary: str = "",
     no_async_gate: bool = False,
+    no_spec_reason: str = "",
 ) -> int:
     """Run Rule 53 gate, then hand off to `git commit` if all clear.
 
@@ -1604,6 +1646,26 @@ def commit(
         else:
             print("ℹ️  worktree 已有 staged 改动；只 commit 已 staged 内容（精细拆分模式）。")
             print("   如要 commit 全部 dirty 改动，先 `git reset HEAD` 撤回 staged，再用 `vibe commit`。")
+
+    # 2026-11-14: no-spec commit gate (Rule 53 extension). Every commit
+    # passes through vibe commit (R53 blocks raw git commit), so this is
+    # the one choke point a flow-bypassing agent cannot skip. Business
+    # code with no in-progress spec means spec-ready validation, plan and
+    # Rule 71 eval never ran — the workflow was bypassed entirely. The
+    # old trailer check for this was advisory (ℹ️) and proven ignorable;
+    # this blocks, with an explicit auditable exemption (--no-spec-reason
+    # → No-Spec-Reason trailer). Positioned BEFORE the diff display so a
+    # doomed commit fails fast instead of after a full review round.
+    if not no_spec_reason.strip() and _no_spec_in_progress_block(project_root):
+        print("🔒 提交门禁 — 业务代码提交但没有任何 in-progress spec (Rule 53 扩展):")
+        print("   本次提交包含业务代码，但 .agents/specs/ 中没有 in-progress 的 spec ——")
+        print("   spec-ready 校验、实施计划/方案评估 (Rule 71) 全部未执行，流程被整体跳过。")
+        print("   修复: vibe spec <name> 创建规格 → vibe advance <name> in-progress 后再提交;")
+        print("        推进前可跑 vibe preflight . <name> in-progress 一次看清全部硬门。")
+        print("   豁免: 确实不走 spec 流程的改动 (基建/chore/依赖升级), 用")
+        print("        vibe commit --no-spec-reason '<原因>' —— 原因写入 commit trailer 可审计。")
+        print("<!-- vibe:commit_no_spec_gate: blocked -->")
+        return 11
 
     # 1. Review — show full diff + stat summary
     # Rule 53: Agent must inspect diff content for unintended
@@ -2499,6 +2561,11 @@ def commit(
     full_message += "Vibe-Commit: " + trailer_key
     if verify_exception:
         full_message += "\nVerify-Crash: " + type(verify_exception).__name__
+    if no_spec_reason.strip():
+        # 2026-11-14: auditable exemption for the no-spec commit gate.
+        # `git log | grep No-Spec-Reason` exposes every bypass, mirroring
+        # the Vibe-Commit=no-verify audit pattern.
+        full_message += "\nNo-Spec-Reason: " + no_spec_reason.strip()
 
     # Write COMMIT_EDITMSG (lets pre-commit hooks read the full message)
     commit_editmsg_path = _resolve_commit_editmsg_path(project_root)
@@ -2901,6 +2968,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     quick = False
     paths: list[str] = []
     review_summary = ""
+    no_spec_reason = ""
     cleaned: list[str] = []
     i = 0
     while i < len(argv):
@@ -2915,6 +2983,16 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
             # token only if it doesn't look like a flag.
             if i < len(argv) and not argv[i].startswith("-"):
                 no_verify_reason = argv[i]
+                i += 1
+            continue
+        if a == "--no-spec-reason":
+            # 2026-11-14: exemption for the no-spec commit gate. The
+            # reason is mandatory in spirit — a bare flag is allowed but
+            # useless (nothing to audit), so consume the next token when
+            # it doesn't look like a flag, mirroring --no-verify.
+            i += 1
+            if i < len(argv) and not argv[i].startswith("-"):
+                no_spec_reason = argv[i]
                 i += 1
             continue
         if a == "--no-async-gate":
@@ -2983,6 +3061,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
         "quick": quick,
         "paths": paths,
         "review_summary": review_summary,
+        "no_spec_reason": no_spec_reason,
     }
     return cleaned, state
 
@@ -3004,6 +3083,7 @@ def run(argv: list[str]) -> int:
     quick = state["quick"]
     paths = state["paths"]
     review_summary = state["review_summary"]
+    no_spec_reason = state["no_spec_reason"]
 
 
     if not argv:
@@ -3089,6 +3169,7 @@ def run(argv: list[str]) -> int:
         quick=quick,
         review_summary=review_summary,
         no_async_gate=no_async_gate,
+        no_spec_reason=no_spec_reason,
     )
 
 

@@ -739,6 +739,25 @@ def set_status(
 
     transition = f"{current_status} → {new_status}"
     print(f"✅ {spec_name}: {transition}")
+    # 2026-11-14: remaining-gate preview at the in-progress transition.
+    # The agent is about to start coding; showing the remaining hard
+    # gates NOW (same source as create_spec preview / vibe preflight)
+    # front-loads the endpoint requirements instead of revealing them
+    # one rejection at a time. Advisory, ≤6 lines, never blocks.
+    if new_status == "in-progress" and not force:
+        try:
+            from workflow_state import gate_sequence
+            remaining = [
+                (target, desc) for target, desc in gate_sequence(profile, workflow)
+                if target in {"review", "released", "done"}
+            ]
+            if remaining:
+                print("🗺️  剩余硬门 (in-progress → done):")
+                for target, desc in remaining:
+                    print(f"   → {target}: {desc}")
+                print(f"   💡 推进前预检: vibe preflight . {spec_name} <target>")
+        except Exception:
+            pass  # preview must never block the transition
     # Post-advance retro reminder. Lifecycle complete (done is the final
     # stage), so this is the natural moment to nudge the agent to write
     # retro. Without this nudge, agents walk from done back to next-spec

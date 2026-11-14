@@ -10082,8 +10082,12 @@ class ReviewSummaryPerFileTests(unittest.TestCase):
         """review-summary using basename instead of full path still passes."""
         import commit
         self._write_file("src/app.py", "print('hello')")
+        # no_spec_reason: this class tests review-summary mechanics in
+        # isolation and deliberately bypasses the spec workflow; the
+        # 2026-11-14 no-spec gate would otherwise block src/ commits.
         # Step 1: show diff and create marker
-        commit.commit(str(self.project), ["-m", "test"], quick=False, no_verify=False)
+        commit.commit(str(self.project), ["-m", "test"], quick=False,
+                      no_verify=False, no_spec_reason="workflow-mechanics test")
         # Step 2: reviewed commit using basename
         rc = commit.commit(
             str(self.project),
@@ -10092,6 +10096,7 @@ class ReviewSummaryPerFileTests(unittest.TestCase):
             review_summary="app.py: L1 new file `print(...)` no side effects",
             quick=False,
             no_verify=False,
+            no_spec_reason="workflow-mechanics test",
         )
         self.assertEqual(rc, 0)
 

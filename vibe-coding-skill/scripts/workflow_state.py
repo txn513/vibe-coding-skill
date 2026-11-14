@@ -286,3 +286,33 @@ def risk_profile(project_root: str, spec_content: str) -> dict:
     workflow, _ = ensure_workflow(project_root)
     risk = spec_metadata(spec_content)["risk"]
     return workflow["risk_profiles"].get(risk, workflow["risk_profiles"]["medium"])
+
+
+def gate_sequence(profile: dict, workflow: dict | None = None) -> list[tuple[str, str]]:
+    """Hard-gate sequence for a risk profile (single source of truth).
+
+    Consumed by create_spec (full preview before creation) and set_status
+    (remaining gates printed at the in-progress transition). The gate and
+    `vibe preflight` share the underlying collector; this function shares
+    the *sequence* so the three surfaces cannot drift apart.
+
+    Returns (target_status, description) pairs in lifecycle order.
+    `workflow` enables the Rule 71 plan-eval entry when plan_eval.required
+    is configured for the project.
+    """
+    gates: list[tuple[str, str]] = [
+        ("spec-ready", "规格 validate + 风险规则 readiness"),
+    ]
+    if profile.get("require_plan"):
+        gates.append(("in-progress", "实施计划 digest 一致"))
+    if workflow and (workflow.get("plan_eval") or {}).get("required"):
+        gates.append(("in-progress", "独立方案评估循环 (Rule 71)"))
+    if profile.get("require_verify"):
+        gates.append(("review", "当前版本 verify 证据 (含 AC 引用 + digest 子集)"))
+    if profile.get("require_review"):
+        gates.append(("released", "approved 审查记录 (身份/separation)"))
+    if profile.get("require_release"):
+        gates.append(("released", "release 证据"))
+    if profile.get("require_observe"):
+        gates.append(("done", "observe 证据 + retro 实质自证 (R-D-69)"))
+    return gates

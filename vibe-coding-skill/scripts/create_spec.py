@@ -30,24 +30,19 @@ def _print_gate_preview(project_root: str, name: str, risk: str) -> None:
     missing (skip-with-reason contract, no fake red).
     """
     try:
-        from workflow_state import configured_commands, ensure_workflow, risk_profile
+        from workflow_state import configured_commands, ensure_workflow, gate_sequence, risk_profile
         workflow, _ = ensure_workflow(project_root)
         # Preview against a minimal template-shaped spec: risk_profile only
         # reads frontmatter fields, and the template carries the same risk
         # line this spec is about to get.
         template_ish = f"# {name}\n\n> 状态: draft\n> 风险: {risk}\n"
         profile = risk_profile(project_root, template_ish)
-        gates = ["draft → spec-ready: 规格 validate + 风险规则 readiness"]
-        if profile.get("require_plan"):
-            gates.append("→ in-progress: 实施计划 digest 一致")
-        if profile.get("require_verify"):
-            gates.append("→ review: 当前版本 verify 证据 (含 AC 引用 + digest 子集)")
-        if profile.get("require_review"):
-            gates.append("→ released: approved 审查记录 (身份/separation)")
-        if profile.get("require_release"):
-            gates.append("→ released: release 证据")
-        if profile.get("require_observe"):
-            gates.append("→ done: observe 证据 + retro 实质自证 (R-D-69)")
+        seq = gate_sequence(profile, workflow)
+        # Gate sequence is the single source (workflow_state.gate_sequence);
+        # set_status's in-progress preview renders the same list.
+        first_target, first_desc = seq[0]
+        gates = [f"draft → {first_target}: {first_desc}"]
+        gates += [f"→ {target}: {desc}" for target, desc in seq[1:]]
         print("🗺️  门禁预告 (该风险等级的硬门序列):")
         for gate in gates:
             print(f"   {gate}")
