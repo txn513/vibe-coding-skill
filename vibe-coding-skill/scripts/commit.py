@@ -3075,8 +3075,18 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
                     with open(rsf_path, encoding="utf-8") as rsf:
                         review_summary = rsf.read().strip()
                 except OSError as e:
+                    # 2026-11-15 contract fix: this function returns
+                    # (cleaned, state); the old bare `return 1` broke the
+                    # tuple contract and run()'s unpack raised TypeError,
+                    # burying the real message in a traceback. Report via
+                    # state["fatal"]; run() turns it into exit 2 (usage
+                    # error). Absolute path included because a relative
+                    # path from a subdirectory is hard to locate.
                     print(f"❌ --review-summary-file: cannot read {rsf_path}: {e}")
-                    return 1
+                    print(f"   (绝对路径: {os.path.abspath(rsf_path)})")
+                    return cleaned, {
+                        "fatal": f"--review-summary-file 无法读取: {rsf_path}",
+                    }
             continue
         if a == "--paths":
             # Collect subsequent comma-separated tokens until the next
@@ -3113,6 +3123,10 @@ def run(argv: list[str]) -> int:
     handling without spinning up a full commit flow.
     """
     argv, state = _parse_manual_argv(argv)
+    if state.get("fatal"):
+        # Parser already printed the reason (e.g. --review-summary-file
+        # unreadable). Usage-error exit, consistent with missing argv.
+        return 2
     no_verify = state["no_verify"]
     no_verify_reason = state["no_verify_reason"]
     no_async_gate = state["no_async_gate"]
