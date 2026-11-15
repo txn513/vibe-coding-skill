@@ -35,6 +35,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 import set_status  # noqa: E402
+from common import strip_html_comments  # noqa: E402
 from set_status import ALLOWED_TRANSITIONS, GateFinding  # noqa: E402
 
 # Lifecycle order used to recommend the next status when no target given.
@@ -175,7 +176,9 @@ def run_preflight(
     with open(spec_file, encoding="utf-8") as fh:
         content = fh.read()
 
-    current_match = re.search(r">\s*状态:\s*(\S+)", content)
+    current_match = re.search(
+        r"^>\s*状态:\s*(\S+)", strip_html_comments(content), re.MULTILINE
+    )
     current_status = current_match.group(1) if current_match else "draft"
     base_status = re.sub(r"[^\x00-\x7f].*$", "", current_status) or current_status
 
@@ -300,7 +303,11 @@ def print_remaining_gates(
             return
         with open(spec_file, encoding="utf-8") as fh:
             content = fh.read()
-        current_match = re.search(r">\s*状态:\s*(\S+)", content)
+        current_match = re.search(
+            r"^>\s*状态:\s*(\S+)",
+            strip_html_comments(content),
+            re.MULTILINE,
+        )
         current_status = current_match.group(1) if current_match else "draft"
         base_status = (
             re.sub(r"[^\x00-\x7f].*$", "", current_status) or current_status

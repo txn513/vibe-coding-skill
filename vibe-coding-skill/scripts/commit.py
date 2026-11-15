@@ -32,7 +32,7 @@ import subprocess
 import sys
 import code_pattern_gate
 
-from common import spec_is_terminal
+from common import spec_is_terminal, strip_html_comments
 from workflow_state import (
     SCHEMA_VERSION,
     configured_commands,
@@ -189,7 +189,19 @@ def _get_in_progress_specs(project_root: str) -> list[str]:
                 text = f.read()
         except OSError:
             continue
-        if re.search(r">\s*状态:\s*in-progress", text):
+        # 2026-11-15 (R-D-119 class): strip HTML comments + anchor to
+        # line start. The unanchored literal search used to match QUOTED
+        # text inside comments (a spec saying 删第二行 `> 状态:
+        # in-progress` looked in-progress while actually blocked) —
+        # ghost entries made the no-spec gate never fire and the gate
+        # preview pick the wrong spec. Comment lines start with `<!--`,
+        # so anchoring alone blocks them; stripping also covers quoted
+        # lines inside multi-line comment blocks.
+        if re.search(
+            r"^>\s*状态:\s*in-progress\b",
+            strip_html_comments(text),
+            re.MULTILINE,
+        ):
             in_progress.append(entry[:-3])
     return in_progress
 
@@ -2709,7 +2721,11 @@ def _advise_impl_trace_hygiene(project_root: str) -> None:
         return
     try:
         with open(spec_file, encoding="utf-8") as handle:
-            status_match = re.search(r">\s*状态:\s*(\S+)", handle.read())
+            status_match = re.search(
+                r"^>\s*状态:\s*(\S+)",
+                strip_html_comments(handle.read()),
+                re.MULTILINE,
+            )
     except OSError:
         return
     status = status_match.group(1) if status_match else "unknown"

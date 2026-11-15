@@ -75,9 +75,23 @@ def normalize_spec_status(raw: str) -> str:
     return value.lower()
 
 
+def strip_html_comments(text: str) -> str:
+    """Remove HTML comments from spec text (2026-11-15).
+
+    Specs legitimately quote gate lines inside explanatory comments
+    (e.g. "删第二行 `> 状态: in-progress`"). Any parser that reads
+    status from the raw text must strip comments FIRST, or a quoted
+    literal silently becomes a gate input (R-D-119 class: gate exists,
+    misfires on quoted text).
+    """
+    return re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+
+
 def spec_status(content: str) -> str:
     """Return the normalized lifecycle status of a spec body."""
-    match = re.search(r"^>\s*状态:\s*(\S+)", content, re.MULTILINE)
+    match = re.search(
+        r"^>\s*状态:\s*(\S+)", strip_html_comments(content), re.MULTILINE
+    )
     if not match:
         return "draft"
     return normalize_spec_status(match.group(1))

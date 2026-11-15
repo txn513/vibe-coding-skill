@@ -25,6 +25,7 @@ from common import (
     review_provenance_status,
     set_spec_status,
     spec_digest,
+    strip_html_comments,
     text_digest,
     validate_artifact_name,
 )
@@ -606,8 +607,11 @@ def set_status(
     profile = risk_profile(project_root, content)
     metadata_fields = spec_metadata(content)
 
-    # Extract current status
-    current = re.search(r">\s*状态:\s*(\S+)", content)
+    # Extract current status (2026-11-15: strip comments + anchor — a
+    # comment quoting `> 状态: ...` must never become the gate's input)
+    current = re.search(
+        r"^>\s*状态:\s*(\S+)", strip_html_comments(content), re.MULTILINE
+    )
     current_status = current.group(1) if current else "draft"
 
     if new_status is None:
