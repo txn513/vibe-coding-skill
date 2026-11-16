@@ -2062,7 +2062,7 @@ def commit(
             print("   例: app.py: L25 fast-path 增加 closed 检查, 无锁开销")
             print("        utils.py: 新增 `process_helper` 包装, 调用点 grep 已确认")
             print("   · 纯版本串/机械替换文件也必须写 L 号, 例:")
-            print("     index.html: L30-34 等全部资源引用行——全 diff 82 行均为 ?v= 版本串替换")
+            print("     index.html: L30-34 等全部资源引用行——整个 diff 都是 ?v= 版本串替换")
             print()
             print("   Bypass: --quick (跳过整个 review gate, 保留 verify) 或")
             print("           --no-verify (跳过 review + verify)")
