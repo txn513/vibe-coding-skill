@@ -308,6 +308,35 @@ def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> 
     return not bool(not_approved_re)
 
 
+def plan_eval_version_mismatch_hint(
+    project_root: str,
+    spec_name: str,
+    plan_content: str,
+) -> str:
+    """Actionable hint when plan-eval files outrun Plan-Version (GATE-F1).
+
+    Rule 71 requires latest review-file version == Plan-Version. A
+    verdict-only confirmation round is named after the ROUND (vN+1) while
+    plan content did not change, so Plan-Version stays N and the gate
+    rejects. The old error never said what to do — agents burned rounds
+    guessing. Point them at the project convention: append the confirmation
+    to the CURRENT Plan-Version file instead of creating a new vN+1. Pure
+    hint; the judging predicate is untouched.
+    """
+    versions = _plan_eval_files(project_root, spec_name)
+    if not versions:
+        return ""
+    latest = max(versions)
+    plan_ver = _plan_version(plan_content)
+    if latest <= plan_ver:
+        return ""
+    return (
+        f"；评审文件已是 v{latest} 但 Plan-Version 仍是 v{plan_ver}："
+        f"若是 verdict-only 确认轮（plan 内容未改），请把确认段追加到当前 "
+        f"review-<spec>-plan-v{plan_ver}.md，不要新建 v{latest} 文件"
+    )
+
+
 def plan_eval_required(
     project_root: str,
     spec_name: str,
@@ -369,11 +398,13 @@ def _check_fund_spec_plan_eval_rounds(
     limit_msg = ""
     if cap_hit:
         limit_msg = f"；已达评估轮次上限（{rounds}/{max_rounds}），请上报管理员处理"
+    mismatch_msg = plan_eval_version_mismatch_hint(
+        project_root, spec_name, plan_content)
     return (
         f"high/medium-risk spec 进入 in-progress 前需完成独立方案评估循环："
         f"当前 Plan-Version v{plan_ver}，识别到 {len(versions)} 个 plan 评估文件"
         f"（最新 v{latest}）。请用独立 session 评估；如有修改则升 Plan-Version 后重评，"
-        f"直到 APPROVED 且无修改 (Rule 71){near_msg}{limit_msg}"
+        f"直到 APPROVED 且无修改 (Rule 71){near_msg}{mismatch_msg}{limit_msg}"
     )
 
 

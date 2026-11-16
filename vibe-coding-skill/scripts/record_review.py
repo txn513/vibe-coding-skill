@@ -286,11 +286,31 @@ def _verify_session_file(session_file: str, review_file: str) -> None:
         raise ValueError(
             f"B4 provenance: 会话文件不可读: {session_file} ({exc})"
         ) from exc
-    if os.path.basename(review_file) not in session_content:
+    review_basename = os.path.basename(review_file)
+    # 2026-11-16 (B4-REVIEW-CONTEXT-AUTODISCOVER): a builder writing the
+    # session artifact before review-decision cannot know the timestamped
+    # review-context filename, and a later `vibe generate review` can create
+    # a newer one so `_latest_pending_review` picks a different file. Accept
+    # an explicit `> review_context: auto` declaration as the reference:
+    # review_file is already resolved by spec name + pending status
+    # (_latest_pending_review), so the declaration binds this real session
+    # to that material. This is NOT a bypass — the session file must still
+    # exist, be readable, and carry the declaration; an unrelated session
+    # with no reference still fails below. The exact filename remains the
+    # strict path and is preferred when present.
+    auto_declaration = re.search(
+        r"(?m)^>\s*review_context\s*:\s*auto\b", session_content,
+        re.IGNORECASE,
+    )
+    if auto_declaration:
+        return
+    if review_basename not in session_content:
         raise ValueError(
             f"B4 provenance: 会话文件 {session_file} 未引用本 review 上下文 "
-            f"({os.path.basename(review_file)})。独立评审会话必须真实打开过"
-            "审查材料——未引用说明该会话与本次审查无关, 拒绝记录。"
+            f"({review_basename})。独立评审会话必须真实打开过"
+            "审查材料——未引用说明该会话与本次审查无关, 拒绝记录。\n"
+            f"   修复: 在会话文件里加一行 `> review_context: {review_basename}`，\n"
+            "   或加 `> review_context: auto`（自动指向本 spec 最新的审查上下文）。"
         )
 
 

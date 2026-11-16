@@ -10205,6 +10205,29 @@ class ReviewSummaryLineRefGateTests(unittest.TestCase):
         self.assertIn("missing_line_refs", out)
         self.assertIn("缺行号引用", out)
 
+    def test_line_ref_error_hints_mechanical_replace_files(self) -> None:
+        """missing_line_refs error shows how to cite pure version-string diffs.
+
+        GATE-F4: agent burned 4 rounds because the error only showed generic
+        format hints, not how to write an L-ref for a file whose whole diff
+        is ?v= version-string replacements. Hint must be present (text only,
+        judging criteria unchanged).
+        """
+        import commit
+        (self.project / "index.html").write_text(
+            '<script src="app.js?v=20261115-b"></script>\n', encoding="utf-8")
+        self._capture(commit.commit, str(self.project), ["-m", "test"],
+                      quick=False, no_verify=False)
+        out, rc = self._capture(
+            commit.commit, str(self.project), ["-m", "test"],
+            reviewed=True, review_summary="index.html: all lines are version strings",
+            quick=False, no_verify=False,
+        )
+        self.assertEqual(rc, 9)
+        self.assertIn("missing_line_refs", out)
+        self.assertIn("纯版本串/机械替换文件也必须写 L 号", out)
+        self.assertIn("?v=", out)
+
     def test_active_inspection_advisory_on_line_ref_block(self) -> None:
         """When line-ref gate blocks, advisory reminds agent to re-read diff."""
         import commit

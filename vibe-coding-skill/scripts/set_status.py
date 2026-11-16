@@ -310,11 +310,14 @@ def collect_gate_findings(
                 if plan_eval_cfg.get("required") and advance_checklist.plan_eval_required(
                     project_root, spec_name, content, plan_content,
                 ):
+                    mismatch_hint = advance_checklist.plan_eval_version_mismatch_hint(
+                        project_root, spec_name, plan_content)
                     findings.append(GateFinding(
                         "plan-eval-missing",
                         "high/medium-risk spec 需要完成独立方案评估循环 (Rule 71)",
                         "   至少 1 轮独立 APPROVED；如有修改必须升 Plan-Version 后重评，\n"
-                        "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md",
+                        "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md"
+                        + ("\n  " + mismatch_hint.lstrip("；") if mismatch_hint else ""),
                     ))
         if not _identity_matches(workflow, "builder", actor, role):
             findings.append(GateFinding(
@@ -648,8 +651,15 @@ def set_status(
     # debt so agents don't silently ignore it.
     if new_status and not no_checklist:
         try:
-            doctor_result = doctor_project.doctor(project_root)
-            critical = [w for w in doctor_result.get("warnings", [])
+            doctor_result = doctor_project.doctor(project_root, budget_s=5.0)
+            all_warnings = doctor_result.get("warnings", [])
+            # R-D-160: a budget-skip must be visible even though it is not a
+            # "critical" debt warning — never silently drop advisories.
+            for w in all_warnings:
+                if w.startswith("advisory skipped:"):
+                    print(f"⚠️  {w}")
+                    print("<!-- vibe:doctor_budget_skip: surfaced -->")
+            critical = [w for w in all_warnings
                         if _is_critical_warning(w)]
             if critical:
                 print()

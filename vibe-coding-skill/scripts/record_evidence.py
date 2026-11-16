@@ -461,6 +461,32 @@ def record_evidence(
                 exit_codes.append("timeout")
                 passed = False
                 output = f"command timed out after {error.timeout} seconds"
+            except FileNotFoundError as error:
+                # 2026-11-16 (EVIDENCE-COMMAND-ATOMIC, revised): an un-runnable
+                # command used to raise a bare traceback. The common cause is
+                # a shell compound (`--command "cd x && pytest"`) — argv goes
+                # to subprocess.run(shell=False) as ONE token, so no
+                # executable by that name exists. Record as a truthful
+                # "not-run" failure (same shape as timeout / non-zero exit),
+                # never a false passed, and give an actionable fix inline.
+                # Do NOT dry-run (would re-execute commands — see 1edcd76).
+                exit_codes.append("not-run")
+                passed = False
+                output = (
+                    f"命令无法执行: {error}\n"
+                    "shell 操作符 (&& ; | > 等) 不会被 subprocess 解释。"
+                    "复合命令请用 --command bash -c '<完整命令>' 包装，"
+                    "或写入脚本文件后 --command bash <脚本>。"
+                    "描述文字必须放在 --command 之前 (R-D-294)。"
+                )
+                print(
+                    "\u2139\ufe0f  --command 命令无法执行 (记录为 failed, 非假绿): "
+                    f"{error}"
+                )
+                print(
+                    "   复合命令用 --command bash -c 'cd backend && pytest -q' 包装；"
+                    "描述文字放 --command 之前。"
+                )
             # 2026-11-11: always append an explicit exit marker so the
             # captured output is re-computable at review time (R-D-166
             # spirit). "timeout" is the sentinel stored by the handler above.

@@ -180,6 +180,27 @@ class EvidenceSingleExecutionTests(unittest.TestCase):
         self.assertIn("[exit=1]", content)
         self.assertIn("| 结果: failed", content)
 
+    # ---------- 4. un-runnable compound command: no crash, no false green ----------
+
+    def test_compound_command_records_failed_with_hint_not_crash(self) -> None:
+        """EVIDENCE-COMMAND-ATOMIC (revised): `--command "cd x && cmd"` used to
+        raise a bare FileNotFoundError traceback. It must instead record a
+        truthful `failed` evidence with an actionable bash -c hint — never a
+        false `passed`, never an uncaught crash (R-D-164/166 fail-closed).
+        """
+        record_evidence(
+            self.root, "demo", "verify", "passed",
+            "AC1 compound command test",
+            command=["cd /tmp && echo HI"], configured=False,
+        )
+        with open(self._evidence_path(), encoding="utf-8") as f:
+            content = f.read()
+        self.assertIn("[exit=not-run]", content)
+        self.assertIn("| 结果: failed", content)
+        self.assertIn("bash -c", content)
+        self.assertIn("命令无法执行", content)
+        self.assertNotIn("| 结果: passed", content)
+
 
 if __name__ == "__main__":
     unittest.main()

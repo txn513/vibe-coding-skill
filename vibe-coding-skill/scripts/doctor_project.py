@@ -528,14 +528,33 @@ def _audit_directory_structure(project_root: str, warnings: list[str]) -> None:
 
 
 
+# 2026-11-16 (DOCTOR-SCOPED-ADVISORY): frontmatter-trap audit was the single
+# hottest advisory (78% of a 65s doctor run on a large project) because it
+# walked and read EVERY .md under .agents — including read-only archives.
+# These directories are historical/derived artifacts that no agent authors
+# by hand; a bare `---` in them cannot break the frontmatter of a spec/plan
+# the agent will next read. Skip them so advance stays fast. Active dirs
+# (specs/plans/reviews/rules/notes/intents/...) are still fully scanned.
+_FRONTMATTER_SKIP_DIRS = frozenset({
+    "archive", "archives", "retros", "changelogs", "evidence",
+    ".local", ".git",
+})
+
+
 def _audit_markdown_frontmatter_trap(project_root: str, warnings: list[str]) -> None:
-    """2026-08-15: bare --- in .agents markdown can break frontmatter."""
+    """2026-08-15: bare --- in .agents markdown can break frontmatter.
+
+    2026-11-16: skip read-only history dirs (see _FRONTMATTER_SKIP_DIRS) so
+    this advisory does not dominate advance latency on large projects.
+    """
     agents_dir = os.path.join(project_root, ".agents")
     if not os.path.isdir(agents_dir):
         return
     trap_files = []
-    for dirpath, _, filenames in os.walk(agents_dir):
-        if ".git" in dirpath:
+    for dirpath, dirnames, filenames in os.walk(agents_dir):
+        # Prune in place (topdown) — avoids descending into 29k archive files.
+        dirnames[:] = [d for d in dirnames if d not in _FRONTMATTER_SKIP_DIRS]
+        if ".git" in dirpath.split(os.sep):
             continue
         for filename in filenames:
             if not filename.endswith(".md"):
@@ -767,7 +786,15 @@ def _audit_docs(project_root: str, warnings: list[str]) -> None:
         )
 
 
-def doctor(project_root: str) -> dict:
+def doctor(project_root: str, budget_s: float | None = None) -> dict:
+    """Run all doctor audits.
+
+    2026-11-16 (DOCTOR-SCOPED-ADVISORY): `budget_s` bounds the advisory audit
+    phase used by `vibe advance`. When set and exceeded, remaining audits are
+    skipped with an EXPLICIT warning (never silent — R-D-160). Default None
+    keeps `vibe doctor` / manual full-scan behavior unchanged. Hard gates are
+    never affected.
+    """
     workflow, migrated = ensure_workflow(project_root)
     issues = []
     warnings = []
@@ -810,23 +837,45 @@ def doctor(project_root: str) -> dict:
             issues.append(f"workflow commands.{phase} contains invalid commands")
     for cycle in dependency_cycles(project_root):
         issues.append(f"dependency cycle: {' -> '.join(cycle)}")
-    _audit_raw_git_commits(project_root, warnings)
-    _audit_policy_sources(Path(project_root), issues, warnings)
-    _audit_context_freshness(Path(project_root), warnings)
-    _audit_retro_gap_candidates(project_root, warnings)
-    _audit_retro_followup_review(project_root, warnings)
-    _check_skill_candidate_archive_discipline(project_root, warnings)
-    _audit_evidence_commit_freshness(project_root, warnings)
-    _audit_reproduction_runtime_present(project_root, warnings)
-    _audit_inbox_drift(project_root, warnings)
-    _audit_directory_structure(project_root, warnings)
-    _audit_markdown_frontmatter_trap(project_root, warnings)
-    _audit_docs(project_root, warnings)
-    _audit_unbound_rules(project_root, warnings)
-    _audit_spec_status_drift(project_root, warnings)
-    _audit_test_setdefault(project_root, warnings)
-    _audit_ghost_tests(project_root, warnings)
-    _audit_rule_bloat(project_root, warnings)
+    # 2026-11-16: advisory audits run under an optional wall-clock budget so
+    # a single slow audit cannot stall `vibe advance`. Each entry is (name,
+    # callable). Over budget → skip the rest and append ONE explicit warning.
+    _audits = [
+        ("raw-git-commits", lambda: _audit_raw_git_commits(project_root, warnings)),
+        ("policy-sources", lambda: _audit_policy_sources(Path(project_root), issues, warnings)),
+        ("context-freshness", lambda: _audit_context_freshness(Path(project_root), warnings)),
+        ("retro-gap", lambda: _audit_retro_gap_candidates(project_root, warnings)),
+        ("retro-followup", lambda: _audit_retro_followup_review(project_root, warnings)),
+        ("candidate-archive", lambda: _check_skill_candidate_archive_discipline(project_root, warnings)),
+        ("evidence-commit", lambda: _audit_evidence_commit_freshness(project_root, warnings)),
+        ("reproduction-runtime", lambda: _audit_reproduction_runtime_present(project_root, warnings)),
+        ("inbox-drift", lambda: _audit_inbox_drift(project_root, warnings)),
+        ("directory-structure", lambda: _audit_directory_structure(project_root, warnings)),
+        ("frontmatter-trap", lambda: _audit_markdown_frontmatter_trap(project_root, warnings)),
+        ("docs", lambda: _audit_docs(project_root, warnings)),
+        ("unbound-rules", lambda: _audit_unbound_rules(project_root, warnings)),
+        ("spec-status-drift", lambda: _audit_spec_status_drift(project_root, warnings)),
+        ("test-setdefault", lambda: _audit_test_setdefault(project_root, warnings)),
+        ("ghost-tests", lambda: _audit_ghost_tests(project_root, warnings)),
+        ("rule-bloat", lambda: _audit_rule_bloat(project_root, warnings)),
+    ]
+    _started = time.monotonic()
+    _skipped: list[str] = []
+    _budget_hit = False
+    for _name, _fn in _audits:
+        if _budget_hit:
+            _skipped.append(_name)
+            continue
+        _fn()
+        if budget_s is not None and (time.monotonic() - _started) > budget_s:
+            _budget_hit = True
+    if _skipped:
+        warnings.append(
+            f"advisory skipped: {len(_skipped)} doctor audit(s) exceeded "
+            f"{budget_s}s budget ({', '.join(_skipped[:6])}"
+            f"{'...' if len(_skipped) > 6 else ''}) — "
+            "run 'vibe doctor' for a full scan (advisory only; hard gates unaffected)"
+        )
     # Rule 53d: check for pending review markers (bypassed review gates)
     pending_reviews_path = os.path.join(project_root, ".agents", ".vibe-pending-reviews.json")
     if os.path.exists(pending_reviews_path):

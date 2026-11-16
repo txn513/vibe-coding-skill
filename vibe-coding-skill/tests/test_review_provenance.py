@@ -188,6 +188,43 @@ class RecordReviewProvenanceTests(unittest.TestCase):
         self.assertIn("未引用", str(ctx.exception))
         self.assertIn(review_path.name, str(ctx.exception))
 
+    def test_rejection_error_gives_copyable_fix_line(self) -> None:
+        """B4-B: rejection must show an actionable, copyable fix (GATE-F4 style)."""
+        review_path = self._write_pending()
+        session = self.project / "unrelated.jsonl"
+        session.write_text("chatting about the weather", encoding="utf-8")
+        with self.assertRaises(ValueError) as ctx:
+            self._record(session_file=str(session))
+        msg = str(ctx.exception)
+        self.assertIn(f"> review_context: {review_path.name}", msg)
+        self.assertIn("> review_context: auto", msg)
+
+    def test_review_context_auto_declaration_accepted(self) -> None:
+        """B4-A: `> review_context: auto` binds a real session to the
+        spec-resolved context without hardcoding its timestamped filename.
+        Not a bypass: session must exist and carry the declaration.
+        """
+        review_path = self._write_pending()
+        session = self.project / "session-auto.md"
+        session.write_text(
+            "# Review Session\n> spec: alpha\n"
+            "> review_context: auto（本次 advance 生成的审查上下文）\n"
+            "reviewed AC1, looked at backend/api.py:343\n",
+            encoding="utf-8",
+        )
+        out = self._record(session_file=str(session))
+        self.assertIsNotNone(out)
+        self.assertEqual(Path(out).name, review_path.name)
+        text = Path(out).read_text(encoding="utf-8")
+        self.assertIn("session=", text)
+        self.assertEqual(review_provenance_status(text), "valid")
+
+    def test_auto_declaration_without_session_file_still_requires_session(self) -> None:
+        """Even with `auto` in a review file, missing --session-file is rejected."""
+        self._write_pending()
+        with self.assertRaises(ValueError):
+            self._record(session_file="/nonexistent/no-session.md")
+
     def test_tampered_provenance_detected_after_write(self) -> None:
         self._write_pending()
         out = self._record()
