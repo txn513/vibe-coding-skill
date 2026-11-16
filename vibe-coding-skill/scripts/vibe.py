@@ -161,6 +161,22 @@ Review-separation escape hatch (single-actor projects):
   fresh session are preferred whenever a second identity is reachable.
   Reserve the override for solo work where no second session is
   feasible; reserve --force for emergencies and log --reason.
+
+Argument order (2026-11-17, S8):
+
+  Prefer positional arguments BEFORE options:
+
+      vibe advance <project_root> <spec_name> <status> [options]
+
+  argparse accepts either order, but several Pi gate versions parse the
+  command TEXT and mis-resolve the spec when options come first, e.g.
+
+      vibe advance --actor lance feat-x review
+
+  is read by those gates as spec="lance" (file missing -> silently pass)
+  or as no match at all (the whole feature gate is skipped). gate-kit is
+  fixing its parsers; until every consumer is upgraded, keep positionals
+  first so no gate silently no-ops.
 """
 
 def _signal_ack(project_root: str, candidate_key: str) -> None:
@@ -476,6 +492,11 @@ def main() -> None:
 
     advance = sub.add_parser(
         "advance",
+        # 2026-11-17 (S8): show positionals first. The default argparse
+        # usage renders "[options] project_root spec_name" which reads as
+        # "options come first" — that order makes older Pi gates silently
+        # mis-parse the spec. See _ADVANCE_EPILOG "Argument order".
+        usage="%(prog)s [-h] <project_root> <spec_name> <status> [options]",
         epilog=_ADVANCE_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

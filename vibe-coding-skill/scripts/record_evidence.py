@@ -693,6 +693,32 @@ def misplaced_vibe_options(command: list[str] | None) -> list[str]:
     return [token for token in command if token in VIBE_OPTIONS_AFTER_COMMAND]
 
 
+_SHELL_METACHAR_TOKENS = frozenset({
+    "&&", "||", ";", "|", "&", ">", ">>", "<", "<<",
+    "2>", "2>>", "&>", "2>&1",
+})
+
+
+def shell_metachar_tokens(command: list[str] | None) -> list[str]:
+    """Return argv tokens that are BARE shell metacharacters (2026-11-17, S3).
+
+    ``--command`` is executed with ``shell=False``, so a bare ``&&`` becomes
+    an ordinary argument of the preceding executable. Two failure modes:
+
+    * quoted whole string ``"cd x && pytest"`` → one token → loud
+      FileNotFoundError (already handled since 2026-11-16);
+    * token list ``rm -rf out && pytest`` → ``rm`` receives ``&&`` and
+      ``pytest`` as extra arguments, may exit 0 with no output, and the
+      evidence records a fake pass.
+
+    Only EXACT matches are flagged: ``bash -c 'a && b'`` keeps the metachars
+    inside the third token and stays legitimate.
+    """
+    if not command:
+        return []
+    return [token for token in command if token in _SHELL_METACHAR_TOKENS]
+
+
 
 
 _RUN_KEYWORDS = (
@@ -873,6 +899,18 @@ if __name__ == "__main__":
         parser.error(
             "Vibe evidence options must appear before --command: "
             + ", ".join(misplaced)
+        )
+    metachars = shell_metachar_tokens(args.command)
+    if metachars:
+        parser.error(
+            "--command 不接受 shell 复合命令（检测到裸 token: "
+            + ", ".join(metachars)
+            + "）\n"
+            "  原因: argv 不经 shell 解释，`&&` 会被当成普通参数传给前一个可执行文件\n"
+            "        → 可能零输出但 Exit 0，形成假绿\n"
+            "  正确做法（任选其一）:\n"
+            "    --command bash -c 'cd backend && pytest -q'\n"
+            "    --command bash .agents/evidence/<spec>/probe.sh"
         )
     # 2026-08-05: auto-infer --configured when the project has commands.
     # Explicit --no-configured remains the escape hatch. This removes the

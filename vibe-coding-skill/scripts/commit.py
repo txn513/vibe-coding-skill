@@ -1549,6 +1549,39 @@ def _resolve_commit_editmsg_path(project_root: str) -> str:
     return os.path.join(project_root, ".git", "COMMIT_EDITMSG")
 
 
+def _reset_stale_editmsg(project_root: str) -> None:
+    """2026-11-17 (S5): clear a leftover COMMIT_EDITMSG at the start of a run.
+
+    Why: when step 2 is rejected (e.g. review-summary format), COMMIT_EDITMSG
+    still holds the PREVIOUS commit's message. The documented recovery path
+    ``git commit -F .git/COMMIT_EDITMSG`` then silently commits that stale
+    message — gate-kit ended up with two commits sharing one message
+    (``137ae16`` / ``a325259``) while their contents differed, which breaks
+    ``git log --grep`` and audit trails.
+
+    An EMPTY message file makes git abort with "Aborting commit due to empty
+    commit message." (verified 2026-11-17). A comment-only placeholder does
+    NOT work — git commits it as a normal message. So truncate to empty and
+    keep the old content in ``<editmsg>.prev`` for one-level recovery.
+
+    Non-critical: step 2 rewrites the file with the full message before
+    calling ``git commit -F``.
+    """
+    path = _resolve_commit_editmsg_path(project_root)
+    try:
+        if not os.path.exists(path):
+            return
+        with open(path, "rb") as handle:
+            existing = handle.read()
+        if not existing.strip():
+            return
+        with open(path + ".prev", "wb") as handle:
+            handle.write(existing)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("")
+    except OSError:
+        pass
+
 
 def _force_add_ignored_agents_files(project_root: str) -> None:
     """Auto git-add -f any .agents/ files that are modified but gitignored.
@@ -1938,6 +1971,11 @@ def commit(
                 print("   review-summary 必须包含对 diff 的实际观察（如行号、代码片段），")
                 print("   不能只是列出文件名。")
                 print("<!-- vibe:commit_review_gate: active_inspection_advisory -->")
+                print()
+                print("🛑 补救方式: 修好 review-summary 后重跑 Step 1，不要直接")
+                print("   `git commit -F .git/COMMIT_EDITMSG` —— 该文件在每次")
+                print("   vibe commit 开始时就已被清空；git 会直接以空 message 中止。")
+                print("<!-- vibe:commit_stale_editmsg_hint: surfaced -->")
                 return 8
 
         # Per-file-summary 行号引用 hard gate (Rule 53 + Rule 55)
@@ -3152,6 +3190,12 @@ def run(argv: list[str]) -> int:
         _print_paths_logical_unit_warnings(paths)
     project_root = argv[0]
     git_args = argv[1:]
+
+    # 2026-11-17 (S5): drop a stale COMMIT_EDITMSG before any gate can fail.
+    # Otherwise a manual `git commit -F .git/COMMIT_EDITMSG` on the recovery
+    # path reuses the previous commit's message (git aborts only on an EMPTY
+    # message, which is exactly what we now leave behind).
+    _reset_stale_editmsg(project_root)
 
     if no_verify:
         # Rule 53b advisory: check if runtime code is being committed with --no-verify
