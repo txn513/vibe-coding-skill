@@ -154,6 +154,49 @@ class RecordReviewSilentFailureTests(unittest.TestCase):
                 reviewer="lance",
             )
 
+    def test_non_substantive_basis_error_shows_copyable_template(self) -> None:
+        """GATE basis: rejection must show a copyable full basis example.
+
+        A basis that passes the vague-block list but has no concrete
+        signal is rejected. The error used to list signal categories only;
+        agents then guessed and burned 4-5 retry rounds. It must now carry
+        one assembled, copyable example (text only, judging unchanged).
+        """
+        _write_review(self.project, CANONICAL)
+        with self.assertRaises(ValueError) as ctx:
+            record_review(
+                str(self.project),
+                "alpha",
+                conclusion="approved",
+                basis="r2 code blocking 已闭合 7 例探针全过",
+                evidence="pytest 全绿",
+                reviewer="lance",
+            )
+        msg = str(ctx.exception)
+        self.assertIn("缺具体信号", msg)
+        self.assertIn("可直接复制的示例", msg)
+        self.assertIn("backend/api.py:343", msg)
+        self.assertIn("AC1/AC3", msg)
+        self.assertIn("`resolve_url`", msg)
+
+    def test_template_example_itself_passes_substantive_check(self) -> None:
+        """The example shown in the error must itself be an accepted basis.
+
+        Guard against shipping a template that would be rejected by the
+        very validator that recommends it.
+        """
+        _write_review(self.project, CANONICAL)
+        result = record_review(
+            str(self.project),
+            "alpha",
+            conclusion="approved",
+            basis="复查 backend/api.py:343 的 `resolve_url` 空指针防护，"
+                  "对照 review-alpha-code-r2.md L15-30，AC1/AC3 已验证",
+            evidence="pytest 全绿",
+            reviewer="lance",
+        )
+        self.assertIsNotNone(result)
+
     def test_no_pending_review_returns_none_without_touching_files(self) -> None:
         # No reviews dir at all → generate_review fallback; in an empty
         # project it must not fabricate a review silently.

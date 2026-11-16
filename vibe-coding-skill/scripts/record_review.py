@@ -96,6 +96,9 @@ def record_review(
             "  \u00b7 \u884c\u53f7\uff08L25 / line 25 / api.py:343\uff09\n"
             "  \u00b7 AC \u7f16\u53f7\uff08AC1 / AC2.3\uff09\n"
             "  \u00b7 \u4ee3\u7801\u7247\u6bb5\uff08\u53cd\u5f15\u53f7\u5305\u4f4f identifier\uff09\n"
+            "  \u53ef\u76f4\u63a5\u590d\u5236\u7684\u793a\u4f8b\uff08\u542b\u8def\u5f84+\u884c\u53f7+AC+\u53cd\u5f15\u53f7\uff0c\u4efb\u4e00\u4fe1\u53f7\u5373\u53ef\uff09\uff1a\n"
+            "  \"\u590d\u67e5 backend/api.py:343 \u7684 `resolve_url` \u7a7a\u6307\u9488\u9632\u62a4\uff0c\n"
+            "    \u5bf9\u7167 review-alpha-code-r2.md L15-30\uff0cAC1/AC3 \u5df2\u9a8c\u8bc1\"\n"
             f"  \u5f53\u524d\u4f9d\u636e: '{basis}'"
         )
 
