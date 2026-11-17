@@ -1488,6 +1488,18 @@ Source: 2026-09-22 candidate (sub-p0-auto-backup: an atomic-write AC had 12/12
 tests green under a direct-write mutant; after adding interrupt injection the
 same mutant turned 9 tests red).
 
+## Rule R-D-85: Gate/Matcher Spec ACs Must State the Judgement Form
+
+When a spec changes **regex / string matching / exemption logic** (gates, parsers, matchers), behavioural ACs alone are not mechanically verifiable: the reviewer can only re-read source to hunt for drift, so rework rounds balloon (measured: 4 review rounds, 3 CHANGES_REQUESTED, every one from AC fact drift). Such ACs MUST additionally state:
+
+1. **Judgement form + semantic anchor**: name the rule / regex / constant that implements the criterion (e.g. "the `NEGATION_RE` definition"), NOT just a line number — line numbers drift whenever a comment is added or removed.
+2. **Every case must be provable as hitting the criterion**: a case whose input never reaches the pattern is a vacuous assertion — it stays green even after the implementation is deleted. Cite R-D-72b's mutation probe, and the failure-attribution guard in `templates/rules/review.md` (a probe that dies on a scaffold error proves nothing).
+3. **Known-gaps list**: what this gate still misses, each item carrying (a) direction — "let through what should have been blocked" vs "blocked what should have passed"; (b) at least one reproducible input; (c) fixed or not (+ reason / follow-up).
+
+**Scope**: only specs that touch judgement logic. A semantic description is acceptable in place of a verbatim regex — do not bind the spec to implementation details. Advisory: enforced through review, not by an automated check.
+
+Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19).
+
 ## Rule R-D-73: AC Numeric Claims Must Be Grep-Verified
 
 When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调用点"), the spec-ready or verify phase MUST include a grep/count command that reproduces the number. Agents must not estimate counts from memory.
