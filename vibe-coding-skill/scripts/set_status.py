@@ -422,7 +422,13 @@ def collect_gate_findings(
             if not review_ok:
                 if review_reason:
                     detail = ""
-                    if "reviewer 身份不匹配" in review_reason:
+                    if "Snapshot 已过期" in review_reason:
+                        detail += (
+                            "   5 段字段已齐；重跑 `vibe review` 生成新记录，再 "
+                            "`vibe review-decision` 刷新 Snapshot/Created-At。\n"
+                            "   ⚠️ 不要手改审查文件的元数据行（会破坏 Decision-Record 完整性）。\n"
+                        )
+                    elif "reviewer 身份不匹配" in review_reason:
                         detail += (
                             "   用 workflow.json roles.reviewer 配置的身份重跑 review-decision，"
                             "或把 roles.reviewer 改成审查记录中的身份\n"
@@ -449,6 +455,20 @@ def collect_gate_findings(
                             "   三条必备：(a) role 必须是 override_approver；\n"
                             "              (b) --reason 非空；\n"
                             "              (c) --actor 等于 workflow.json roles.override_approver。\n"
+                        )
+                    # S2a (2026-11-17): append a per-candidate table so the
+                    # agent sees WHICH review file failed and WHY, instead of
+                    # opening source to guess. Reuses the gate's own predicates.
+                    candidates = _review_candidates_diagnostic(
+                        project_root, spec_name, content
+                    )
+                    if candidates:
+                        detail += (
+                            "\n   🗂️  审查记录候选（本 spec）:\n"
+                            + "\n".join(candidates)
+                            + "\n   💡 过期/校验失败的记录请重跑 "
+                            "`vibe review` + `vibe review-decision`；"
+                            "不要手改元数据。\n"
                         )
                     findings.append(GateFinding(
                         "review-not-approved",
@@ -582,6 +602,48 @@ def _print_gate_findings(findings: list[GateFinding]) -> None:
         print(
             "   复查: `vibe preflight . <spec> <target>` 推进前预检全部门禁。"
         )
+
+
+def _print_later_gates_hint(
+    profile: dict,
+    workflow: dict | None,
+    new_status: str,
+) -> None:
+    """2026-11-17: on a gate rejection, print the remaining hard-gate
+    sequence AFTER the failed transition, explicitly marked UNVERIFIED.
+
+    Failure is an unavoidable choke point (unlike `vibe preflight`, which
+    agents never run). Front-loading the full sequence here means the agent
+    no longer discovers gates one transition at a time. The list reuses
+    `workflow_state.gate_sequence` (the same single source as create_spec /
+    in-progress preview / preflight), so adding a gate cannot make it drift.
+
+    Never blocks; never claims the later gates passed ("尚未校验"). Purely
+    additive output — no allow/reject predicate changes.
+    """
+    try:
+        from workflow_state import gate_sequence
+
+        seq = gate_sequence(profile, workflow)
+        # Lifecycle order of status targets; gate_sequence may repeat a target
+        # (e.g. in-progress appears for plan + Rule 71) — group descriptions
+        # under each target for a compact display.
+        order = ["spec-ready", "in-progress", "review", "released", "done"]
+        try:
+            from_idx = order.index(new_status) + 1
+        except ValueError:
+            from_idx = len(order)
+        later = [t for t in order[from_idx:] if any(g[0] == t for g in seq)]
+        if not later:
+            return
+        print()
+        print("🗺️  后续硬门（尚未校验，提前给出，避免一跳一跳撞）:")
+        for target in later:
+            descs = [d for t, d in seq if t == target]
+            print(f"   → {target}: {'；'.join(descs)}")
+        print("   💡 想一次看全（含 details）: vibe preflight . <spec> <target>")
+    except Exception:
+        pass  # advisory hint must never break the gate rejection path
 
 
 def set_status(
@@ -723,6 +785,7 @@ def set_status(
         )
         if any(f.blocking for f in findings):
             _print_gate_findings(findings)
+            _print_later_gates_hint(profile, workflow, new_status)
             _record_gate_rejection(project_root, spec_name, new_status, findings)
             return None
 
@@ -753,23 +816,48 @@ def set_status(
 
     transition = f"{current_status} → {new_status}"
     print(f"✅ {spec_name}: {transition}")
-    # 2026-11-14: remaining-gate preview at the in-progress transition.
-    # The agent is about to start coding; showing the remaining hard
-    # gates NOW (same source as create_spec preview / vibe preflight)
-    # front-loads the endpoint requirements instead of revealing them
-    # one rejection at a time. Advisory, ≤6 lines, never blocks.
-    if new_status == "in-progress" and not force:
+    # 2026-11-14 / 2026-11-17: remaining-gate preview. The in-progress
+    # transition keeps the full remaining list (agent starts coding here);
+    # every OTHER non-terminal transition gets a 1-line next-hop preview so
+    # "what's needed next" is pinned at completion time, when the agent is
+    # most likely to read it. Same single source (gate_sequence) as
+    # create_spec / preflight / the failure-path hint. Advisory, never blocks.
+    #
+    # 2026-11-17 P5: the trailing "💡 推进前预检: vibe preflight" line is
+    # removed — measured 0 executions despite appearing 8+ times. The
+    # full-sequence information now lives at the unavoidable choke points
+    # (failure output + this preview); preflight remains available for anyone
+    # who wants details, but the flow no longer depends on it being run.
+    if not force and new_status != "done":
         try:
             from workflow_state import gate_sequence
-            remaining = [
-                (target, desc) for target, desc in gate_sequence(profile, workflow)
-                if target in {"review", "released", "done"}
-            ]
-            if remaining:
-                print("🗺️  剩余硬门 (in-progress → done):")
-                for target, desc in remaining:
-                    print(f"   → {target}: {desc}")
-                print(f"   💡 推进前预检: vibe preflight . {spec_name} <target>")
+
+            seq = gate_sequence(profile, workflow)
+            if new_status == "in-progress":
+                remaining = [
+                    (target, desc) for target, desc in seq
+                    if target in {"review", "released", "done"}
+                ]
+                if remaining:
+                    print("🗺️  剩余硬门 (in-progress → done):")
+                    for target, desc in remaining:
+                        print(f"   → {target}: {desc}")
+            else:
+                order = ["spec-ready", "in-progress", "review", "released", "done"]
+                try:
+                    idx = order.index(new_status) + 1
+                    next_target = next(
+                        (t for t in order[idx:] if any(g[0] == t for g in seq)),
+                        None,
+                    )
+                except ValueError:
+                    next_target = None
+                if next_target:
+                    descs = [d for t, d in seq if t == next_target]
+                    print(
+                        f"➡️ 下一跳 → {next_target}：{'；'.join(descs)}"
+                        f"（细节 vibe preflight . {spec_name} {next_target}）"
+                    )
         except Exception:
             pass  # preview must never block the transition
     # Post-advance retro reminder. Lifecycle complete (done is the final
@@ -1086,11 +1174,14 @@ def _has_approved_review(
     force_reason: str = "",
 ) -> tuple[bool, str | None]:
     """Return (ok, reason). reason is non-None only when ok is False and the
-    caller may want to surface a specific blocker to the user. Two cases
+    caller may want to surface a specific blocker to the user. Three cases
     qualify: review-separation (reviewer == builder when the risk profile
-    requires independence) and reviewer-identity mismatch (an otherwise
+    requires independence), reviewer-identity mismatch (an otherwise
     complete approved review whose Reviewer string does not exactly match
-    workflow.json roles.reviewer). All other failures collapse to
+    workflow.json roles.reviewer), and snapshot staleness (2026-11-17: an
+    otherwise complete approved review whose Created-At aged past the 30-min
+    tolerance — previously collapsed into the generic 5-field checklist,
+    causing repeated blind retries). All other failures collapse to
     (False, None).
     """
     reviews_dir = os.path.join(project_root, ".agents", "reviews")
@@ -1114,6 +1205,12 @@ def _has_approved_review(
     # condition, so the message points at tampering instead of the
     # generic 5-field checklist (same rationale as identity_reason).
     prov_reason: str | None = None
+    # 2026-11-17: captured when snapshot staleness is the ONLY failing
+    # condition (Created-At aged past the 30-min tolerance). Previously
+    # this collapsed into the generic 5-field checklist, sending agents
+    # into blind retries — a real case re-recorded 12 times in one spec.
+    # Declared at function scope for the same reason as identity_reason.
+    snapshot_reason: str | None = None
     for filename in os.listdir(reviews_dir):
         if not filename.endswith(".md"):
             continue
@@ -1262,7 +1359,118 @@ def _has_approved_review(
                         "Decision-Provenance 行不可手改；删除该 review 后重跑 "
                         "`vibe review` + `vibe review-decision`。"
                     )
-    return False, separation_reason or prov_reason or identity_reason
+            # 2026-11-17: snapshot staleness as the ONLY failing condition.
+            # 30-min tolerance already expired; all 5 fields are present, so
+            # the generic checklist misdirects the agent into rewriting them.
+            if not snapshot_ok and separation_reason is None:
+                snp_others_ok = (
+                    f"规格: {spec_name}" in review
+                    and f"规格摘要: {expected_digest}" in review
+                    and re.search(r"\|\s*结论:\s*approved(?:\s*\||\s*$)", review)
+                    and has_basis
+                    and has_evidence
+                    and context_ok
+                    and reviewer_ok
+                    and decision_ok
+                    and prov_valid
+                    and separated
+                    and clean_ok
+                )
+                if snp_others_ok:
+                    recorded = re.search(r"Snapshot:\s*(\S+)", review)
+                    created = re.search(r"Created-At:\s*(\S+)", review)
+                    snapshot_reason = (
+                        f"审查记录 {filename} 的 Snapshot 已过期"
+                        f"（记录 {recorded.group(1) if recorded else 'N/A'} → "
+                        f"当前 {git.get('snapshot', 'N/A')}；"
+                        f"Created-At: {created.group(1) if created else 'N/A'} "
+                        "已超出 30 分钟宽容窗口）。5 段必备字段均已齐，无需改写。"
+                        "请重跑 review + review-decision 刷新元数据；"
+                        "不要手改 Snapshot/Created-At（会破坏 Decision-Record 完整性）。"
+                    )
+    return False, separation_reason or prov_reason or identity_reason or snapshot_reason
+
+
+def _review_candidates_diagnostic(
+    project_root: str,
+    spec_name: str,
+    spec_content: str,
+) -> list[str]:
+    """S2a (2026-11-17): per-candidate pass/fail lines for the review gate.
+
+    When no review record passes, agents used to see one generic blocker and
+    had to read set_status source to learn which of several review files was
+    stale. This produces a compact table — one line per review file bound to
+    this spec — with the FIRST concrete reason it fails (or ✓ if it passes),
+    reusing the same predicates as the gate so the table cannot disagree with
+    the verdict. Read-only; purely diagnostic.
+
+    Checked per file, in the same order/precedence as _has_approved_review:
+    conclusion, decision-record validity, provenance, reviewer identity,
+    spec/context digest, and snapshot freshness. Only the first failure is
+    reported per file (that is the actionable one).
+    """
+    reviews_dir = os.path.join(project_root, ".agents", "reviews")
+    if not os.path.isdir(reviews_dir):
+        return []
+    expected_digest = spec_digest(spec_content)
+    expected_context = project_context_digest(project_root)
+    git = git_snapshot(project_root)
+    lines: list[str] = []
+    for filename in sorted(os.listdir(reviews_dir)):
+        if not filename.endswith(".md"):
+            continue
+        path = os.path.join(reviews_dir, filename)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        # Only files bound to this spec are candidates.
+        if f"规格: {spec_name}" not in text:
+            continue
+        reason = _first_review_failure(
+            text, filename, spec_name, expected_digest,
+            expected_context, git, project_root,
+        )
+        mark = "✓ 通过" if reason is None else f"✗ {reason}"
+        lines.append(f"     {filename}  {mark}")
+    return lines
+
+
+def _first_review_failure(
+    text: str,
+    filename: str,
+    spec_name: str,
+    expected_digest: str,
+    expected_context: str,
+    git: dict,
+    project_root: str,
+) -> str | None:
+    """First concrete failure reason for ONE review file (diagnostic only)."""
+    if not re.search(r"\|\s*结论:\s*approved(?:\s*\||\s*$)", text):
+        return "结论非 approved"
+    if not _review_decision_valid(text):
+        return "Decision-Record 校验失败"
+    if review_provenance_status(text) == "invalid":
+        return "Decision-Provenance 被改动"
+    if not re.search(r"^-\s*结论依据:\s*\S.+$", text, re.MULTILINE):
+        return "缺结论依据"
+    if not re.search(r"^-\s*已核对的验证证据:\s*\S.+$", text, re.MULTILINE):
+        return "缺验证证据"
+    if f"规格摘要: {expected_digest}" not in text:
+        return "规格摘要不匹配"
+    if f"上下文摘要: {expected_context}" not in text:
+        return "上下文摘要不匹配"
+    if (
+        f"Snapshot: {git.get('snapshot', 'N/A')}" not in text
+        and not _snapshot_recent_enough(text, max_age_seconds=1800)
+    ):
+        recorded = re.search(r"Snapshot:\s*(\S+)", text)
+        return (f"Snapshot 过期"
+                f"（{recorded.group(1)[:8] if recorded else 'N/A'} → "
+                f"{git.get('snapshot', 'N/A')[:8]}）")
+    return None
 
 
 def _check_risk_required_rules(project_root: str, spec_content: str) -> list[str]:

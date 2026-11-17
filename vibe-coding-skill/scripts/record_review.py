@@ -141,11 +141,35 @@ def record_review(
         _enforce_no_grep_fallback_for_medium_high(project_root, spec_name)
 
     review_file = _latest_pending_review(project_root, spec_name)
-    if not review_file:
+    # 2026-11-17 (S2a): the decision's landing spot was invisible — the
+    # agent wrote a review decision and only learned WHICH file it landed
+    # in from the trailing ✅ line, after the write. When a spec has both a
+    # code round and a plan round, that ambiguity caused repeated wrong-file
+    # decisions (recorded 13 rejections in the source spec). Print the
+    # resolved path BEFORE writing, with WHY it was chosen, so the agent can
+    # stop and correct course instead of tailing the file to observe side
+    # effects. Pure output — the selection logic below is untouched.
+    if review_file:
+        print(
+            f"📝 审查记录落点: {os.path.relpath(review_file, project_root)}"
+            "（命中本 spec 且结论=pending 的最新 review 上下文）"
+        )
+        _pending_candidates = _pending_review_candidates(project_root, spec_name)
+        if len(_pending_candidates) > 1:
+            others = [os.path.basename(p) for p in _pending_candidates
+                      if os.path.abspath(p) != os.path.abspath(review_file)]
+            if others:
+                print(f"   （另有 {len(others)} 个 pending 候选未选中: "
+                      f"{', '.join(sorted(others))}）")
+    else:
         generated = generate_review(project_root, spec_name, reviewer)
         if not generated:
             return None
         review_file = generated
+        print(
+            f"📝 审查记录落点: {os.path.relpath(review_file, project_root)}"
+            "（无 pending 上下文，已新建 review 上下文）"
+        )
 
     with open(review_file, encoding="utf-8") as handle:
         content = handle.read()
@@ -361,12 +385,18 @@ def _clear_pending_review_marker(project_root: str) -> None:
         cleared = len(entries) - len(remaining)
         print(f"📋 Rule 53d: 已清除 {cleared} 条 pending review 记录，剩余 {len(remaining)} 条")
 
-def _latest_pending_review(project_root: str, spec_name: str) -> str | None:
+def _pending_review_candidates(project_root: str, spec_name: str) -> list[str]:
+    """All pending review-context files bound to this spec (sorted by path).
+
+    S2a (2026-11-17): extracted from _latest_pending_review so the landing-
+    spot report and the selection itself share ONE scan (single source of
+    truth) — the reported "others" can never disagree with what was picked.
+    """
     reviews_dir = os.path.join(project_root, ".agents", "reviews")
     if not os.path.exists(reviews_dir):
-        return None
+        return []
     matches = []
-    for filename in os.listdir(reviews_dir):
+    for filename in sorted(os.listdir(reviews_dir)):
         if not filename.endswith(".md"):
             continue
         path = os.path.join(reviews_dir, filename)
@@ -377,7 +407,12 @@ def _latest_pending_review(project_root: str, spec_name: str) -> str | None:
             and re.search(r"\|\s*结论:\s*pending(?:\s*\||\s*$)", content)
         ):
             matches.append(path)
-    return sorted(matches)[-1] if matches else None
+    return matches
+
+
+def _latest_pending_review(project_root: str, spec_name: str) -> str | None:
+    matches = _pending_review_candidates(project_root, spec_name)
+    return matches[-1] if matches else None
 
 
 

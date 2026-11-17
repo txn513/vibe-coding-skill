@@ -120,6 +120,13 @@ AUTO_GENERATED_PATH_PREFIXES = (
 AUTO_GENERATED_PATH_EXACT = {
     ".agents/activity.md",
     ".agents/audit.md",
+    # 2026-11-17 (S4): gate/audit logs are written by vibe itself. Requiring
+    # the agent to cite a "review conclusion" for its own telemetry is pure
+    # form-pass overhead (observed: 1 rejection where the agent could only
+    # add a boilerplate mention). Exact paths (not a .jsonl glob) keep the
+    # bypass narrow — renaming to an off-list path still triggers the gate.
+    ".agents/gate_stats.jsonl",
+    ".agents/ledger-gate-audit.jsonl",
 }
 
 
@@ -151,7 +158,11 @@ def _is_governance_file(filepath: str) -> bool:
     is relaxed for governance-only commits.
     """
     # Exact filenames that are always governance
-    if filepath in {".agents/activity.md", "AGENTS.md", "README.md", "VERSION"}:
+    if filepath in {
+        ".agents/activity.md", "AGENTS.md", "README.md", "VERSION",
+        # S4 (2026-11-17): vibe-written audit logs; no human code to review.
+        ".agents/gate_stats.jsonl", ".agents/ledger-gate-audit.jsonl",
+    }:
         return True
     # Extension-based check
     ext = os.path.splitext(filepath)[1].lower()

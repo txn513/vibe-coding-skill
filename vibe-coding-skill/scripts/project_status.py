@@ -197,6 +197,15 @@ def _project_status_full(project_root: str, args=None) -> None:
         print(f"   → create_spec.py <project_root> <名称> 创建第一个")
         print()
 
+    # P4 (2026-11-17): gate-rejection counts. READ-ONLY aggregate of the
+    # existing .agents/gate_stats.jsonl (written by set_status on every
+    # advance rejection). No new telemetry entry point, no commit-side
+    # instrumentation — that is explicitly a follow-up. Lets an agent stop
+    # guessing "6 or 12 times?" and lets a skill admin see whether a new
+    # gate actually reduced rework. Failure is silent: observability must
+    # never break `vibe status`.
+    _print_gate_rejection_stats(project_root)
+
     # Plans
     plans_dir = os.path.join(agents_dir, "plans")
     plans = _list_plans(plans_dir)
@@ -2872,7 +2881,7 @@ _WARN_SIGNS = ("⚠️", "❌", "🚫")
 _BRIEF_KEEP_PREFIXES = (
     "🚫 阻塞:", "🔨 进行中:", "✅ 待开发:", "💤", "📭",
     "⚠️  做完没关", "👀 待审查:", "📦 已生成", "📝 已完成回顾",
-    "📋 暂无功能规格",
+    "📋 暂无功能规格", "⚠️  门禁拒绝记录",  # P4: keep rework metric in --brief
 )
 
 
@@ -3080,6 +3089,94 @@ def _model_effort_for_action(
         "reason": "下一步是常规规格推进或实现准备，需要理解项目上下文但风险未升高。",
         "upgrade_if": "如果涉及跨模块设计、安全/数据边界或复杂 bug，切到 strong。",
     }
+
+
+def gate_rejection_stats(project_root: str) -> dict:
+    """Aggregate .agents/gate_stats.jsonl into a compact, read-only summary.
+
+    P4 (2026-11-17). The stats file is append-only and written only on an
+    `advance` rejection (set_status._record_gate_rejection). This function
+    never writes, never blocks, and never interprets "why" — it just
+    counts, per spec, how many rejections happened and which blocking codes
+    recur. Return shape (always present, empty when no data)::
+
+        {
+          "total": int,
+          "specs": [{"spec": str, "count": int, "top_codes": [(code, n), ...]}, ...],
+          "top_codes": [(code, n), ...],          # project-wide
+        }
+
+    Malformed / truncated lines are skipped (append without lock can leave
+    a partial last line). Everything is wrapped by the caller so a broken
+    stats file can never break `vibe status`.
+    """
+    import json
+    from collections import Counter
+
+    result: dict = {"total": 0, "specs": [], "top_codes": []}
+    path = os.path.join(project_root, ".agents", "gate_stats.jsonl")
+    if not os.path.isfile(path):
+        return result
+
+    per_spec: Counter[str] = Counter()
+    all_codes: Counter[str] = Counter()
+    spec_codes: dict[str, Counter[str]] = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except (ValueError, TypeError):
+                    continue  # truncated tail from an unlocked append
+                if not isinstance(entry, dict):
+                    continue
+                spec = entry.get("spec")
+                if not isinstance(spec, str) or not spec:
+                    continue
+                per_spec[spec] += 1
+                codes = entry.get("codes")
+                if isinstance(codes, list):
+                    valid = [c for c in codes if isinstance(c, str)]
+                    all_codes.update(valid)
+                    spec_codes.setdefault(spec, Counter()).update(valid)
+    except (OSError, UnicodeError):
+        return result
+
+    result["total"] = sum(per_spec.values())
+    result["specs"] = [
+        {
+            "spec": spec,
+            "count": count,
+            "top_codes": spec_codes.get(spec, Counter()).most_common(3),
+        }
+        for spec, count in per_spec.most_common()
+    ]
+    result["top_codes"] = all_codes.most_common(5)
+    return result
+
+
+def _print_gate_rejection_stats(project_root: str) -> None:
+    """Render the P4 aggregate. Silent when there is nothing to report."""
+    try:
+        stats = gate_rejection_stats(project_root)
+    except Exception:  # noqa: BLE001 — observability must not break status
+        return
+    if not stats["total"]:
+        return
+    print(f"⚠️  门禁拒绝记录: 共 {stats['total']} 次（advance，来自 gate_stats.jsonl）")
+    for spec in stats["specs"][:5]:
+        codes = " / ".join(f"{c}×{n}" for c, n in spec["top_codes"])
+        print(f"     {spec['spec']}: {spec['count']} 次" + (f"（{codes}）" if codes else ""))
+    hidden = len(stats["specs"]) - 5
+    if hidden > 0:
+        print(f"     …另 {hidden} 个 spec 有拒绝记录")
+    codes = " / ".join(f"{c}×{n}" for c, n in stats["top_codes"])
+    if codes:
+        print(f"     高频原因: {codes}")
+    print()
 
 
 def _list_specs(dir: str) -> list[dict]:
