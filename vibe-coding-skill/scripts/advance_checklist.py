@@ -315,13 +315,25 @@ def plan_eval_version_mismatch_hint(
 ) -> str:
     """Actionable hint when plan-eval files outrun Plan-Version (GATE-F1).
 
-    Rule 71 requires latest review-file version == Plan-Version. A
-    verdict-only confirmation round is named after the ROUND (vN+1) while
-    plan content did not change, so Plan-Version stays N and the gate
-    rejects. The old error never said what to do — agents burned rounds
-    guessing. Point them at the project convention: append the confirmation
-    to the CURRENT Plan-Version file instead of creating a new vN+1. Pure
-    hint; the judging predicate is untouched.
+    Rule 71 requires latest review-file version == Plan-Version. Two
+    different situations produce the SAME mismatch, and they need OPPOSITE
+    actions:
+
+      (a) verdict-only confirmation round — the review is named after the
+          ROUND (vN+1) while plan content did not change, so Plan-Version
+          stays N. Correct action: append the confirmation to the CURRENT
+          vN file instead of creating vN+1.
+      (b) the plan genuinely changed — Plan-Version is stale and the vN+1
+          review is the right file. Correct action: bump Plan-Version.
+
+    Before 2026-11-18 the hint stated only (a), so an agent whose plan HAD
+    changed read "若是 verdict-only..." and had nothing to act on — it spent
+    an extra round guessing (measured: 1 wasted round in the source spec).
+    The hint now names both branches with their concrete action. There is no
+    `--bump` command; (b) is a one-line metadata edit, which this text says
+    explicitly rather than leaving the agent to invent one.
+
+    Pure hint; the judging predicate is untouched.
     """
     versions = _plan_eval_files(project_root, spec_name)
     if not versions:
@@ -331,9 +343,12 @@ def plan_eval_version_mismatch_hint(
     if latest <= plan_ver:
         return ""
     return (
-        f"；评审文件已是 v{latest} 但 Plan-Version 仍是 v{plan_ver}："
-        f"若是 verdict-only 确认轮（plan 内容未改），请把确认段追加到当前 "
-        f"review-<spec>-plan-v{plan_ver}.md，不要新建 v{latest} 文件"
+        f"；评审文件已是 v{latest} 但 Plan-Version 仍是 v{plan_ver}，"
+        f"先判断是哪种情况："
+        f"(a) verdict-only 确认轮（plan 内容未改）→ 把确认段追加到当前 "
+        f"review-<spec>-plan-v{plan_ver}.md，不要新建 v{latest} 文件；"
+        f"(b) plan 内容确实改过 → 把 plan 头部 `> Plan-Version: v{plan_ver}` "
+        f"改为 v{latest}（无 --bump 命令，手改这一行即可），再重跑 plan 评估"
     )
 
 

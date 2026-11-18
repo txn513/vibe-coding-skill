@@ -42,6 +42,30 @@ class PlanVersionMismatchHintTests(unittest.TestCase):
         self.assertIn("确认", hint)
         self.assertIn("不要新建 v3", hint)
 
+    def test_hint_names_both_branches(self) -> None:
+        """2026-11-18: the hint must cover BOTH cases.
+
+        verdict-only (append to the current vN file) AND plan-actually-
+        changed (bump the Plan-Version metadata). Before this fix the text
+        stated only the append branch, so an agent whose plan HAD changed
+        read "若是 verdict-only..." and had no actionable next step — it
+        burned an extra round guessing. Reverse probe: delete branch (b)
+        from the hint and this test turns red.
+        """
+        self._review("review-demo-plan-v1.md")
+        self._review("review-demo-plan-v3.md")
+        hint = advance_checklist.plan_eval_version_mismatch_hint(
+            str(self.project), "demo", "> Plan-Version: 1\n")
+        self.assertIn("(a)", hint)
+        self.assertIn("(b)", hint)
+        self.assertIn("verdict-only", hint)
+        # Branch (b) must give the concrete edit + target value, and must say
+        # there is no --bump command (so the agent does not hunt for one).
+        self.assertIn("v3", hint)
+        self.assertIn("Plan-Version", hint)
+        self.assertIn("无 --bump 命令", hint)
+        self.assertIn("重跑 plan 评估", hint)
+
     def test_no_hint_when_versions_match(self) -> None:
         """Normal converged case: latest review vN == Plan-Version N."""
         self._review("review-demo-plan-v2.md")
