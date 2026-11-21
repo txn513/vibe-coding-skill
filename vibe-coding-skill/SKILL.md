@@ -1495,10 +1495,16 @@ When a spec changes **regex / string matching / exemption logic** (gates, parser
 1. **Judgement form + semantic anchor**: name the rule / regex / constant that implements the criterion (e.g. "the `NEGATION_RE` definition"), NOT just a line number — line numbers drift whenever a comment is added or removed.
 2. **Every case must be provable as hitting the criterion**: a case whose input never reaches the pattern is a vacuous assertion — it stays green even after the implementation is deleted. Cite R-D-72b's mutation probe, and the failure-attribution guard in `templates/rules/review.md` (a probe that dies on a scaffold error proves nothing).
 3. **Known-gaps list**: what this gate still misses, each item carrying (a) direction — "let through what should have been blocked" vs "blocked what should have passed"; (b) at least one reproducible input; (c) fixed or not (+ reason / follow-up).
+4. **Equivalent-form attack (NEGATIVE criteria only)**: when the criterion is negative — "this string / call / branch must NOT appear" — a literal pattern match proves the *spelling* is gone, not the *semantics*. Before calling the gate done, write down **≥2 alternate ways the same fact could be expressed** (synonym, restructured sentence, the mechanism named instead of the symptom, the value spelled out instead of the label) and test whether the pattern catches each one.
+   - If it misses them: either widen the pattern, **or** state explicitly in the AC that "this gate matches spelling, not semantics; semantic review is required". Silence is what turns a reverse gate into a decoration.
+   - **Widening must be verified in BOTH directions**: (a) it catches every equivalent form you listed; (b) it does **not** flag the wording the spec itself recommends or permits. Widening without (b) only swaps a false green for a false red — measured in the same project: a gate banning "要求评审重跑基线" also rejected its own recommended escape wording "范围限制：不要重跑基线".
+   - Record the equivalent forms **next to the pattern in the spec**, so the reviewer attacks them too instead of re-inventing them.
+
+**Not covered by point 2**: point 2 asks "can this case hit the criterion?" (vacuous-assertion guard). Point 4 asks the opposite direction — "can the criterion be satisfied while the defect is still present?" A gate can be perfectly non-vacuous and still miss every paraphrase of the thing it forbids.
 
 **Scope**: only specs that touch judgement logic. A semantic description is acceptable in place of a verbatim regex — do not bind the spec to implementation details. Advisory: enforced through review, not by an automated check.
 
-Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19).
+Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19). Point 4: 2026-11-20 candidate (fix-tz-source-mixed-audit AC10: a "no more `回退 UTC`" grep went 11→0 yet the same 8-hour bug stayed, written as "不用 _now_local_tz 否则偏 8 小时"; caught by review, not by the gate — same project had 3 prior spelling-vs-semantics cases).
 
 ## Rule R-D-73: AC Numeric Claims Must Be Grep-Verified
 
