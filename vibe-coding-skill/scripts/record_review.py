@@ -51,6 +51,14 @@ def record_review(
     reviewer = " ".join(reviewer.split())
     if not basis or not evidence or not reviewer:
         raise ValueError("审查者、结论依据和已核对证据都不能为空")
+    # 2026-11-22 (override escape was dead): `role` used to be validated and
+    # then DISCARDED — only the WARN path below read it. The record kept the
+    # template's `Role: reviewer`, so set_status._identity_matches never saw
+    # "override_approver" and the escape failed with "reviewer 身份不匹配"
+    # no matter how many times the command was re-run. Persist it now: it is
+    # the field the gate actually reads (set_status.py: role_match).
+    role_norm = (role or "").strip().lower() or "reviewer"
+    reason_norm = " ".join((reason or "").split())
     # Rule 55: review must inspect content, not just confirm existence.
     # A review basis that is too vague ("looks good", "LGTM", "没问题")
     # without referencing specific diff hunks, spec clauses, or AC
@@ -185,6 +193,16 @@ def record_review(
         content,
         count=1,
     )
+    # 2026-11-22 (override escape was dead): persist the role the caller
+    # declared. The gate reads THIS line to decide whether override_approver
+    # may stand in for the configured reviewer (set_status._identity_matches);
+    # leaving the template default made the flag a no-op.
+    content = re.sub(
+        r"Role:\s*[^|\n]+",
+        lambda _: f"Role: {role_norm} ",
+        content,
+        count=1,
+    )
     content = re.sub(
         r"^-\s*结论依据[^:]*:.*$",
         lambda _: f"- 结论依据: {basis}",
@@ -212,6 +230,14 @@ def record_review(
     appended: list[str] = []
     if not re.search(r"Reviewer:\s*[^|\n]+", content):
         appended.append(f"Reviewer: {reviewer} ")
+    if not re.search(r"Role:\s*[^|\n]+", content):
+        appended.append(f"Role: {role_norm} ")
+    # 2026-11-22: the override reason used to be validated and then thrown
+    # away, so the audit trail lost WHY the override was legitimate. Keep it
+    # next to the decision (it is outside the 4-field digest on purpose —
+    # adding it would invalidate every existing record).
+    if role_norm == "override_approver" and reason_norm:
+        appended.append(f"Override-Reason: {reason_norm}")
     if not re.search(r"^-\s*结论依据[^:]*:.*$", content, re.MULTILINE):
         appended.append(f"- 结论依据: {basis}")
     if not re.search(r"^-\s*已核对的验证证据[^:]*:.*$", content, re.MULTILINE):
@@ -219,7 +245,14 @@ def record_review(
     has_decision_record = re.search(
         r"^>\s*Decision-Record:\s*.*$", content, re.MULTILINE
     )
-    payload = "\n".join([conclusion, basis, evidence, reviewer])
+    # Digest payload: 4 fields for an ordinary review (unchanged, so every
+    # existing record still validates). When the role is NOT "reviewer" the
+    # role joins the payload — otherwise Role would be the one gate-relevant
+    # field an attacker could flip by hand without breaking the digest.
+    payload_fields = [conclusion, basis, evidence, reviewer]
+    if role_norm != "reviewer":
+        payload_fields.append(role_norm)
+    payload = "\n".join(payload_fields)
     decision_digest = text_digest(payload)
     if has_decision_record:
         content = re.sub(

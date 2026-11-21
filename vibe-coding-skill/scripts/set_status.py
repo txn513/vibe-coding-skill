@@ -1329,14 +1329,37 @@ def _has_approved_review(
                     configured_reviewer = (
                         (workflow.get("roles", {}) or {}).get("reviewer", "") or ""
                     ).strip()
+                    override_actor = (
+                        (workflow.get("roles", {}) or {}).get("override_approver", "") or ""
+                    ).strip()
+                    # 2026-11-22: the old text offered "把 roles.reviewer 改成
+                    # 记录中的身份" as an equal option. That permanently
+                    # disables the independence constraint for EVERY future
+                    # review — it must not sit beside the correct fixes. Lead
+                    # with the (now working) override path when the project
+                    # has one configured, then the re-record path, and demote
+                    # the config edit with an explicit warning.
+                    override_hint = ""
+                    if override_actor:
+                        override_hint = (
+                            f"若这是人类收尾（评审轮次到顶 / 轮次上限已尽等），走 override 路径重跑："
+                            f"vibe review-decision <project> {spec_name} approved "
+                            f"\"<file:line 结论>\" \"<证据>\" --reviewer {reviewer} "
+                            f"--role override_approver --reason \"<为什么由人类代行>\""
+                            f"（--reviewer 必须等于 roles.override_approver="
+                            f"{override_actor!r}，Role 会被写进记录）。"
+                        )
                     identity_reason = (
                         f"reviewer 身份不匹配: 审查记录 {filename} 中的 Reviewer 是 "
                         f"{reviewer!r}，而 workflow.json roles.reviewer 是 "
                         f"{configured_reviewer!r}（精确匹配）。"
-                        f"审查记录其余条件均已满足；用配置身份重跑 review-decision "
-                        f"（--reviewer {configured_reviewer}）或把 roles.reviewer "
-                        f"改成记录中的身份即可通过。改 Reviewer 文本会破坏 "
-                        f"Decision-Record 摘要，必须重跑 review-decision。"
+                        f"审查记录其余条件均已满足。"
+                        f"{override_hint}"
+                        f"常规路径: 用配置身份重跑 review-decision "
+                        f"（--reviewer {configured_reviewer}）。"
+                        f"改 Reviewer 文本会破坏 Decision-Record 摘要，必须重跑 review-decision。"
+                        f"⚠️ 把 roles.reviewer 改成记录中的身份 = 永久取消该项目的评审独立性约束，"
+                        f"仅当配置本来写错时才用。"
                     )
             if not prov_valid and separation_reason is None:
                 prov_others_ok = (
@@ -2131,14 +2154,23 @@ def _review_decision_valid(review: str) -> bool:
     reviewer = re.search(r"Reviewer:\s*([^|\n]+)", review)
     if not all((marker, conclusion, basis, evidence, reviewer)):
         return False
-    payload = "\n".join(
-        [
-            conclusion.group(1).strip(),
-            basis.group(1).strip(),
-            evidence.group(1).strip(),
-            reviewer.group(1).strip(),
-        ]
-    )
+    fields = [
+        conclusion.group(1).strip(),
+        basis.group(1).strip(),
+        evidence.group(1).strip(),
+        reviewer.group(1).strip(),
+    ]
+    # 2026-11-22: records written with a non-default role carry the role in the
+    # digest (record_review appends it to the payload). A missing Role line, or
+    # `Role: reviewer`, keeps the historical 4-field payload so every existing
+    # record still validates. Flipping `Role: reviewer` to `override_approver`
+    # by hand changes which payload shape is expected and therefore fails here
+    # (fail-closed) instead of silently unlocking the override path.
+    role_match = re.search(r"Role:\s*([^|\n]+)", review)
+    role_norm = (role_match.group(1).strip().lower() if role_match else "reviewer")
+    if role_norm and role_norm != "reviewer":
+        fields.append(role_norm)
+    payload = "\n".join(fields)
     return marker.group(1) == text_digest(payload)
 
 
