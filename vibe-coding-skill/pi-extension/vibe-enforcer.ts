@@ -411,22 +411,43 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
           }
 
           // R53c: governance batch review gate
+          //
+          // spec: fix-merge-gov-batch-exemption —— **真合并**（MERGE_HEAD 存在）豁免 gov/biz 分离：
+          //   合并天然把对方分支的代码 + 治理文件一起搬来，物理上拆不开；拆出的 merge commit
+          //   会缺对方的治理文件 → CI 的合并静默吞检测按 merge commit 树判 → 报“丢失”变红
+          //   （2026-11-09 实测：0d4006e90 报 37 处 deleted-one-side，全为 .agents/**）。
+          //   防滥用三件：
+          //   ① 豁免也记日志，且写明 MERGE_HEAD 的 sha（不静默放；可事后回查）；
+          //   ② 只豁免本条判据，R53b（--quick 对 runtime 代码）/ R53d / R8.43 均不动；
+          //   ③ 真合并必定双亲（`git rev-list --parents -1 <sha>` 出 3 列），拿 log 里的 sha
+          //      可查是否单亲伪造。
           if (id === "R53c" && rule.action === "block_governance_batch") {
             try {
-              const staged = require("child_process").execSync(
-                "git diff --cached --name-only", { cwd: projectRoot, encoding: "utf-8" }
-              ).trim().split("\n").filter((l: string) => l.trim());
-              const govFiles = staged.filter((l: string) => l.startsWith(".agents/"));
-              const bizFiles = staged.filter((l: string) => {
-                return !l.startsWith(".agents/") && (l.startsWith("src/") || l.startsWith("backend/") || l.startsWith("frontend/"));
-              });
-              if (govFiles.length > 5 && bizFiles.length > 0) {
-                const msg = `Governance batch: ${govFiles.length} gov files + ${bizFiles.length} biz files. Use --quick or split commits.`;
-                ctx.ui.notify(`🚫 R53c: ${msg}`, "warning");
-                appendEnforcerLog(projectRoot, "R53c", "block", cmd, msg);
-                return blockWithWarning(msg);
+              let mergeHead = "";
+              try {
+                mergeHead = require("child_process").execSync(
+                  "git rev-parse -q --verify MERGE_HEAD", { cwd: projectRoot, encoding: "utf-8" }
+                ).trim();
+              } catch { mergeHead = ""; }
+              if (mergeHead) {
+                appendEnforcerLog(projectRoot, "R53c", "pass", cmd,
+                  `merge commit (MERGE_HEAD=${mergeHead.slice(0, 12)}): gov/biz split 不适用`);
+              } else {
+                const staged = require("child_process").execSync(
+                  "git diff --cached --name-only", { cwd: projectRoot, encoding: "utf-8" }
+                ).trim().split("\n").filter((l: string) => l.trim());
+                const govFiles = staged.filter((l: string) => l.startsWith(".agents/"));
+                const bizFiles = staged.filter((l: string) => {
+                  return !l.startsWith(".agents/") && (l.startsWith("src/") || l.startsWith("backend/") || l.startsWith("frontend/"));
+                });
+                if (govFiles.length > 5 && bizFiles.length > 0) {
+                  const msg = `Governance batch: ${govFiles.length} gov files + ${bizFiles.length} biz files. Use --quick or split commits.`;
+                  ctx.ui.notify(`🚫 R53c: ${msg}`, "warning");
+                  appendEnforcerLog(projectRoot, "R53c", "block", cmd, msg);
+                  return blockWithWarning(msg);
+                }
+                appendEnforcerLog(projectRoot, "R53c", "pass", cmd, "OK");
               }
-              appendEnforcerLog(projectRoot, "R53c", "pass", cmd, "OK");
             } catch (e) {
               appendEnforcerLog(projectRoot, "R53c", "error", cmd, String(e));
             }
