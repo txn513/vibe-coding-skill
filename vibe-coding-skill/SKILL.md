@@ -1272,7 +1272,7 @@ project).
 - The Pi extension blocks raw `git commit` and `vibe commit --reviewed` of bug fixes without the scan marker, but passes step 1 and `--quick` / `--no-verify`.
 - An independent reviewer MUST re-run the claimed `Sibling-Bug-Scan` grep and verify the count/result; a written "已排查" without reviewer-verified output is form-pass. (Rule id renamed from 69 to 70 because 69 already existed for ignored-agents force-add.)
 
-<!-- ENFORCE: id=R59, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance[\s\S]*--force, action=block_force_non_emergency, message=--force 仅限 emergency，必须声明 emergency reason 或用 override_approver -->
+<!-- ENFORCE: id=R59, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance[\s\S]*--force, action=block_force_non_emergency, message=--force 需要真实理由：emergency/urgent/hotfix/critical，或评审轮次用尽（cap-exhausted）；理由写进 --reason，不要编造不存在的紧急情况（关键词检查只为留痕，不是难绕过的控制） -->
 
 <!-- ENFORCE: id=R30c, hook=tool_call, tool=bash, match=^(?![\s\S]*--configured)[\s\S]*vibe(?:\.py)?\s+evidence\b[\s\S]*\bobserve\b, action=block_observe_no_configured, message=observe evidence 必须带 --configured，否则 Command-Digests 为 N/A -->
 

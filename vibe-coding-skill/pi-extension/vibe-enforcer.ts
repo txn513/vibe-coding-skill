@@ -518,15 +518,27 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
 
           // R59: block --force non-emergency
           if (id === "R59" && rule.action === "block_force_non_emergency") {
-            // --force is allowed only with explicit emergency reason
-            const hasEmergencyReason = /emergency|urgent|hotfix|critical/i.test(cmd);
-            if (!hasEmergencyReason) {
-              const msg = "--force 仅限 emergency。如需跳过门禁，请：(1) 声明 emergency reason，或 (2) 用 override_approver (R67)。";
+            // --force requires an explicit, TRUE justification. The vocabulary
+            // deliberately includes REVIEW-CAP close-outs: "review rounds
+            // exhausted, last finding fixed" is a legitimate NON-emergency
+            // reason, and demanding the word "emergency" coerced agents into
+            // writing a false audit record just to get through (measured
+            // 2026-11-21: one advance landed "emergency 收尾" and needed a
+            // corrective spec; another spec was abandoned rather than lie).
+            // 2026-11-22.
+            // Known limit (do not oversell this as a control): it is a KEYWORD
+            // check over the whole command line — any command containing one of
+            // these tokens passes, including a negated sentence. It exists to
+            // make the bypass AUDITABLE, not to make it hard.
+            const hasJustification =
+              /emergency|urgent|hotfix|critical|cap-exhausted|rounds?\s*(?:cap|exhaust(?:ed)?)|轮次.{0,6}(?:用尽|到顶|耗尽)/i.test(cmd);
+            if (!hasJustification) {
+              const msg = "--force 需要真实理由：emergency / urgent / hotfix / critical，或评审轮次用尽（cap-exhausted）。理由必须写在 --reason 里，不要为了过门禁编一个不存在的紧急情况。";
               ctx.ui.notify(`🚫 R59: ${msg}`, "warning");
               appendEnforcerLog(projectRoot, "R59", "block", cmd, msg);
               return blockWithWarning(msg);
             }
-            appendEnforcerLog(projectRoot, "R59", "pass", cmd, "Emergency reason declared");
+            appendEnforcerLog(projectRoot, "R59", "pass", cmd, "Justification declared");
           }
 
           // R30c: block observe evidence without --configured
