@@ -2163,10 +2163,20 @@ def _goal_members(path) -> list[str]:
 
 
 def _goal_membership_findings(
-    project_root: str, spec_name: str, metadata_fields: dict
+    project_root: str,
+    spec_name: str,
+    metadata_fields: dict,
+    assume_opt_in: bool = False,
 ) -> list["GateFinding"]:
+    """Four-state goal gate.
+
+    `assume_opt_in=True` forces the check even when `.agents/goals/` does not
+    exist yet — used by `goal_status.py --dry-run-gate` to list the backlog a
+    project will face the moment it adopts goals (otherwise opt-in short-circuits
+    to "0 blocked" = false green).
+    """
     root = _goal_root(project_root)
-    if not root.is_dir():
+    if not root.is_dir() and not assume_opt_in:
         return []          # opt-in gate: project has not adopted goals
     owner = (metadata_fields.get("goal_owner") or "").strip()
     if not owner:

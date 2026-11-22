@@ -97,6 +97,20 @@ def test_archived_goal_blocks_both_forms(tmp_path):
     assert got_b == ["goal-archived"], got_b
 
 
+def test_assume_opt_in_forces_check_without_dir(tmp_path):
+    """例 9：dry-run-gate 语义 —— 目录不存在时强制跑，否则永远「0 个将被拦」假绿。"""
+    md = {"goal_owner": ""}
+    assert set_status._goal_membership_findings(str(tmp_path), "spec-a", md) == []
+    forced = set_status._goal_membership_findings(str(tmp_path), "spec-a", md, assume_opt_in=True)
+    assert [f.code for f in forced] == ["goal-owner-missing"]
+
+    # 已声明「单 spec」的 spec 即使在强制模式下也放行
+    ok = set_status._goal_membership_findings(
+        str(tmp_path), "spec-a", {"goal_owner": "单 spec"}, assume_opt_in=True
+    )
+    assert ok == []
+
+
 def _known_dirs(path: Path) -> set[str]:
     """从源码里抽 known_dirs 集合字面量（doctor_project 与 tidy 各一份拷贝）。"""
     text = path.read_text(encoding="utf-8")
