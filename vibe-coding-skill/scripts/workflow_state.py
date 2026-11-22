@@ -246,6 +246,13 @@ def spec_metadata(content: str) -> dict:
         match = re.search(rf"^>\s*{re.escape(name)}:\s*(\S+)", content, re.MULTILINE)
         return match.group(1).strip().rstrip("*").rstrip(":") if match else default
 
+    def rest_of_line(name: str, default: str = "") -> str:
+        # Whole value, spaces preserved. Needed for fields whose legal value
+        # itself contains a space (e.g. "> 目标归属: 单 spec" — field() would
+        # return just "单"). Trailing markdown emphasis is stripped.
+        match = re.search(rf"^>\s*{re.escape(name)}:\s*(.+?)\s*$", content, re.MULTILINE)
+        return match.group(1).strip().strip("*").strip() if match else default
+
     dependencies = []
     for item in field("依赖", "无").replace("，", ",").split(","):
         item = item.strip()
@@ -271,6 +278,8 @@ def spec_metadata(content: str) -> dict:
         "release": field("发布组", ""),
         "spec_type": field("类型", "feature"),
         "regression_from": field("回归来源", ""),
+        # Whole-line: legal values include a space ("单 spec").
+        "goal_owner": rest_of_line("目标归属", ""),
     }
 
 

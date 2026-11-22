@@ -1891,6 +1891,7 @@ not listed here. Each piece of information has exactly one canonical location
 | rules/ | Agent / retro | Project-local rules | Adopted or abandoned |
 | bugs/ | Agent | Bug inbox (opt-in) | Append-only ledger |
 | templates/ | Agent | Prompt templates | Project-specific |
+| goals/ | Agent | 多 spec 目标的成员名单（opt-in，不存状态） | active ⇄ archived |
 
 **Key rules**:
 - Do not create subdirectories not listed above without Skill update
@@ -1898,6 +1899,10 @@ not listed here. Each piece of information has exactly one canonical location
 - `skill-upgrade-proposals/` is deprecated; use `skill-upgrade-candidates/`
 - `skill-upgrade-candidates/` filenames must include project slug: `skill-upgrade-candidate-YYYYMMDD-<project-slug>.md` (e.g., `skill-upgrade-candidate-20260719-gemkeep.md`). Multiple proposals same day: append letter suffix (`...-gemkeepb.md`, `...-gemkeepc.md`). This avoids filename collisions when multiple projects submit candidates on the same date.
 - `discovery/` files older than 30 days should be archived
+- `goals/` is **opt-in**: the membership gate only runs for projects that own
+  `.agents/goals/`. Deleting the directory disables the gate entirely.
+- `goals/` stores membership + a one-line objective only. Per-spec status
+  always lives in that spec's `> 状态:` header (single source of truth).
 - Only one writer owns each directory (no dual-write)
 - **Candidate lifecycle**: after admin feedback, the agent MUST:
   1. Update the candidate file's `管理员反馈` section with the admin's decision (已采纳/已拒绝/已归档) and reason
@@ -1910,6 +1915,43 @@ not listed here. Each piece of information has exactly one canonical location
   ### 候选 — 状态: 已拒绝
   - 拒绝原因: 模式观察而非具体代码缺陷，无修复方案
   ```
+
+
+## 目标归属（Goal Anchor）
+
+一次提出「一套 N 个 spec」的目标时，压缩会丢掉「这 N 个是一套、做到第几个」。
+本机制给目标建立**盘上真相源**，让压缩与跨 session 恢复都能重算，而不是靠对话记忆。
+
+**载体**：`.agents/goals/<goal-id>.md`（模板 `templates/goal.md`），只存两件事 ——
+目标一句话 + 成员名单。**绝不存进度**。
+
+**每个 spec 必须声明归属**（在 `advance in-progress` 之前写入 spec 头部）：
+
+```
+> 目标归属: <goal-id>     # 属于某个多 spec 目标
+> 目标归属: 单 spec        # 只有它一个（也用本机制显式声明「不建 goal」）
+```
+
+**门禁（opt-in）**：项目存在 `.agents/goals/` 时，`set_status` 在 `→ in-progress`
+新增四个硬门 finding：
+
+| code | 触发 | 修法 |
+|---|---|---|
+| `goal-owner-missing` | 缺 `> 目标归属:` | 加一行（goal-id 或 `单 spec`） |
+| `goal-missing` | 声明了但 `.agents/goals/<id>.md` 不存在 | 建 goal 或改声明 |
+| `goal-archived` | 指向 `goals/archive/<id>.md`，或该文件 `> 状态: archived` | 复活 goal，或改声明 |
+| `goal-member-missing` | 声明与成员表**双向不一致** | 往「规格集合」追加 `- <spec>` |
+
+**生命周期**：
+
+```
+active ──(所有成员 ∈ {done, cancelled, superseded})──> archived
+          改 `> 状态: archived` + git mv .agents/goals/<id>.md .agents/goals/archive/
+archived ──(目标复活)──> active    git mv 回来 + 状态改回
+```
+
+**门槛**：≥2 个 spec 才建 goal；单 spec 只写 `> 目标归属: 单 spec`。
+**归档不是硬门禁**：由脚本 / 压缩提示 / 场景表三层提醒，不拦提交。
 
 
 ## Project-Level Doctor Auto-Discovery (2026-07-20a)

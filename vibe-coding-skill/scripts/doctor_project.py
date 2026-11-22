@@ -515,6 +515,7 @@ def _audit_directory_structure(project_root: str, warnings: list[str]) -> None:
         "specs", "plans", "evidence", "reviews", "retros", "changelogs",
         "intents", "reports", "notes", "archive", "skill-upgrade-candidates",
         "rules", "bugs", "templates", "discovery", "skill-upgrade-proposals",
+        "goals",
         # Internal/hidden
         ".vibe-review-pending", ".session-state",
     }

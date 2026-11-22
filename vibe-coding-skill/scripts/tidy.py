@@ -76,6 +76,7 @@ def _find_tidy_actions(project_root: str) -> list[dict]:
         known_dirs = {
             "specs", "plans", "evidence", "reviews", "retros", "changelogs",
             "intents", "reports", "notes", "archive", "skill-upgrade-candidates",
+            "goals",
             "rules", "bugs", "templates", "discovery", "skill-upgrade-proposals",
             ".vibe-review-pending", ".session-state",
         }

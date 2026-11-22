@@ -240,6 +240,9 @@ def collect_gate_findings(
 
     # -- in-progress path --------------------------------------------------
     if new_status == "in-progress":
+        findings.extend(
+            _goal_membership_findings(project_root, spec_name, metadata_fields)
+        )
         if any(spec_name in cycle for cycle in dependency_cycles(project_root)):
             findings.append(GateFinding(
                 "dependency-cycle",
@@ -2104,6 +2107,103 @@ def _artifact_ref_satisfied(project_root: str, spec_name: str, commit_hash: str)
         return merged.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+# --- goal membership (feat-goal-anchor) ------------------------------------
+# Opt-in per project: only projects that own `.agents/goals/` declare goals.
+# A goal file carries membership + a one-line objective — never per-spec
+# status, which stays in each spec's own `> 状态:` header (single source).
+
+GOAL_SINGLE = "单 spec"
+
+
+def _goal_root(project_root: str):
+    from pathlib import Path as _Path
+
+    return _Path(project_root) / ".agents" / "goals"
+
+
+def _goal_file(project_root: str, goal_id: str):
+    """Return (path, archived) for a goal id, or (None, False).
+
+    Archived goals live in `goals/archive/`. A goal whose header already says
+    `> 状态: archived` but was not moved yet is also treated as archived —
+    otherwise the archived branch would be unreachable (report r2-B3).
+    """
+    root = _goal_root(project_root)
+    archived = root / "archive" / f"{goal_id}.md"
+    if archived.is_file():
+        return archived, True
+    active = root / f"{goal_id}.md"
+    if not active.is_file():
+        return None, False
+    try:
+        head = active.read_text(encoding="utf-8", errors="ignore")[:2000]
+    except OSError:
+        return active, False
+    import re as _re
+
+    m = _re.search(r"^>\s*状态:\s*(\S+)", head, _re.MULTILINE)
+    return active, bool(m and m.group(1) == "archived")
+
+
+def _goal_members(path) -> list[str]:
+    """Members listed under `## 规格集合` (one `- <spec-name>` per line)."""
+    import re as _re
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
+    section = _re.search(
+        r"^##\s+规格集合[^\n]*\n([\s\S]*?)(?=^##\s|\Z)", text, _re.MULTILINE
+    )
+    body = section.group(1) if section else ""
+    return _re.findall(r"^-\s*([A-Za-z0-9_.\-]+)\s*$", body, _re.MULTILINE)
+
+
+def _goal_membership_findings(
+    project_root: str, spec_name: str, metadata_fields: dict
+) -> list["GateFinding"]:
+    root = _goal_root(project_root)
+    if not root.is_dir():
+        return []          # opt-in gate: project has not adopted goals
+    owner = (metadata_fields.get("goal_owner") or "").strip()
+    if not owner:
+        return [GateFinding(
+            "goal-owner-missing",
+            "缺少目标归属声明（项目已启用 .agents/goals/）",
+            "   修法（二选一，加到 spec 头部）：\n"
+            f"     > 目标归属: <goal-id>      ← 属于某个多 spec 目标\n"
+            f"     > 目标归属: {GOAL_SINGLE}       ← 只有它一个",
+        )]
+    if owner == GOAL_SINGLE or owner.startswith("单"):
+        return []
+    path, archived = _goal_file(project_root, owner)
+    if path is None:
+        return [GateFinding(
+            "goal-missing",
+            f"目标归属指向不存在的 goal: {owner}",
+            f"   修法：创建 .agents/goals/{owner}.md（模板 templates/goal.md），\n"
+            f"   或把 spec 头部改成 `> 目标归属: {GOAL_SINGLE}`",
+        )]
+    if archived:
+        return [GateFinding(
+            "goal-archived",
+            f"目标归属指向已归档的 goal: {owner}",
+            f"   两条出路：\n"
+            f"     ① 目标复活 → git mv .agents/goals/archive/{owner}.md .agents/goals/ 并把状态改回 active\n"
+            f"     ② 本 spec 不属于它 → 改 `> 目标归属: {GOAL_SINGLE}` 或指向其它 goal",
+        )]
+    members = _goal_members(path)
+    if spec_name not in members:
+        return [GateFinding(
+            "goal-member-missing",
+            f"{spec_name} 声明归属 {owner}，但该 goal 的「规格集合」里没有它",
+            f"   修法：往 .agents/goals/{owner}.md 的「## 规格集合」追加一行：\n"
+            f"     - {spec_name}",
+        )]
+    return []   # bidirectional OK
 
 
 def _dependencies_done(project_root: str, dependencies: list[str]) -> bool:
