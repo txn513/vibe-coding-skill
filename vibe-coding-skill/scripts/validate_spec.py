@@ -18,7 +18,7 @@ import os
 import re
 import sys
 
-from common import validate_artifact_name
+from common import parse_spec_type, validate_artifact_name
 
 
 # Patterns that indicate a field is still a placeholder
@@ -343,8 +343,8 @@ def validate_spec(spec_path: str) -> dict:
             })
 
     # R51e: type=bug spec must have Fix Scope section (20260714o)
-    spec_type_match = re.search(r">\s*(?:类型|Type):\s*(\S+)", content)
-    if spec_type_match and spec_type_match.group(1) == "bug":
+    # 单一解析入口（2026-11-23）—— 旧写法无行首锚点，与 workflow_state 口径不一致
+    if parse_spec_type(content) == "bug":
         if "## 修复范围" not in content and "## Fix Scope" not in content:
             issues.append({
                 "severity": "error",
@@ -388,7 +388,9 @@ def validate_spec(spec_path: str) -> dict:
     # only (info — non-blocking, `ready` ignores info): not every project
     # runs an evergreen-doc convention, and a hard gate belongs in
     # project extensions that can check file existence at write time.
-    if spec_type_match and spec_type_match.group(1) == "feature":
+    # ⚠️ 只有**显式声明** `> 类型: feature` 才触发；
+    #   没写类型行（parse_spec_type 返回 ""）时**不触发**（与旧判据同）。
+    if parse_spec_type(content) == "feature":
         if not re.search(r"^##\s*知识产物\s*$", content, re.MULTILINE):
             issues.append({
                 "severity": "info",

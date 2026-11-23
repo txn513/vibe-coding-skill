@@ -7,7 +7,12 @@ import json
 import shlex
 from pathlib import Path
 
-from common import atomic_write_json
+from common import (
+    DEFAULT_SPEC_TYPE,
+    atomic_write_json,
+    parse_spec_risk,
+    parse_spec_type,
+)
 
 SCHEMA_VERSION = 11
 
@@ -271,12 +276,18 @@ def spec_metadata(content: str) -> dict:
         ).strip()
         dependencies.append(item)
     return {
-        "risk": field("风险", "medium"),
+        # 风险/类型走**单一解析入口**（2026-11-23）—— 不再各自写正则。
+        # 旧口径：`field()` 用 `(\S+)` 捕获，括号注释没被剥离 →
+        #   `> 风险: low（CSS 修复）` 实测得到 `low（CSS` → risk_profile() 落默认 medium
+        #   → low spec 被当 medium 走独立评审门禁。
+        # 读不到风险行 → 落默认 medium（与旧 `field("风险", "medium")` 一致）
+        "risk": parse_spec_risk(content) or "medium",
+        # 无类型行 → 落默认 feature（与旧 `field("类型", "feature")` 语义一致）
+        "spec_type": parse_spec_type(content) or DEFAULT_SPEC_TYPE,
         "risk_confirmation": field("风险确认", "confirmed"),
         "owner": field("负责人", ""),
         "dependencies": dependencies,
         "release": field("发布组", ""),
-        "spec_type": field("类型", "feature"),
         "regression_from": field("回归来源", ""),
         # Whole-line: legal values include a space ("单 spec").
         "goal_owner": rest_of_line("目标归属", ""),

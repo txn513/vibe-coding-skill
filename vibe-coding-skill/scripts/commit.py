@@ -32,7 +32,7 @@ import subprocess
 import sys
 import code_pattern_gate
 
-from common import spec_is_terminal, strip_html_comments
+from common import parse_spec_type, spec_is_terminal, strip_html_comments
 from workflow_state import (
     SCHEMA_VERSION,
     configured_commands,
@@ -2887,8 +2887,8 @@ def _spec_type(project_root: str, spec_name: str) -> str:
     try:
         with open(spec_path, encoding="utf-8") as handle:
             text = handle.read()
-        m = re.search(r">\s*类型:\s*(\S+)", text)
-        return m.group(1).strip().lower() if m else ""
+        # 单一解析入口（2026-11-23）—— 旧写法无行首锚点，与 workflow_state 口径不一致
+        return parse_spec_type(text)
     except OSError:
         return ""
 

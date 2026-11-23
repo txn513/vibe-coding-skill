@@ -11,7 +11,7 @@ import os
 import re
 from datetime import datetime, timezone
 
-from common import atomic_write, backup_file, validate_artifact_name
+from common import atomic_write, backup_file, parse_spec_type, validate_artifact_name
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(SCRIPT_DIR)
@@ -182,9 +182,11 @@ def _extract_intent(content: str) -> str:
 
 def _detect_spec_type(content: str, name: str) -> str:
     """Detect whether a spec is a feature, bug, or refactor."""
-    explicit = re.search(r"^>\s*类型:\s*(feature|bug|refactor)\s*$", content, re.MULTILINE)
-    if explicit:
-        return explicit.group(1)
+    # 单一解析入口（2026-11-23）—— 旧写法只认 3 个词且要求行尾无其它内容，
+    # `> 类型: fix` / `> 类型: bug（说明）` 都会漏判。
+    explicit = parse_spec_type(content)
+    if explicit in ("feature", "bug", "refactor"):
+        return explicit
     if "修复" in content and "复现步骤" in content:
         return "bug"
     if "重构" in content and "重构目标" in content:

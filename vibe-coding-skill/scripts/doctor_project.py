@@ -14,11 +14,12 @@ from common import (
     RULE_STATUSES,
     assess_context_freshness,
     candidate_terminal_status_search,
+    check_skill_version_drift,
+    parse_spec_type,
     project_context_digest,
     project_rule_status,
     spec_digest,
     spec_is_terminal,
-    check_skill_version_drift,
 )
 from policy_sources import (
     confirmation_draft_file,
@@ -936,8 +937,8 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
                 )
             # Rule 51: type=bug specs must declare a Fix Scope section.
             # Advisory only — pre-51 specs are grandfathered.
-            spec_type_match = re.search(r">\s*类型:\s*(\S+)", content)
-            if spec_type_match and spec_type_match.group(1) == "bug":
+            # 单一解析入口（2026-11-23）—— 旧写法无行首锚点，与 workflow_state 口径不一致
+            if parse_spec_type(content) == "bug":
                 if "## 修复范围" not in content and "## Fix Scope" not in content:
                     warnings.append(
                         f"{name}: type=bug spec missing '## 修复范围 (Fix Scope)' section (Rule 51) — "

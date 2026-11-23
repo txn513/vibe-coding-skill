@@ -20,6 +20,7 @@ from common import (
     atomic_write,
     command_digest,
     git_snapshot,
+    parse_spec_risk,
     project_context_digest,
     project_rule_status,
     review_provenance_status,
@@ -1510,8 +1511,9 @@ def _check_risk_required_rules(project_root: str, spec_content: str) -> list[str
     files and unreadable rule stems are surfaced as blocking messages
     rather than silently passed.
     """
-    risk_match = re.search(r"^>\s*风险:\s*(\S+)", spec_content, re.MULTILINE)
-    risk = risk_match.group(1).strip().lower() if risk_match else "medium"
+    # 单一解析入口（2026-11-23）—— 旧写法拿到 `medium（真钱` 这类脏值后
+    # 直接 `return []`（放行）→ 风险等级校验被静默跳过。
+    risk = parse_spec_risk(spec_content)
     if risk not in {"low", "medium", "high"}:
         return []
     workflow, _ = ensure_workflow(project_root)

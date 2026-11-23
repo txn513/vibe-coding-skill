@@ -59,6 +59,125 @@ def candidate_terminal_status_search(text: str) -> bool:
 # 273 plans, 261 of them belonging to terminal specs).
 SPEC_TERMINAL_STATUSES = frozenset({"done", "cancelled", "superseded"})
 
+# ── spec 头部字段的单一解析入口（2026-11-23）────────────────────────────
+# 背景：spec 头部的 `> 类型:` 曾有 6 处各自写正则（workflow_state / commit /
+# validate_spec / generate_changelog / doctor_project / advance_checklist），
+# 锚点口径不一致（3 处带行首锚点、3 处不带）→ 同一份 spec 在不同判据里
+# 被解析成不同类型 → `type=bug` 的双向证据闸门（先复现后修复）从未生效。
+# 本段把解析收敛到**一个函数**，调用方一律走它，禁止再各自写正则。
+
+#: 会被当作 bug 的类型词。`fix` / `bugfix` / `defect` / `bug-fix` 是 bug 的
+#: 语义别名 —— 项目侧实际在用（实测 20+ 种类型词），不认它们等于让
+#: 「bug 必须先复现」纪律在绝大多数真实 spec 上失效。
+SPEC_BUG_TYPES = frozenset({"bug", "fix", "bugfix", "bug-fix", "defect"})
+
+#: 类型词表（create_spec.py 的 --type 合法值）。其它词不认 → 落默认。
+SPEC_TYPE_WORDS = frozenset({"feature", "bug", "refactor"})
+
+#: 类型未声明 / 声明了不认识的词时的默认值（fail-safe：走宽的那套证据形态）。
+DEFAULT_SPEC_TYPE = "feature"
+
+
+def _strip_field_annotation(value: str) -> str:
+    """去掉字段值尾部的括号注释。
+
+    `low（CSS 修复）` → `low`；`bug（门禁自检假绿）` → `bug`。
+
+    ⚠️ 2026-11-23 实测修正：旧的 `field()` 用 `(\\S+)` 捕获，**并没有**剥离
+    括号 —— `low（CSS 修复）` 实测得到 `low（CSS`（遇空格就停），而
+    `bug（门禁自检假绿）` 得到整串。两处判据都因此失效：
+    - `risk not in {low,medium,high}` → 直接放行（风险等级校验被跳过）
+    - `risk_profile()` → 查不到 profile → 落默认（low 被当 medium）
+
+    这里改为：先剥掉尾部成对括号注释，再取**首个空白前的 token**。
+    ⚠️ 顺序不能反：`low（CSS 修复）` 若先用 `(\S+)` 取 token 会得到 `low（CSS`
+    （遇空格就断），后面的括号就再也剥不掉了。
+    """
+    text = value.strip()
+    # 反复剥尾部成对括号注释（可能嵌套）：'bug（a（b））' → 'bug'
+    prev = None
+    while prev != text:
+        prev = text
+        text = re.sub(r"[（(][^（()）]*[)）]\s*$", "", text).strip()
+    # 再取首个空白前的 token（'low（CSS 修复）' → 'low（CSS 修复）' → 'low'）
+    return text.split()[0] if text else ""
+
+
+def parse_spec_type(content: str) -> str:
+    """解析 spec 头部的 `> 类型:` → 规范化类型词（feature / bug / refactor）。
+
+    **唯一入口**（2026-11-23）。所有需要 spec 类型的判据必须调它。
+
+    解析口径（与 `templates/spec.md` 模板一致 —— 独立一行、行首锚点）：
+    - `^>\s*(?:类型|Type):\s*(\S+)` + `re.MULTILINE`
+    - 值里的括号注释被剥离（`bug（说明）` → `bug`）
+    - 读不到 → `""`（未声明，调用方自己兜底）；读到不认识的词 → **原样保留**（如 `feat`）
+
+    ⚠️ 为什么坚持**行首锚点**：模板 `templates/spec.md` 生成的就是独立一行；
+    同行写法（`> 风险: medium | 类型: bug`）是人手写时的历史习惯，
+    统一按「读不到 → 默认 feature」处理 = fail-safe（不会因为一行写法
+    把存量 spec 的证据闸门从「宽」收紧到「严」）。
+
+    ⚠️ 为什么 `fix` 归一成 `bug` 而不是另立一套判据：`fix` 的证据规矩必须
+    与 `bug` **完全一致**（双向证据），归一化才能复用同一道闸门。
+    """
+    text = strip_html_comments(content)
+    match = re.search(
+        r"^>\s*(?:类型|Type):\s*(.+?)\s*$", text, re.MULTILINE
+    )
+    if not match:
+        # ⚠️ **没有类型行** ≠ **声明为 feature**。
+        #   旧判据 `if spec_type_match and spec_type_match.group(1) == "feature"`
+        #   在无类型行时**不触发**（`spec_type_match` 为 None → 短路）。
+        #   若这里返回 "feature"，validate_spec 的「type=feature 缺知识产物段」
+        #   会对**所有没写类型的 spec** 误报 —— skill 自己的测试
+        #   test_workflow.py::ValidateSpecAbsoluteSuiteClaimTests 正是这个用例。
+        #   ⇒ 无类型行返回空串（=「未声明」），由调用方决定怎么兜底。
+        return ""
+    token = _strip_field_annotation(match.group(1)).lower()
+    if token in SPEC_TYPE_WORDS:
+        return token
+    if token in SPEC_BUG_TYPES:
+        # bug 别名归一（fix/bugfix/defect/bug-fix → bug）：
+        # 它们的证据规矩必须与 bug **完全一致**（双向证据），
+        # 归一化才能复用同一道闸门，而不是各判据各写一套。
+        return "bug"
+    # ⚠️ 未知词（feat/ui/chore/...）**原样保留**，不落默认：
+    #   - 落默认 feature 会让「`> 类型: feat`」被当成 feature 触发
+    #     「知识产物」段建议（skill 自己的测试 test_workflow.py 断言
+    #     spec_type == "feat"）；
+    #   - 原样保留 = 各判据自己决定要不要认这个词，不越权改写语义。
+    return token
+
+
+def parse_spec_risk(content: str) -> str:
+    """解析 spec 头部的 `> 风险:` → `low` / `medium` / `high`。
+
+    **唯一入口**（2026-11-23）。同 `parse_spec_type` 的锚点与括号剥离口径。
+
+    ⚠️ 为什么必须统一：旧代码有三套口径 ——
+    - `workflow_state.field()`：带行首锚点 + `(\\S+)`（括号未剥离）
+    - `advance_checklist.py`：`>\\s*风险:\\s*(low|medium|high)`（**无锚点** + 枚举）
+    - `set_status.py`：`^>\\s*风险:\\s*(\\S+)`（带锚点，非法值直接放行）
+
+    结果：`> 风险: medium（真钱）` 在三处得到三个不同结果
+    （`medium（真钱` / `medium` / 放行），`> 风险: low（xxx）` 更糟 ——
+    三处全落 **medium**，low spec 被当 medium 走独立评审门禁。
+    """
+    text = strip_html_comments(content)
+    match = re.search(r"^>\s*风险:\s*(.+?)\s*$", text, re.MULTILINE)
+    if not match:
+        return ""
+    token = _strip_field_annotation(match.group(1)).lower()
+    if token in {"low", "medium", "high"}:
+        return token
+    # ⚠️ 不认识的词**原样保留**，不落 medium：
+    #   `medium-high` / `low-medium` 是 skill 承认的 **legacy alias**
+    #   （doctor_project.RISK_ALIASES）—— doctor 靠「拿到原值」才能报
+    #   「legacy alias, 建议归一」这条 advisory。
+    #   若这里落 medium，alias 信息就丢了（doctor 会误判成 unknown risk）。
+    return token
+
 
 def normalize_spec_status(raw: str) -> str:
     """Normalize a raw `> 状态:` token to its canonical lifecycle state.

@@ -1,4 +1,6 @@
 from __future__ import annotations
+
+from common import parse_spec_risk
 """Pre-advance action checklist for `vibe advance`.
 
 Before `vibe advance` runs the hard gate (per-spec risk profile + spec
@@ -359,8 +361,9 @@ def plan_eval_required(
     plan_content: str,
 ) -> bool:
     """Rule 71: high/medium-risk plans need approved independent eval."""
-    risk_match = re.search(r">\s*风险:\s*(low|medium|high)", spec_content)
-    risk = risk_match.group(1) if risk_match else "medium"
+    # 单一解析入口（2026-11-23）—— 旧写法无行首锚点 + 只认枚举值，
+    # `> 风险: low（CSS 修复）` 匹配不到 → 落默认 medium（low 被当 medium）。
+    risk = parse_spec_risk(spec_content)
     if risk == "low":
         return False
     return not plan_eval_approved(project_root, spec_name, plan_content)
