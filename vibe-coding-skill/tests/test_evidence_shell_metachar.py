@@ -128,7 +128,25 @@ class VibeSubcommandRejectionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         combined = result.stdout + result.stderr
         self.assertIn("shell 复合命令", combined)
-        self.assertIn("bash -c", combined)
+
+    def test_bash_c_compound_allowed_on_main_entry(self) -> None:
+        """🔴 2026-11-25 回归：官方**推荐**的写法必须放行。
+
+        第一版修复用 `shlex.split(" ".join(args.exec_command))` → 把
+        `bash -c "cd backend && ..."` 的引号剥掉 → 裸 `&&` → **把推荐写法也拦了**。
+        正确：先看原始 token（REMAINDER 保留引号），干净就用它。
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run([
+                "evidence", tmp, "demo", "verify", "passed", "7 passed",
+                "--no-configured",
+                "--command", "bash", "-c", "echo hello",
+            ])
+        combined = result.stdout + result.stderr
+        self.assertNotIn(
+            "shell 复合命令", combined,
+            "bash -c 形式是官方推荐写法，不应被拦（回归：第一版修复把它误拦了）",
+        )
 
     def test_bash_c_allowed_on_main_entry(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
