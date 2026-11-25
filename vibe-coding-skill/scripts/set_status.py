@@ -397,6 +397,20 @@ def collect_gate_findings(
                         "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md"
                         + ("\n  " + mismatch_hint.lstrip("；") if mismatch_hint else ""),
                     ))
+                # Rule R-D-88 —— plan 的技术断言必须标 M/S/U。
+                # 只查「有没有这一段」而不是查「每条有没有标」：
+                #   「技术断言」无法机械识别，逐条硬判只会逼出假标记（变形式门禁）。
+                # 因此本项是 advisory；真正的执行点是 plan 评估：
+                #   U 级断言无验证计划 = blocking（Rule R-D-88 第 2 款）。
+                if "证据等级" not in plan_content:
+                    findings.append(GateFinding(
+                        "plan-claim-grades-missing",
+                        "plan 缺「技术断言与证据等级」段 (Rule R-D-88)",
+                        "   给每条技术断言标 M(实测) / S(源码) / U(未验证)；\n"
+                        "   U 级必须写「未实测」+ 验证命令，且评估时视为 blocking。\n"
+                        "   这一段由 templates/plan.md 提供 —— 用旧模板生成的 plan 需手工补。",
+                        blocking=False,
+                    ))
         if not _identity_matches(workflow, "builder", actor, role):
             findings.append(GateFinding(
                 "builder-identity",
