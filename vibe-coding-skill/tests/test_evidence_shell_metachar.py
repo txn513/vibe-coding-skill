@@ -97,5 +97,49 @@ class CliRejectionTests(unittest.TestCase):
         self.assertNotIn("shell 复合命令", combined)
 
 
+class VibeSubcommandRejectionTests(unittest.TestCase):
+    """2026-11-25: 守卫原本只装在 record_evidence.py 的**独立 CLI main** 里，
+    `vibe evidence` 子命令（**主入口**）完全绕过 → 真实事故：
+
+        vibe evidence . <spec> verify failed "旧代码 6 条全红" \
+          --command "git worktree add X && cd backend && pytest"
+
+    `&&` 变成 `git worktree add` 的普通参数 → git 打用法提示、exit 129、
+    零业务输出 —— 却写成了「6 条全红」的证词（假绿）。
+
+    这组用例锁的是**主入口**也必须拒（R-D-160：机制存在 ≠ 主路径调用）。
+    """
+
+    VIBE = SCRIPTS / "vibe.py"
+
+    def _run(self, argv: list[str]) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, str(self.VIBE), *argv],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_bare_and_rejected_on_main_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run([
+                "evidence", tmp, "demo", "verify", "passed", "7 passed",
+                "--no-configured",
+                "--command", "git status && echo done",
+            ])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        combined = result.stdout + result.stderr
+        self.assertIn("shell 复合命令", combined)
+        self.assertIn("bash -c", combined)
+
+    def test_bash_c_allowed_on_main_entry(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run([
+                "evidence", tmp, "demo", "verify", "passed", "7 passed",
+                "--no-configured",
+                "--command", "bash", "-c", "true",
+            ])
+        combined = result.stdout + result.stderr
+        self.assertNotIn("shell 复合命令", combined)
+
+
 if __name__ == "__main__":
     unittest.main()

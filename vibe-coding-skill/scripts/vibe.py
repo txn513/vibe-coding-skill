@@ -1210,7 +1210,26 @@ def main() -> None:
         # unquoted argv, joining then splitting is a no-op.
         exec_command = None
         if args.exec_command:
-            exec_command = shlex.split(" ".join(args.exec_command))
+            _raw = " ".join(args.exec_command)
+            # 🔴 2026-11-25: 与 record_evidence.py 的独立 CLI 入口**同源**。
+            #   该守卫原本只写在 record_evidence 的 `__main__` 里 → 走 `vibe evidence` 子命令
+            #   **完全绕过**（R-D-160：机制存在 ≠ 主路径调用）。
+            #   真实事故：--command "git worktree add X && cd backend && pytest" 被 shlex 拆成
+            #   含裸 `&&` 的 argv → git 报用法错误（exit 129）零业务输出 → 却写成
+            #   「旧代码 6 条全红」的证词（假绿）。
+            _meta = record_evidence.shell_metachar_tokens(shlex.split(_raw))
+            if _meta:
+                parser.error(
+                    "--command 不接受 shell 复合命令（检测到裸 token: "
+                    + ", ".join(_meta)
+                    + "）\n"
+                    "  原因: argv 不经 shell 解释，`&&` 会被当成普通参数传给前一个可执行文件\n"
+                    "        → 可能零输出但 Exit 0，形成假绿\n"
+                    "  正确做法（任选其一）:\n"
+                    "    --command bash -c 'cd backend && pytest -q'\n"
+                    "    --command bash scripts/xxx_evidence.sh   # 多命令一律写脚本"
+                )
+            exec_command = shlex.split(_raw)
         # 2026-08-05: auto-infer --configured when the project has commands.
         if not args.configured and not getattr(args, "no_configured", False):
             _auto_wf, _ = workflow_state.ensure_workflow(root)

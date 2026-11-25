@@ -155,6 +155,80 @@ def _record_gate_rejection(
         pass
 
 
+def _evidence_older_than_code(project_root: str, spec_name: str) -> str | None:
+    """``released``/``done`` 前：evidence 的 mtime 必须晚于该 spec 最后一次**代码** commit。
+
+    为什么需要（2026-11-25 真实事故，``fix-time-utc-residual-writes``）：
+      evidence 录于 11:25，之后又落了 3 个 commit（11:32 / 11:46 / 12:07）却没重录 →
+      独立评审 r3-B1 用 ``stat`` 一眼看穿「证据证的不是交付物」，
+      并列出 AC13 段还是上一版的旧期望（2 passed，而实际交付是 29 例 / 13/13）。
+      ``advance_checklist`` 的 13 条 ``_check_*`` **全是 advisory**（print 后不阻断）→ 挡不住。
+
+    排除 ``.agents/``（关键）：治理资产（spec/review/retro/evidence）提交不改交付物。
+      本次真实提交序列：代码 c1a45edc1(12:01) → evidence(12:08) → docs(12:21)。
+      若把 docs 也算 → evidence(12:08) < commit(12:21) → **误拦正确做法**。
+
+    fail-open（只在能确认「有更新的代码 commit」时才报）：
+      · 无 ``Vibe-Commit`` 匹配 → 不查（旧 spec / 手写 commit 不能一上就红）
+      · git 不可用 / 超时 / 非仓库 → 不查（门禁不能自己制造故障）
+      · 无 evidence 目录 → 不查（上游 evidence-phase 检查会管）
+    """
+    import subprocess
+
+    ev_dir = os.path.join(project_root, ".agents", "evidence", spec_name)
+    if not os.path.isdir(ev_dir):
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                "git", "-C", project_root, "log", "-1", "--format=%ct",
+                "--grep", f"Vibe-Commit:.*{spec_name}",
+                "--", ".", ":(exclude).agents",
+            ],
+            capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    try:
+        code_ts = int(proc.stdout.strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return None
+
+    stale: list[tuple[str, float]] = []
+    try:
+        names = sorted(os.listdir(ev_dir))
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        try:
+            mtime = os.path.getmtime(os.path.join(ev_dir, name))
+        except OSError:
+            continue
+        if mtime < code_ts:
+            stale.append((name, mtime))
+    if not stale:
+        return None
+
+    lines = []
+    for name, mtime in stale:
+        lines.append(
+            f"   - .agents/evidence/{spec_name}/{name}: 录于 "
+            f"{datetime.fromtimestamp(mtime, timezone.utc):%Y-%m-%d %H:%M} UTC，"
+            f"但代码 commit 到 "
+            f"{datetime.fromtimestamp(code_ts, timezone.utc):%Y-%m-%d %H:%M} UTC"
+        )
+    lines.append(
+        "   💡 顺序必须是「代码全部提交 → spec 定稿 → **最后一次性**录全部 evidence」。\n"
+        "      修法: `vibe evidence <root> <spec> verify passed ... --force-overwrite`\n"
+        "      （只重录早于代码的那几个文件即可）"
+    )
+    return "\n".join(lines)
+
+
 def collect_gate_findings(
     project_root: str,
     spec_name: str,
@@ -530,6 +604,15 @@ def collect_gate_findings(
                         f"   - {item}\n" for item in invalid_out_of_scope[:5]
                     )
                     + "   使用 [included]、[follow-up: spec-id] 或 [abandoned]",
+                ))
+            # 2026-11-25（fix-time-utc-residual-writes r3-B1）—— evidence 必须晚于代码。
+            #   advance_checklist 的 13 条 _check_* 全是 advisory，挡不住，故落到硬门禁。
+            _stale_ev = _evidence_older_than_code(project_root, spec_name)
+            if _stale_ev:
+                findings.append(GateFinding(
+                    "evidence-older-than-code",
+                    "evidence 早于代码 commit —— 它证的不是当前交付物",
+                    _stale_ev,
                 ))
             if profile.get("require_observe", False) and not _has_current_evidence(
                 project_root, spec_name, content, "observe", profile, workflow
