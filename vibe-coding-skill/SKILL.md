@@ -1939,6 +1939,42 @@ Answer it by mutation, not by reading.
 protection and record the red output. If the mutation cannot be expressed, the guard is
 protecting something else.
 
+### 89d. A mutation that stays green may be blocked by the *environment*, not by a weak assertion
+
+A mutation probe only proves something when the mutated code **would actually fail in the
+environment it runs in**. If the defect is environment-dependent — wall-clock time, timezone,
+locale, platform, filesystem ordering, random seed, data state — then running the mutation in an
+environment where the defect does not manifest yields **green**, which looks identical to
+"the assertion has no teeth".
+
+Real case (2026-11-25): a guard asserted a date-window invariant that fails only when **local
+time >= 16:00**. The mutation was run at 07:44 (the process had crossed midnight relative to UTC)
+-> **1 passed** -> the author concluded "the assertion is toothless" and nearly "fixed" a correct
+test. Re-running with a **frozen clock** across five times of day showed the old algorithm fails
+3/5 and the new one passes 5/5.
+
+**The trap is self-referential**: the defect under repair *was* the time dependence, so validating
+the fix with "the current time" is validating a clock bug with the clock.
+
+**Rule**:
+
+1. Before writing a mutation, write down **what environmental condition makes the defect manifest**
+   (time of day / timezone / locale / OS / ordering / seed / row count).
+2. If it depends on one, **pin it** in the probe (frozen clock, explicit `TZ` **and** any
+   application-level timezone variable — see 89b, explicit locale, sorted inputs, fixed seed).
+3. **Diagnostic**: run the same mutation under **two extreme values** of that factor. If one goes
+   red and the other stays green, the factor is load-bearing and must be pinned — that is proof,
+   not a guess.
+4. When a mutation stays green, check in this order before blaming the assertion:
+   (a) did the mutation actually land (grep the mutated anchor in the temp copy)?
+   (b) does the environment satisfy the trigger condition?
+   (c) only then: is the assertion weak?
+
+**Cheap enforcement**: every probe that mutates time/tz/locale-sensitive code MUST set an explicit
+value for that factor (a probe that inherits the ambient clock is not a probe).
+Corollary: record the environment in the evidence, otherwise a red is not reproducible either.
+
+
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
 
