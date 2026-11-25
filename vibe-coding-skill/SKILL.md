@@ -1885,6 +1885,63 @@ Source: 2026-11-25 `feat-checkin-local-day-boundary` + `fix-time-utc-residual-wr
 retro — 25 blocking findings, zero business-logic errors, all four categories traceable
 to unverified claims.
 
+## Rule R-D-89: Three Checks for Test Validity (skip rate / env factor / mock target)
+
+A passing test proves nothing until you have confirmed the test was actually **exercising the
+thing it claims to guard**. Three real failures from 2026-11-25, all found by independent review
+or by machine gates, none by "the suite is green":
+
+### 89a. A `skip` on a core assertion means the protection is zero for that run
+
+A test written as "pick a fixed scenario; if the scenario is not constructible, `pytest.skip`"
+silently stops guarding whenever the scenario is absent. Field data: an AC test hardcoded a
+`+14` timezone against an `+8` server — both share a calendar date for **18 of 24 hours**, so the
+test skipped **75% of the time**. It was the *only* test covering that AC, so for 18h a day CI
+had **zero** ability to catch the regression. The author never noticed because all verifications
+happened to run inside the 6-hour window where it did execute.
+
+**Rule**: a core-AC test MUST NOT use `skip` as a fallback. Either construct the scenario
+deterministically (pick from a candidate list until one satisfies the precondition — measured
+union covered 24/24 hours), or `fail` loudly (environment is broken, not "not applicable").
+If a test legitimately skips, record the skip rate as part of the evidence.
+
+### 89b. Setting an environment factor proves nothing until you confirm the code reads it
+
+A verification said "green under both `TZ=UTC` and `TZ=Asia/Shanghai`". The code under test read
+`ADMIN_TIMEZONE`, and `TZ` never affects it — so the second run was a **no-op**. The same suite
+also had an autouse fixture pinning `ADMIN_TIMEZONE`, which made `ADMIN_TIMEZONE=...` equally
+inert.
+
+**Rule**: before claiming an environment factor is covered, set it to two extreme values and
+**observe that the behaviour changes** (or that a deliberately wrong implementation turns red).
+Three states must be distinguished: (a) code reads it, (b) test pins it, (c) nothing reads it —
+in (b) and (c) varying it externally is theatre. A factor is only "verified" when you can name
+the path that consumes it.
+
+### 89c. A mock that replaces the function under test turns the guard into a ghost
+
+A guard test monkeypatched the whole function under test to raise, then asserted the caller
+survived. Because the real function body never ran, its `try/except` was never exercised —
+so if someone had removed the exception handling, the test would still pass. This is the same
+family as "the test constructs its own expected state", but harder to see: the assertion is
+correct, the mock is "reasonable", and only the *coverage* is imaginary.
+
+**Rule**: mock the **dependencies the function calls**, never the function whose behaviour the
+assertion is about. To exercise error handling, make an inner dependency fail — then the real
+`try/except` runs. Corollary: if you cannot make the guard go red by mutating the code it
+claims to protect, you have not written a guard yet.
+
+**Why one rule**: all three are the same mistake — *trusting green*. The remedy is also one
+question: **"if I break the thing this test claims to protect, does it actually turn red?"**
+Answer it by mutation, not by reading.
+
+**Cheap enforcement for 89c**: for every new guard test, run one mutation that removes the
+protection and record the red output. If the mutation cannot be expressed, the guard is
+protecting something else.
+
+Source: 2026-11-25 three independent reviews —
+`feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
+
 ## State Model
 
 Normal states are:
