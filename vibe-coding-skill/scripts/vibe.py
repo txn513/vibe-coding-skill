@@ -1218,17 +1218,31 @@ def main() -> None:
             #   含裸 `&&` 的 argv → git 报用法错误（exit 129）零业务输出 → 却写成
             #   「旧代码 6 条全红」的证词（假绿）。
             #
-            # 🔴🔴 2026-11-25 **修自己的 bug**：原先对 `args.exec_command`（REMAINDER，保留引号）
-            #   又做了一次 `shlex.split` → 把 `bash -c "cd x && y"` 的引号剥掉 → 裸 `&&`
-            #   → **把官方推荐的正确写法也拦了**（实测：`--command bash -c 'cd backend && ...'`
-            #   被拒）。正确做法：**先看原始 token**，只有原始 token 里没有裸 metachar
-            #   才继续；若原始 token 干净（如 `bash`, `-c`, `cd x && y`）→ 直接用原始 token，
-            #   不再 split。
-            _meta = record_evidence.shell_metachar_tokens(args.exec_command)
+            # 🔴🔴 2026-11-25 **修自己的 bug**（连修两次才对）：
+            #   ① 第一版：对 REMAINDER token 又做 `shlex.split` → 剥掉 `bash -c "..."` 的引号
+            #      → 裸 `&&` → **把官方推荐写法也拦了**。
+            #   ② 第二版：虽然先查了原始 token，但后面又算了一次 `_split` 的 metachar
+            #      → 同样的坑（`_split != list(tokens)` 恒为真）→ 仍然被拦。
+            #   正确逻辑只有一条：**裸 metachar 只可能出现在「原始 token」里** ——
+            #     `bash -c "a && b"` 的 `&&` 在第 3 个 token **内部**，不是裸 token。
+            #   唯一需要 split 的情况：**单个 token 且含空格**（`--command "sh /tmp/x.sh"`，
+            #     2026-11-16 契约 `test_evidence_command_accepts_quoted_string`）。
+            #   检查口径：**原始 token**（REMAINDER 保留引号）→ `bash -c 'a && b'` 放行。
+            #   执行口径：**多 token → 保留原结构**（`bash -c 'a && b'` 的第三个 token
+            #     必须完整，否则 `bash -c` 收到的是散掉的 argv）；
+            #   **单 token 含空格 → split**（2026-11-16 契约：quoted string 要变 argv）。
+            #   digest 用同口径（`command_digest(argv)` 是对账键，两处必须同源）。
+            _tok = list(args.exec_command)
+            _exec_argv = (
+                shlex.split(_tok[0])
+                if len(_tok) == 1 and (" " in _tok[0] or "\t" in _tok[0])
+                else _tok
+            )
+            _meta = record_evidence.shell_metachar_tokens(_tok)
             if not _meta:
-                # 原始 token 干净 → 保留它（`bash -c 'a && b'` 的 metachar 在第 3 个 token 里）
-                _split = shlex.split(_raw)
-                _meta = record_evidence.shell_metachar_tokens(_split) if _split != list(args.exec_command) else []
+                # 原始 token 干净但 split 后出现裸 metachar（如 `--command "a && b"`）
+                # → 拦（这才是真事故形态）
+                _meta = record_evidence.shell_metachar_tokens(_exec_argv)
             if _meta:
                 parser.error(
                     "--command 不接受 shell 复合命令（检测到裸 token: "
@@ -1240,15 +1254,12 @@ def main() -> None:
                     "    --command bash -c 'cd backend && pytest -q'\n"
                     "    --command bash scripts/xxx_evidence.sh   # 多命令一律写脚本"
                 )
-            # 执行用：**优先保留原始 token 结构**（`bash -c 'a && b'` 的第三个 token 必须完整），
-            # 但当原始只有**一个** token 且它**含空格**时（如 `--command "sh /tmp/x.sh"`）
-            # → 必须 split（否则整个字符串被当成可执行文件名 → FileNotFoundError）。
-            #   （这是 2026-11-16 就有的契约：`test_evidence_command_accepts_quoted_string`）
-            _tok = list(args.exec_command)
-            if len(_tok) == 1 and (" " in _tok[0] or "\t" in _tok[0]):
-                exec_command = shlex.split(_tok[0])
-            else:
-                exec_command = _tok
+            # 🔴 2026-11-25 **digest 口径必须不变**：`command_digest(argv)` 是
+            #   advance 门禁与 evidence 的对账键（`set_status.py:1715/1875`）→
+            #   argv 形态变了 → digest 变 → 「evidence 存在但 digest 不匹配」。
+            #   → 单 token 含空格的形态**仍按 shlex.split 结果**（与 2026-11-16 契约一致）。
+            #   → 多 token 形态**保留原结构**（`bash -c 'a && b'` 的第三个 token 必须完整）。
+            exec_command = _exec_argv
         # 2026-08-05: auto-infer --configured when the project has commands.
         if not args.configured and not getattr(args, "no_configured", False):
             _auto_wf, _ = workflow_state.ensure_workflow(root)
