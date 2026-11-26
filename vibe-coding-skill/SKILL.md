@@ -1974,6 +1974,42 @@ the fix with "the current time" is validating a clock bug with the clock.
 value for that factor (a probe that inherits the ambient clock is not a probe).
 Corollary: record the environment in the evidence, otherwise a red is not reproducible either.
 
+### 89e. A mutation probe needs four scaffold gates — without them "red" is unattributable
+
+A probe reports "criterion has teeth" when the mutated code turns red. That inference is only valid
+if the probe actually **ran the right thing in the right way**. Four gates, any one missing makes
+the whole batch meaningless:
+
+| # | Gate | Typical failure |
+|---|---|---|
+| 1 | Run with the **project interpreter** (its venv / toolchain), not the host default | `sys.executable` / bare `python3` -> missing deps -> **collection error** for the whole batch |
+| 2 | **Copy the test files** into the isolated copy, not only the source | pytest reports `file not found` -> nothing ran |
+| 3 | Judge "red" by **output content** (the expected error text / failing test name), never by exit code alone | `if rc != 0: ok += 1` counts a scaffold failure as "criterion works" |
+| 4 | Assert the target **actually executed** (`collected > 0` / its name appears in the FAILED list) | an empty run is counted as a pass |
+
+Field case (2026-11-25): a verification script claimed **12/12 passed**; independent review proved
+statically that at least one could never fail. All three of gates 1-3 were violated simultaneously
+-> **12/12 were false green**. After fixing: 13/13, each one also asserting the failure reason.
+
+**Correct shape** (distinguish three outcomes, not two):
+
+```python
+if rc != 0 and expect_text in out:
+    ok += 1                                   # criterion fired, and for the right reason
+elif rc == 0:
+    bad.append("criterion has no teeth")      # mutation did not turn anything red
+else:
+    bad.append(f"failed for the wrong reason (wanted {expect_text!r})")
+```
+
+**Self-check**: deliberately make the target test fail once; the probe must report "criterion
+fired", not "wrong reason". If your probe cannot distinguish those two, it cannot distinguish
+"verified" from "broken scaffold".
+
+**Relation to 89d**: 89d is about the *defect's* trigger condition (environment); 89e is about the
+*probe's own* scaffolding. Both produce green output that means nothing.
+
+
 
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
