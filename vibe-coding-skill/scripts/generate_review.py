@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 
@@ -120,6 +121,71 @@ def generate_review(
     return review_file
 
 
+_PER_FILE_LIMIT = 4000
+_TOTAL_LIMIT = 60000
+
+
+def _truncate_diff_by_file(out: str) -> str:
+    """按文件分块截断 diff，保留每块的轮廓而不是砍掉整个尾部。
+
+    2026-11-26: 旧实现是 `out[:15000] + "(truncated)"`，实测 56000 字符的
+    diff 只留 15016 —— reviewer 看不到后面 73% 的变更，而材料包头部的
+    Snapshot 仍是完整的，看起来"材料齐全"。漏审由此发生且无任何信号。
+
+    现在：
+      - 每块（一个文件）超过 _PER_FILE_LIMIT 时保留头 60% + 尾 40%，
+        中间插一行说明省略了多少字符；
+      - 总量超过 _TOTAL_LIMIT 时才裁掉**后面整个文件**，并显式列出
+        被裁掉的文件名（reviewer 知道还要去看哪些文件）；
+      - 末尾永远附一份「文件清单 + 是否被裁剪」的索引。
+    """
+    if len(out) <= _PER_FILE_LIMIT:
+        return out
+
+    # 按 `diff --git` 切块；没有 diff 头（如未跟踪文件清单）就整体算一块
+    chunks = re.split(r"(?m)^(?=diff --git )", out)
+    chunks = [c for c in chunks if c.strip()]
+
+    rendered: list[str] = []
+    cut_files: list[str] = []
+    total = 0
+
+    for chunk in chunks:
+        m = re.search(r"(?m)^diff --git a/(\S+) b/(\S+)", chunk)
+        name = m.group(2) if m else "(非 diff 段)"
+
+        if len(chunk) > _PER_FILE_LIMIT:
+            head_len = int(_PER_FILE_LIMIT * 0.6)
+            tail_len = _PER_FILE_LIMIT - head_len
+            omitted = len(chunk) - head_len - tail_len
+            chunk = (
+                chunk[:head_len]
+                + f"\n... (本文件省略 {omitted} 字符，共 {len(chunk)}；"
+                  f"看全文: git diff HEAD -- {name}) ...\n"
+                + chunk[-tail_len:]
+            )
+
+        if total + len(chunk) > _TOTAL_LIMIT:
+            cut_files.append(name)
+            continue
+
+        rendered.append(chunk)
+        total += len(chunk)
+
+    index = ["", "---", "## diff 索引（本材料包覆盖范围）", ""]
+    index.append(f"共 {len(chunks)} 个文件块；完整渲染 {len(rendered)} 个"
+                 f"{f'，**裁剪 {len(cut_files)} 个**' if cut_files else ''}。")
+    if cut_files:
+        index.append("")
+        index.append("🔴 以下文件**未包含**在本材料包里（reviewer 必须单独看）：")
+        for n in cut_files:
+            index.append(f"  - {n}  （`git diff HEAD -- {n}`）")
+    index.append("")
+    index.append("（单块超过 4000 字符的文件会保留头尾、省略中间，已标注省略字符数。）")
+
+    return "\n\n".join(rendered) + "\n".join(index)
+
+
 def _git_diff(root: str) -> str:
     try:
         inside = subprocess.run(
@@ -176,7 +242,7 @@ def _git_diff(root: str) -> str:
                 + "\n".join(f"- {name}" for name in untracked)
             )
         out = "\n\n".join(parts) or "(无未提交的变更)"
-        return out[:15000] + ("\n... (truncated)" if len(out) > 15000 else "")
+        return _truncate_diff_by_file(out)
     except Exception as e:
         return f"(git diff 失败: {e})"
 

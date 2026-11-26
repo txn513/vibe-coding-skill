@@ -664,6 +664,8 @@ def main() -> None:
                           help="Append new evidence to existing file")
     evidence.add_argument("--force-overwrite", dest="force_overwrite", action="store_true",
                           help="Force overwrite existing evidence file")
+    evidence.add_argument("--check", dest="check_only", action="store_true",
+                          help="只校验现有 evidence 的规格摘要是否匹配当前 spec（不写文件）")
     evidence.epilog = EVIDENCE_EPILOG
     evidence.formatter_class = argparse.RawDescriptionHelpFormatter
 
@@ -1278,6 +1280,10 @@ def main() -> None:
         # user-typed free-form string. Empty list joins to "" (record_evidence
         # raises ValueError when both evidence and command are empty).
         description_text = shlex.join(args.description) if args.description else ""
+        if getattr(args, "check_only", False):
+            raise SystemExit(record_evidence._check_evidence_digest(
+                root, args.spec_name, args.phase, args.purpose,
+            ))
         result = record_evidence.record_evidence(
             root, args.spec_name, args.phase, args.result, description_text,
             args.actor, args.role, exec_command,

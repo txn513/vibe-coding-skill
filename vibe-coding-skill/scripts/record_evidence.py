@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from datetime import datetime, timezone
 
 from common import (
@@ -868,6 +869,81 @@ def _check_evidence_quality(evidence_content: str, spec_name: str) -> None:
         print("<!-- vibe:evidence_quality_advisory -->")
 
 
+def _check_evidence_digest(
+    project_root: str, spec_name: str, phase: str, purpose: str = "standard"
+) -> int:
+    """只校验 evidence 的规格摘要，不写文件（--check 的实现）。
+
+    2026-11-26: 提案 SKILL-PROPOSAL-20261021-EVIDENCE-DIGEST-MISMATCH 的建议 3。
+    没有这个命令时，agent 只能靠"再跑一次 advance"来验证 evidence 录对了没，
+    失败后又要重录 —— 实测有项目重录 4 次仍不匹配（真正原因是录错了 purpose）。
+    """
+    import re as _re
+
+    spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
+    if not os.path.exists(spec_file):
+        print(f"❌ 规格不存在: {spec_file}")
+        return 2
+    with open(spec_file, encoding="utf-8") as fh:
+        spec_content = fh.read()
+    expected = spec_digest(spec_content)
+
+    evidence_name = phase if purpose == "standard" else f"{phase}-{purpose}"
+    evidence_file = os.path.join(
+        project_root, ".agents", "evidence", spec_name, f"{evidence_name}.md"
+    )
+
+    print(f"规格: {spec_name}")
+    print(f"当前 digest: {expected}")
+    print()
+
+    if not os.path.exists(evidence_file):
+        print(f"❌ 证据文件不存在: {os.path.relpath(evidence_file, project_root)}")
+        evidence_dir = os.path.dirname(evidence_file)
+        if os.path.isdir(evidence_dir):
+            siblings = sorted(
+                n for n in os.listdir(evidence_dir)
+                if n.startswith(phase) and n.endswith(".md")
+            )
+            if siblings:
+                print(f"   该 spec 现有的 {phase} 证据: {', '.join(siblings)}")
+                print("   ⚠️ 用途不匹配不会顶替：非 bug spec 需要 standard，"
+                      "reproduction/fix-regression 只对 bug spec 生效")
+        print()
+        print(f"   录证据: vibe evidence {project_root} {spec_name} {phase} "
+              f"<passed|failed> '<说明>'")
+        return 1
+
+    with open(evidence_file, encoding="utf-8") as fh:
+        evidence = fh.read()
+
+    m = _re.search(r"^>.*规格摘要:\s*([0-9a-f]{16})", evidence, _re.MULTILINE)
+    recorded = m.group(1) if m else None
+    print(f"证据里的 digest: {recorded or '（缺失）'}")
+    print()
+
+    ok = True
+    if recorded != expected:
+        print("❌ 规格摘要不匹配")
+        print(f"   当前 spec = {expected}")
+        print(f"   证据     = {recorded or '缺失'}")
+        print()
+        print("   原因通常是 spec 在录证据后被改过（含 Fix Scope / AC 等任何正文）。")
+        print("   修复: 重录这条证据（内容仍有效就直接重录）")
+        print(f"     vibe evidence {project_root} {spec_name} {phase} "
+              f"<passed|failed> '<原说明>'")
+        ok = False
+
+    if f"规格: {spec_name}" not in evidence:
+        print(f"❌ 证据里的 spec 名不是 {spec_name}")
+        ok = False
+
+    if ok:
+        print("✅ 规格摘要匹配，可以 advance")
+        return 0
+    return 1
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Record verification or release evidence")
     parser.add_argument("project_root", help="Project root directory")
@@ -893,6 +969,11 @@ if __name__ == "__main__":
     parser.add_argument("--force-overwrite", action="store_true",
                         help="When the evidence file already exists, overwrite it (mutually exclusive with --append)")
     parser.add_argument("--purpose", choices=sorted(PURPOSES), default="standard")
+    parser.add_argument(
+        "--check", action="store_true",
+        help="只校验现有 evidence 的规格摘要是否匹配当前 spec（不写文件）。"
+             "录完后立刻验，避免 advance 失败才发现。",
+    )
     args = parser.parse_args()
     misplaced = misplaced_vibe_options(args.command)
     if misplaced:
@@ -930,6 +1011,12 @@ if __name__ == "__main__":
             args.configured = True
     if args.append and args.force_overwrite:
         parser.error("--append and --force-overwrite are mutually exclusive")
+    if args.check:
+        sys.exit(_check_evidence_digest(
+            os.path.abspath(args.project_root), args.spec_name,
+            args.phase, args.purpose,
+        ))
+
     record_evidence(
         os.path.abspath(args.project_root),
         args.spec_name,

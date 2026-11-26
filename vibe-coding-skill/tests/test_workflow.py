@@ -16957,6 +16957,18 @@ class UpgradeAgentsTests(unittest.TestCase):
             if index == 1:
                 pieces.append("## 项目自定义：场景触发表\n\n| 场景 | 动作 |\n|---|---|\n| 测试失败 | 先跑 diagnose |")
         existing = "\n\n".join(pieces) + "\n"
+        # 2026-11-26: 真实项目的 AGENTS.md 已经过 `vibe init` 渲染，`{{RULES_INDEX}}`
+        # 早已被替换成实际规则索引。fixture 若保留字面量占位符，描述的是现实中
+        # 不存在的状态（从未 init 却有完整模板段落），会让「渲染占位符」这个
+        # 正确修复变成假红。
+        if "{{RULES_INDEX}}" in existing:
+            import gen_rules_index
+            _skill_md = (
+                Path(__file__).resolve().parent.parent / "SKILL.md"
+            ).read_text(encoding="utf-8")
+            existing = existing.replace(
+                "{{RULES_INDEX}}", gen_rules_index.build_index(_skill_md)
+            )
 
         with tempfile.TemporaryDirectory() as tmp:
             agents_path = Path(tmp) / "AGENTS.md"
