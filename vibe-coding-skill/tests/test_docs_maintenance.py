@@ -1,4 +1,4 @@
-"""Tests for R-D-87 docs maintenance features.
+"""Tests for Skill-R-D-87 docs maintenance features.
 
 Covers:
 - scripts/docs_init.py: skeleton generation + idempotency
@@ -179,7 +179,7 @@ class CheatsheetDispatchTests(unittest.TestCase):
         self.assertIn("Bootstrap", out)
         self.assertIn("Housekeeping", out)
         self.assertIn("vibe docs-init", out)
-        self.assertIn("R-D-87", out)
+        self.assertIn("Skill-R-D-87", out)
 
     def test_cheatsheet_filter_narrows_output(self) -> None:
         full = io.StringIO()

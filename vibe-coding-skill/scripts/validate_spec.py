@@ -68,7 +68,7 @@ CRITICAL_SECTIONS = [
     ("涉及范围", ["涉及范围", "Scope"]),
 ]
 
-# R-D-87 rollout date: specs created on/after this date must explicitly
+# Skill-R-D-87 rollout date: specs created on/after this date must explicitly
 # answer the truth-source impact question. Older specs are left untouched to
 # avoid turning historical governance debt into a spec-ready blocker.
 TRUTH_SOURCE_ROLLOUT_DATE = "2026-10-15"
@@ -164,7 +164,7 @@ def validate_spec(spec_path: str) -> dict:
         if not truth_body:
             issues.append({
                 "severity": "warning",
-                "msg": "R-D-87: 缺少 '## 真相源影响清单 (Truth-Source Impact)'；"
+                "msg": "Skill-R-D-87: 缺少 '## 真相源影响清单 (Truth-Source Impact)'；"
                        "若本 spec 不改变政策/判定/链路语义，也需保留该段并写 "
                        "'N/A: <原因>'，不能省略。",
             })
@@ -183,7 +183,7 @@ def validate_spec(spec_path: str) -> dict:
             if not explicit_na and (placeholder or not has_conclusion):
                 issues.append({
                     "severity": "warning",
-                    "msg": "R-D-87: 真相源影响清单仍含模板占位符或未逐项标注 "
+                    "msg": "Skill-R-D-87: 真相源影响清单仍含模板占位符或未逐项标注 "
                            "'变更 / 不变 + 理由'。",
                 })
 

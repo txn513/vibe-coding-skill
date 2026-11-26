@@ -253,7 +253,7 @@ def record_evidence(
     if not evidence and not command and not configured:
         raise ValueError("证据说明不能为空")
 
-    # R-D-87 evidence discipline: advisory checks
+    # Skill-R-D-87 evidence discipline: advisory checks
     if evidence:
         # Check 1: does evidence reference an AC?
         has_ac_ref = bool(re.search(
@@ -316,7 +316,7 @@ def record_evidence(
     # captured exclusively by the main execution block below (`if commands:`),
     # which is the ONLY place commands are executed. 2026-11-11: removed the
     # independent configured-commands execution block added 2026-07-22 04:32
-    # (R-D-69) — a same-day follow-up (12:03) gave the main block its own
+    # (Skill-R-D-69) — a same-day follow-up (12:03) gave the main block its own
     # `if execute: execute_outputs.append(...)`, leaving this block as a pure
     # duplicate: every configured command ran twice per verify record
     # (double runtime + duplicated evidence, see
@@ -836,7 +836,7 @@ def _check_degradation_path_coverage(spec_content: str, evidence_content: str, s
         print("   标记方式: 在 spec AC 后加 `[degradation-path]`，或直接在证据中描述异常场景。")
         print("<!-- vibe:degradation_path_advisory -->")
 
-    # Case 2 (R-D-72): spec HAS degradation-path ACs but evidence doesn't mention any
+    # Case 2 (Skill-R-D-72): spec HAS degradation-path ACs but evidence doesn't mention any
     if degrad_count > 0 and not has_degradation_evidence:
         print()
         print(f"⚠️  spec `{spec_name}` 有 {degrad_count} 个 [degradation-path] AC 但 evidence 未覆盖。")
@@ -845,7 +845,7 @@ def _check_degradation_path_coverage(spec_content: str, evidence_content: str, s
         print("<!-- vibe:degradation_path_missing -->")
 
 def _check_evidence_quality(evidence_content: str, spec_name: str) -> None:
-    """R-D-71 advisory: check if evidence contains real command output
+    """Skill-R-D-71 advisory: check if evidence contains real command output
     vs pure inference/estimation.
 
     Detects evidence that passes form-compliance but doesn't actually

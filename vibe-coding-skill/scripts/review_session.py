@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-"""R-D-76 review session artifacts: ONE writer, ONE reader, one format.
+"""Skill-R-D-76 review session artifacts: ONE writer, ONE reader, one format.
 
 Why this module exists (2026-11-09 audit of rd76-session-recording.md):
 
 The old gate grepped `.agents/enforcer-log.md` for words like `subagent` or
 `pi --print`. That log is (a) produced only by rules that happen to fire,
-(b) ignored by git, and (c) self-polluting — the Pi R-D-59 block message
+(b) ignored by git, and (c) self-polluting — the Pi Skill-R-D-59 block message
 itself contains "独立 subagent/session", so a single *failed* attempt
 permanently manufactured a passing condition. Probes confirmed: an
 unrelated 2026-07 line, an `action=block` failure, and the gate's own

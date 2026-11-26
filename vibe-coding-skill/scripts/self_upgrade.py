@@ -31,11 +31,11 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 def upgrade(project_root: str, dry_run: bool = True, auto: bool = False) -> list[dict]:
     """Run self-analysis and apply improvements to the PROJECT."""
-    # R-D-87: check if docs/ missing (independent of retro analysis)
+    # Skill-R-D-87: check if docs/ missing (independent of retro analysis)
     docs_dir = os.path.join(project_root, "docs")
     docs_missing = not os.path.isdir(docs_dir)
     if docs_missing:
-        print("📚 项目缺少 docs/ 目录 (R-D-87)")
+        print("📚 项目缺少 docs/ 目录 (Skill-R-D-87)")
         print(f"   建议: vibe docs-init {project_root} --apply")
         print(f"   或先预览: vibe docs-init {project_root} --dry-run")
         print()

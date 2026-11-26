@@ -130,7 +130,7 @@
 >   - 管理员评审后归档到 `.agents/archive/skill-upgrade-candidates/`
 >   - `vibe next` 会自动检测未归档的提案并提醒管理员评审
 
-## 实质合规自证 (R-D-69)
+## 实质合规自证 (Skill-R-D-69)
 
 > ⚠️ 本段是 retro 质量底线。缺失或填"无" = retro 不完整。
 > 目的: 区分"形式合规"和"实质合规"，防止走过场。
@@ -181,7 +181,7 @@
 - [ ] 更新 review checklist: {{ACTION_REVIEW_CL}}
 - [ ] 其他: {{ACTION_OTHER}}
 
-## 文档准确性 (R-D-87)
+## 文档准确性 (Skill-R-D-87)
 
 本次 spec 涉及的 docs/ 文档:
 
@@ -196,7 +196,7 @@
 - docs/adr/NNNN-<slug>.md: {{DOCS_ADR_STATUS}}
 - docs/glossary.md: {{DOCS_GLOSSARY_STATUS}}
 
-> Rule R-D-87: retro 时同步 docs 准确性, 让下一次项目接管不需要读 spec 历史.
+> Rule Skill-R-D-87: retro 时同步 docs 准确性, 让下一次项目接管不需要读 spec 历史.
 
 ## 开放 gap（可选）
 

@@ -6,7 +6,7 @@
 而不用每次增加新的规范还要重新改造。」
 
 现状：新增一条 Rule → 只有 SKILL.md 有 → 新项目不读 → 要手工往
-`templates/agents-phase-gates.md` 加摘要段（R-D-89 就是这么手工加的）。
+`templates/agents-phase-gates.md` 加摘要段（Skill-R-D-89 就是这么手工加的）。
 
 改成：模板里放 `{{RULES_INDEX}}` 占位符，`vibe init` / `vibe upgrade-agents` 时
 **从 SKILL.md 实时抽取**生成 → 新增规则自动进索引，零手工。
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import re
 
-HEADING_RE = re.compile(r"^## Rule (R-D-\d+[a-z]?):\s*(.+)$", re.MULTILINE)
+HEADING_RE = re.compile(r"^## Rule ((?:Skill-)?R-D-\d+[a-z]?):\s*(.+)$", re.MULTILINE)
 
 
 def extract_rules(skill_md: str) -> list[tuple[str, str]]:
@@ -47,20 +47,20 @@ def build_index(skill_md: str) -> str:
         f"本 Skill 共 **{len(rules)} 条** Rule。下表由 `scripts/gen_rules_index.py` "
         "**从 SKILL.md 自动生成**（新增规则无需改模板）。",
         "",
-        "> ⚠️ **编号带 `Skill-` 前缀，与项目规则表是两个独立体系**：",
+        "> ⚠️ **编号自带 `Skill-` 前缀（定义在 SKILL.md 标题），与项目规则表是两个独立体系**：",
         "> skill 规则跨项目通用，项目规则（`.agents/rules/`）只服务本项目，",
-        "> 两者各自独立递增 → 裸编号会撞车（实测 5 处，如 `R-D-88` 在两边指不同规则）。",
+        "> 两者各自独立递增 → 裸编号会撞车（实测 5 处，如裸 `R-D-88` 在两边指不同规则）。",
         "> 看到 `Skill-R-D-xx` = 查 SKILL.md；看到 `R-D-xx` = 查本项目 `.agents/rules/`。",
         "",
         "| Skill 规则 | 标题 |",
         "|---|---|",
     ]
     for rid, title in rules:
-        lines.append(f"| `Skill-{rid}` | {title} |")
+        lines.append(f"| `{rid}` | {title} |")
     lines.append("")
     lines.append(
-        "> 需要正文时：`grep -A 40 \"^## Rule R-D-xx:\" <skill>/SKILL.md`"
-        "（注意 SKILL.md 内部仍用裸号；或直接问 Agent「按 Skill-R-D-xx 做」）。"
+        "> 需要正文时：`grep -A 40 \"^## Rule Skill-R-D-xx:\" <skill>/SKILL.md`"
+        "（SKILL.md 标题与索引同号；或直接问 Agent「按 Skill-R-D-xx 做」）。"
     )
     return "\n".join(lines)
 

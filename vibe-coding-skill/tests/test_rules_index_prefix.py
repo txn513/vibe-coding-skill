@@ -3,7 +3,7 @@
 ## 为什么需要
 
 2026-11-26 实测：`{{RULES_INDEX}}` 渲染后，AGENTS.md 里 5 个号两义
-（R-D-59/75/79/88/89，其中 75/88/89 是真冲突）。
+（Skill-R-D-59/75/79/88/89，其中 75/88/89 是真冲突）。
 
 修法是生成时加 `Skill-` 前缀。这个测试守住三件事：
   1. 索引表的编号列必须带 `Skill-` 前缀
@@ -48,19 +48,22 @@ def test_index_explains_two_namespaces():
 def test_bare_number_does_not_appear_as_row():
     """裸号不能出现在表格的编号列（防回退）。"""
     idx = g.build_index(_skill_md())
-    # 表格行形如 `| `R-D-59` |` 就是回退了
+    # 表格行形如 `| `Skill-R-D-59` |` 就是回退了
     import re
     bare = re.findall(r"^\| `(R-D-\d+[a-z]?)` \|", idx, re.M)
     assert not bare, f"表格里仍有裸号：{bare[:5]}"
 
 
-def test_skill_md_headings_stay_bare():
-    """SKILL.md 内部标题保持裸号（方案 A 不改 SKILL.md）。"""
+def test_skill_md_headings_carry_prefix():
+    """SKILL.md 标题自带 `Skill-` 前缀（路径 1：前缀只在一处）。
+
+    2026-11-26 从方案 A（生成器加前缀）升级到路径 1（标题自带前缀）：
+    前缀逻辑从两处收敛到一处 —— SKILL.md 是唯一真相源，生成器直接读。
+    """
     headings = g.extract_rules(_skill_md())
     assert headings, "抽不到规则"
-    for rid, _title in headings:
-        assert not rid.startswith("Skill-"), \
-            f"SKILL.md 里的标题被误改了：{rid}（方案 A 不改 SKILL.md）"
+    bad = [rid for rid, _t in headings if not rid.startswith("Skill-")]
+    assert not bad, f"以下标题缺 Skill- 前缀：{bad[:5]}"
 
 
 def test_rule_count_matches():

@@ -397,15 +397,15 @@ def collect_gate_findings(
                         "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md"
                         + ("\n  " + mismatch_hint.lstrip("；") if mismatch_hint else ""),
                     ))
-                # Rule R-D-88 —— plan 的技术断言必须标 M/S/U。
+                # Rule Skill-R-D-88 —— plan 的技术断言必须标 M/S/U。
                 # 只查「有没有这一段」而不是查「每条有没有标」：
                 #   「技术断言」无法机械识别，逐条硬判只会逼出假标记（变形式门禁）。
                 # 因此本项是 advisory；真正的执行点是 plan 评估：
-                #   U 级断言无验证计划 = blocking（Rule R-D-88 第 2 款）。
+                #   U 级断言无验证计划 = blocking（Rule Skill-R-D-88 第 2 款）。
                 if "证据等级" not in plan_content:
                     findings.append(GateFinding(
                         "plan-claim-grades-missing",
-                        "plan 缺「技术断言与证据等级」段 (Rule R-D-88)",
+                        "plan 缺「技术断言与证据等级」段 (Rule Skill-R-D-88)",
                         "   给每条技术断言标 M(实测) / S(源码) / U(未验证)；\n"
                         "   U 级必须写「未实测」+ 验证命令，且评估时视为 blocking。\n"
                         "   这一段由 templates/plan.md 提供 —— 用旧模板生成的 plan 需手工补。",
@@ -654,7 +654,7 @@ def collect_gate_findings(
                     "标记 done 前需要当前版本的上线观察证据",
                     "\n".join(detail_lines),
                 ))
-            # 2026-07-22: R-D-69 retro self-proof audit check
+            # 2026-07-22: Skill-R-D-69 retro self-proof audit check
             _retro_path = os.path.join(
                 project_root, ".agents", "retros", f"{spec_name}.md"
             )
@@ -664,7 +664,7 @@ def collect_gate_findings(
                 if "实质合规自证" not in _retro_content:
                     findings.append(GateFinding(
                         "retro-selfproof-missing",
-                        "retro 缺少'实质合规自证 (R-D-69)'段",
+                        "retro 缺少'实质合规自证 (Skill-R-D-69)'段",
                         "   在 retro 中补充 5 条自检: evidence 命令真实执行 / review 真正独立 /\n"
                         "   observe 真实输出 / spec Fix Scope 一致 / AC 逐条验证\n"
                         "   缺失 = retro 不完整 = 阻塞 done",
@@ -679,7 +679,7 @@ def collect_gate_findings(
                         if re.search(_pat, _retro_content, re.MULTILINE | re.IGNORECASE):
                             findings.append(GateFinding(
                                 "retro-selfproof-lazy",
-                                "retro R-D-69 自证段有敷衍回答（只填'是'无具体证据）",
+                                "retro Skill-R-D-69 自证段有敷衍回答（只填'是'无具体证据）",
                                 "   每条自检必须附具体证据：命令 + 输出 + 文件引用\n"
                                 "   示例: '是，跑了 pytest tests/ -v → 9/9 passed (exit 0)'",
                             ))
@@ -1054,7 +1054,7 @@ def _is_retro_placeholder(retro_path: str) -> bool:
 def _print_independent_review_prompt(project_root: str, spec_name: str) -> None:
     """Print independent review startup command after advancing to review.
 
-    2026-07-22 (Improvement A Layer 1): R-D-59 requires independent
+    2026-07-22 (Improvement A Layer 1): Skill-R-D-59 requires independent
     review. This prompt makes the correct startup command discoverable
     at the exact moment the agent needs it — after advance to review.
     """
@@ -1069,7 +1069,7 @@ def _print_independent_review_prompt(project_root: str, spec_name: str) -> None:
     except (OSError, _sp.TimeoutExpired):
         commit_hash = "HEAD"
     print()
-    print("📋 Review 阶段 — 需要独立 reviewer (R-D-59)")
+    print("📋 Review 阶段 — 需要独立 reviewer (Skill-R-D-59)")
     print()
     print("请用以下方式启动独立 review session:")
     print("  Pi 主 Agent: pi --print --no-session \"用 reviewer 评审 <prompt>\"")

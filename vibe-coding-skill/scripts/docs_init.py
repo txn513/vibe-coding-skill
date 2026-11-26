@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 from __future__ import annotations
-"""Initialize docs/ directory skeleton for a project (R-D-87).
+"""Initialize docs/ directory skeleton for a project (Skill-R-D-87).
 
 Scans .agents/specs/, .agents/changelogs/, .agents/retros/, AGENTS.md,
 and the repo's manifest files (pyproject.toml / package.json) to
@@ -333,20 +333,20 @@ def docs_init(project_root: str, dry_run: bool = True) -> list[dict]:
         created += 1
     print(f"✅ created {created} docs/ files.")
     print()
-    # R-D-87: warn when docs/ root has >15 files
+    # Skill-R-D-87: warn when docs/ root has >15 files
     _check_root_file_count(project_root)
 
     print("Next:")
     print("  1. Edit overview.md / architecture.md (NEEDS_AUTHOR sections)")
     print("  2. Run `vibe tidy --apply` to verify docs structure")
-    print("  3. On spec done: update docs/modules/<m>.md (R-D-87)")
+    print("  3. On spec done: update docs/modules/<m>.md (Skill-R-D-87)")
     return todo
 
 
 def main() -> None:
     p = argparse.ArgumentParser(
         prog="vibe.py docs-init",
-        description="Initialize docs/ directory skeleton (R-D-87)",
+        description="Initialize docs/ directory skeleton (Skill-R-D-87)",
     )
     p.add_argument("project_root")
     p.add_argument("--dry-run", action="store_true", default=True)

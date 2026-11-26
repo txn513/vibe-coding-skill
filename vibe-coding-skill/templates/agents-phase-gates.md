@@ -97,7 +97,7 @@ Discovery → Spec → Plan → Execute → Verify → Review → Release → Ob
 
 ## 测试有效性（写测试 / 写探针前必读）
 
-> 真相源：本 Skill 的 `Rule R-D-89`（89a~89e 五条，含真实案例）。
+> 真相源：本 Skill 的 `Rule Skill-R-D-89`（89a~89e 五条，含真实案例）。
 > 这里是**高频摘要** —— 判据有疑问时查 SKILL.md，不要凭这一段自由发挥。
 
 **一句话判据**：把测试声称保护的东西**改坏**，它真的会红吗？

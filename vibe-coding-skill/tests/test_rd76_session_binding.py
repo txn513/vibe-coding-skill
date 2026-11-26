@@ -1,4 +1,4 @@
-"""R-D-76 (2026-11-09): session artifacts must bind to THIS spec.
+"""Skill-R-D-76 (2026-11-09): session artifacts must bind to THIS spec.
 
 These are the four reverse probes from rd76-session-recording.md §验收,
 plus the self-pollution hole found during the audit (a gate's own
@@ -135,7 +135,7 @@ class ReverseProbeTests(unittest.TestCase):
         os.makedirs(review_session.sessions_dir(self.root), exist_ok=True)
         err, _ = _enforce(self.root)
         self.assertIsNotNone(err)
-        self.assertIn("R-D-76", err)
+        self.assertIn("Skill-R-D-76", err)
 
     def test_3_artifact_for_another_spec_is_red(self) -> None:
         _write(self.root, "other-spec-20261109T080000Z.md",
@@ -197,14 +197,14 @@ class NoLogGrepTests(unittest.TestCase):
 
     def test_failed_attempt_with_pi_print(self) -> None:
         self._assert_red(
-            "- `2026-11-09T00:00:00Z` `R-D-59` `action=block` "
+            "- `2026-11-09T00:00:00Z` `Skill-R-D-59` `action=block` "
             "cmd=`pi --print --no-session 用 reviewer 评审` message=`blocked`")
 
     def test_gates_own_block_message_self_pollution(self) -> None:
         self._assert_red(
-            "- `2026-11-09T00:00:00Z` `R-D-59` `action=block` "
+            "- `2026-11-09T00:00:00Z` `Skill-R-D-59` `action=block` "
             "cmd=`python3 scripts/record_review.py --reviewer independent` "
-            "message=`R-D-59: 声称独立 review 但 enforcer-log 无独立 session "
+            "message=`Skill-R-D-59: 声称独立 review 但 enforcer-log 无独立 session "
             "调用记录。请先跑独立 subagent/session（Pi：用 reviewer 评审 …）`")
 
     def test_log_is_never_read_by_the_module(self) -> None:

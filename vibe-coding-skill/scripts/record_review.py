@@ -139,7 +139,7 @@ def record_review(
         print(configured_warn)
         print("<!-- vibe:review_configured_identity_advisory: surfaced -->")
 
-    # R-D-76: if reviewer claims independent, require a session artifact
+    # Skill-R-D-76: if reviewer claims independent, require a session artifact
     # bound to THIS spec (not a log grep — see the function docstring).
     if reviewer and "independent" in reviewer.lower():
         _enforce_independent_session(project_root, reviewer, spec_name)
@@ -555,12 +555,12 @@ def _check_configured_reviewer_identity(
 def _enforce_independent_session(
     project_root: str, reviewer: str, spec_name: str = ""
 ) -> None:
-    """R-D-76: require a version-controllable session artifact, not a log grep.
+    """Skill-R-D-76: require a version-controllable session artifact, not a log grep.
 
     2026-11-09: the old implementation grepped enforcer-log.md for words
     like `subagent` / `pi --print`. Three measured holes: an unrelated old
     line mentioning `subagent` passed; an `action=block` failed attempt
-    passed; and the Pi R-D-59 block message itself contains
+    passed; and the Pi Skill-R-D-59 block message itself contains
     "独立 subagent/session", so one failed attempt permanently created a
     passing condition. That log is also gitignored (gone on another machine)
     and is produced only by rules that happen to fire — an independent
@@ -569,7 +569,7 @@ def _enforce_independent_session(
     Evidence now comes from `.agents/reviews/sessions/<spec>-<UTC>.md`,
     parsed by review_session.py (single reader/writer, B2/B4 lesson).
     An agent can still forge an artifact — this gate stops "forgot to
-    run", not deliberate fraud. See SKILL.md R-D-76 "Known limits".
+    run", not deliberate fraud. See SKILL.md Skill-R-D-76 "Known limits".
     """
     if os.environ.get(review_session.BYPASS_ENV) == "off":
         print("<!-- vibe:review_session_gate: bypassed -->")
@@ -588,12 +588,12 @@ def _enforce_independent_session(
         "请人工复核其中的原始输出。"
     )
     if result["status"] == "advisory":
-        print("⚠️ R-D-76 (advisory): " + result["reason"] + hint)
+        print("⚠️ Skill-R-D-76 (advisory): " + result["reason"] + hint)
         print("<!-- vibe:review_session_advisory: surfaced -->")
         return
 
     raise ValueError(
-        f"R-D-76: claimed independent review by {reviewer!r} but "
+        f"Skill-R-D-76: claimed independent review by {reviewer!r} but "
         f"{result['reason']}。" + hint
     )
 

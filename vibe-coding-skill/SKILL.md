@@ -1366,7 +1366,7 @@ to push a spec to
 
 
 
-## Rule R-D-59: Independent Review Must Be Genuinely Independent
+## Rule Skill-R-D-59: Independent Review Must Be Genuinely Independent
 
 When a review claims `--reviewer independent`, the enforcer-log MUST contain evidence of an independent session (e.g., an independent subagent/session (`用 reviewer 评审 …` when the current agent is Pi; a native subagent marker on other hosts), `codex exec`, or `spawn_reviewer`). If no independent session record exists, the review is blocked.
 
@@ -1374,9 +1374,9 @@ Use the Pi `reviewer` subagent only when the current agent is Pi: inside Pi say 
 
 This prevents the failure mode where an agent claims independent review but actually self-reviews in the same session. The enforcer-log is the single source of truth for session identity.
 
-<!-- ENFORCE: id=R-D-59, hook=tool_call, tool=bash, match=(record_review\.py.*--reviewer|vibe(?:\.py)?\s+(commit.*--reviewed|advance.*review)), action=block_fake_independent_review, message=声称独立review但enforcer-log无独立session记录，请先用独立 subagent/session（Pi 用 reviewer subagent，其他 Agent 用自身 subagent）或 codex exec启动独立review -->
+<!-- ENFORCE: id=Skill-R-D-59, hook=tool_call, tool=bash, match=(record_review\.py.*--reviewer|vibe(?:\.py)?\s+(commit.*--reviewed|advance.*review)), action=block_fake_independent_review, message=声称独立review但enforcer-log无独立session记录，请先用独立 subagent/session（Pi 用 reviewer subagent，其他 Agent 用自身 subagent）或 codex exec启动独立review -->
 
-## Rule R-D-69: Retro Self-Proof (Substantive Compliance)
+## Rule Skill-R-D-69: Retro Self-Proof (Substantive Compliance)
 
 When advancing a spec to done, the retro MUST contain a "实质合规自证" (substantive compliance self-proof) section. Each self-proof item MUST include specific evidence (command + output + file reference), not just "是" (yes) without elaboration.
 
@@ -1390,7 +1390,7 @@ Lazy answers (e.g., "evidence 命令是否真实执行: 是" without citing the 
 
 This prevents the failure mode where retro is form-compliant but substantively empty — the agent fills in the template without actually verifying each claim.
 
-## Rule R-D-70: Test Environment Isolation
+## Rule Skill-R-D-70: Test Environment Isolation
 
 Tests MUST NOT operate on production databases. Two sub-rules:
 
@@ -1413,7 +1413,7 @@ This is a governance rule (what must be true), not an implementation prescriptio
 Auto-backup of development databases before test runs is a project-level safety net, not a Skill rule. The Skill only requires isolation (R-D-70a + R-D-70b). Projects that want an additional safety net can implement backup logic in their test fixtures.
 
 Source: 20260723-test-db-isolation candidate (fix-test-env-vars-overwrite-dev-db retro).
-## Rule R-D-71: Ghost Test Ban (No Mocking the System Under Test)
+## Rule Skill-R-D-71: Ghost Test Ban (No Mocking the System Under Test)
 
 Tests MUST NOT mock the system under test. Mocking is for dependencies (external services, databases, file I/O); the code being tested must run as-is. A test that patches the function it claims to verify is a ghost test — it passes even if the implementation is deleted.
 
@@ -1428,9 +1428,9 @@ This is a governance rule (what must be true). Projects implement detection via 
 
 Source: 2026-07-23 S1 candidate (dlink-test-coverage retro: 6/7 tests were ghost tests).
 
-<!-- ENFORCE: id=R-D-71, hook=agent_end, action=check_ghost_tests, message=测试不能mock被测方法本身，ghost test比没测试更危险 -->
+<!-- ENFORCE: id=Skill-R-D-71, hook=agent_end, action=check_ghost_tests, message=测试不能mock被测方法本身，ghost test比没测试更危险 -->
 
-## Rule R-D-72: Degradation-Path Coverage Required
+## Rule Skill-R-D-72: Degradation-Path Coverage Required
 
 When a spec's Acceptance Criteria include degradation-path items (error handling, fallback, boundary conditions), the verify evidence MUST cover those degradation-path ACs, not just happy-path ACs.
 
@@ -1440,9 +1440,9 @@ Happy-path-only verification is insufficient when the spec explicitly defines fa
 
 Source: 2026-07-23 S2 candidate (9/287 retros had happy-path-only verification).
 
-<!-- ENFORCE: id=R-D-72, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b(?!-), action=check_degradation_coverage, message=spec含degradation-path AC但evidence未覆盖，需补degradation-path验证 -->
+<!-- ENFORCE: id=Skill-R-D-72, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+evidence[\s\S]*\bverify\b(?!-), action=check_degradation_coverage, message=spec含degradation-path AC但evidence未覆盖，需补degradation-path验证 -->
 
-## Rule R-D-72b: Discriminating-Power Evidence for Safety-Claim ACs
+## Rule Skill-R-D-72b: Discriminating-Power Evidence for Safety-Claim ACs
 
 When an AC claims a *safety property* — that an interrupted, failed, or
 concurrent operation "leaves no partial state", "stays atomic", "does not
@@ -1462,7 +1462,7 @@ Required evidence for such an AC (all four):
 3. **Mutation probe**: degrade the mechanism (e.g. replace atomic rename with a
    direct write, delete the cleanup branch) and confirm the test **turns red**.
    Paste the raw before/after run. A test that stays green under a degraded
-   implementation is a ghost test in this family (see R-D-71).
+   implementation is a ghost test in this family (see Skill-R-D-71).
 4. **Confirm the probe verified the mutated artifact**: before trusting a green
    result, prove the verification actually reached the mutated copy — pass the
    endpoint, port, or file path **explicitly** rather than letting a default
@@ -1479,21 +1479,21 @@ This is keyed on what the AC *claims*, not on project keywords, so it does not
 need a "backup/migration" word list: if an AC does not claim a safety property,
 this rule is silent.
 
-**Scope note**: this extends R-D-71 (delete-implementation ghost) to the
-semantic-degradation case, and complements R-D-72 (degradation-path ACs must be
-covered) — R-D-72 requires the failure path be exercised, this rule requires the
+**Scope note**: this extends Skill-R-D-71 (delete-implementation ghost) to the
+semantic-degradation case, and complements Skill-R-D-72 (degradation-path ACs must be
+covered) — Skill-R-D-72 requires the failure path be exercised, this rule requires the
 test be *able to fail* when the safety mechanism is weakened.
 
 Source: 2026-09-22 candidate (sub-p0-auto-backup: an atomic-write AC had 12/12
 tests green under a direct-write mutant; after adding interrupt injection the
 same mutant turned 9 tests red).
 
-## Rule R-D-85: Gate/Matcher Spec ACs Must State the Judgement Form
+## Rule Skill-R-D-85: Gate/Matcher Spec ACs Must State the Judgement Form
 
 When a spec changes **regex / string matching / exemption logic** (gates, parsers, matchers), behavioural ACs alone are not mechanically verifiable: the reviewer can only re-read source to hunt for drift, so rework rounds balloon (measured: 4 review rounds, 3 CHANGES_REQUESTED, every one from AC fact drift). Such ACs MUST additionally state:
 
 1. **Judgement form + semantic anchor**: name the rule / regex / constant that implements the criterion (e.g. "the `NEGATION_RE` definition"), NOT just a line number — line numbers drift whenever a comment is added or removed.
-2. **Every case must be provable as hitting the criterion**: a case whose input never reaches the pattern is a vacuous assertion — it stays green even after the implementation is deleted. Cite R-D-72b's mutation probe, and the failure-attribution guard in `templates/rules/review.md` (a probe that dies on a scaffold error proves nothing).
+2. **Every case must be provable as hitting the criterion**: a case whose input never reaches the pattern is a vacuous assertion — it stays green even after the implementation is deleted. Cite Skill-R-D-72b's mutation probe, and the failure-attribution guard in `templates/rules/review.md` (a probe that dies on a scaffold error proves nothing).
 3. **Known-gaps list**: what this gate still misses, each item carrying (a) direction — "let through what should have been blocked" vs "blocked what should have passed"; (b) at least one reproducible input; (c) fixed or not (+ reason / follow-up).
 4. **Equivalent-form attack (NEGATIVE criteria only)**: when the criterion is negative — "this string / call / branch must NOT appear" — a literal pattern match proves the *spelling* is gone, not the *semantics*. Before calling the gate done, write down **≥2 alternate ways the same fact could be expressed** (synonym, restructured sentence, the mechanism named instead of the symptom, the value spelled out instead of the label) and test whether the pattern catches each one.
    - If it misses them: either widen the pattern, **or** state explicitly in the AC that "this gate matches spelling, not semantics; semantic review is required". Silence is what turns a reverse gate into a decoration.
@@ -1506,7 +1506,7 @@ When a spec changes **regex / string matching / exemption logic** (gates, parser
 
 Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19). Point 4: 2026-11-20 candidate (fix-tz-source-mixed-audit AC10: a "no more `回退 UTC`" grep went 11→0 yet the same 8-hour bug stayed, written as "不用 _now_local_tz 否则偏 8 小时"; caught by review, not by the gate — same project had 3 prior spelling-vs-semantics cases).
 
-## Rule R-D-73: AC Numeric Claims Must Be Grep-Verified
+## Rule Skill-R-D-73: AC Numeric Claims Must Be Grep-Verified
 
 When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调用点"), the spec-ready or verify phase MUST include a grep/count command that reproduces the number. Agents must not estimate counts from memory.
 
@@ -1514,9 +1514,9 @@ When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调
 
 Source: 2026-07-23 NC2 candidate (AC "13 处" was actually 11).
 
-<!-- ENFORCE: id=R-D-73, hook=agent_end, action=check_ac_numeric_grep, message=AC含数字声明但无grep实测，数字必须由grep/count复现 -->
+<!-- ENFORCE: id=Skill-R-D-73, hook=agent_end, action=check_ac_numeric_grep, message=AC含数字声明但无grep实测，数字必须由grep/count复现 -->
 
-## Rule R-D-74: Snapshot Recency Tolerance
+## Rule Skill-R-D-74: Snapshot Recency Tolerance
 
 Evidence snapshots (fix-regression, observe, review) are valid if created within the same commit batch or within 30 minutes of the advance check. Strict "must be HEAD" requirements cause dead loops when each commit updates the snapshot.
 
@@ -1524,7 +1524,7 @@ This codifies the existing 30-minute tolerance in `set_status.py` into a formal 
 
 Source: 2026-07-23 NC3 candidate (snapshot staleness dead loop).
 
-## Rule R-D-75: Follow-Up Tag Must Include Spec-ID
+## Rule Skill-R-D-75: Follow-Up Tag Must Include Spec-ID
 
 When a spec Out of Scope section uses `[follow-up]` tags, each tag MUST include a spec-id: `[follow-up: spec-id]`. Bare `[follow-up]` without a spec-id causes `vibe advance` to fail because the gate cannot match the follow-up to a draft spec.
 
@@ -1532,15 +1532,15 @@ The spec template already shows the format with spec-id; this rule makes it a ha
 
 Source: 2026-07-23 NC6 candidate (csrf-jwt-hardening advance failure).
 
-<!-- ENFORCE: id=R-D-75, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance, action=check_followup_format, message=follow-up tag必须含spec-id，[follow-up]无id会导致advance失败 -->
+<!-- ENFORCE: id=Skill-R-D-75, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance, action=check_followup_format, message=follow-up tag必须含spec-id，[follow-up]无id会导致advance失败 -->
 
-## Rule R-D-76: Review Must Be Verifiably Independent (Script-Path Gate)
+## Rule Skill-R-D-76: Review Must Be Verifiably Independent (Script-Path Gate)
 
-`record_review.py` is an escape hatch: calling it directly bypasses `vibe commit --reviewed` and `vibe advance review`, which means R5b/R5d/R-D-59 ENFORCE gates (which only match `vibe` CLI commands) do not fire. This rule closes that gap.
+`record_review.py` is an escape hatch: calling it directly bypasses `vibe commit --reviewed` and `vibe advance review`, which means R5b/R5d/Skill-R-D-59 ENFORCE gates (which only match `vibe` CLI commands) do not fire. This rule closes that gap.
 
 When `record_review.py` is called with `--reviewer` containing "independent", it MUST find a valid session artifact under `.agents/reviews/sessions/<spec>-<UTC>.md`. Produce one **after running the independent review** with `vibe session-record <root> <spec> <output-file> --command "..." --model "..."`. The artifact carries `spec:` / `verdict:` / `recorded_at:` headers plus the sanitised raw output in a fenced block; it is version-controllable, so the evidence survives a machine change. Both writing and validating live in `scripts/review_session.py` — one parser, never a second drifting one (B2/B4 lesson). If no valid artifact is bound to THIS spec, the call raises `ValueError` and the review is not recorded.
 
-**Why the enforcer-log grep was removed (2026-11-09):** the old gate scanned `.agents/enforcer-log.md`, which is gitignored, written only when a rule happens to fire, and never written by `pi --print` or a subagent. Probes confirmed three holes: an unrelated 2026-07 line mentioning `subagent` passed; an `action=block` failed attempt passed; and the Pi R-D-59 block message itself contains "独立 subagent/session", so one failed attempt permanently manufactured a passing condition. `record_review.py` no longer reads that log at all.
+**Why the enforcer-log grep was removed (2026-11-09):** the old gate scanned `.agents/enforcer-log.md`, which is gitignored, written only when a rule happens to fire, and never written by `pi --print` or a subagent. Probes confirmed three holes: an unrelated 2026-07 line mentioning `subagent` passed; an `action=block` failed attempt passed; and the Pi Skill-R-D-59 block message itself contains "独立 subagent/session", so one failed attempt permanently manufactured a passing condition. `record_review.py` no longer reads that log at all.
 
 **Known limits (R-D-190 — state them, never present this as strong proof):**
 - An agent can hand-write an artifact. This gate stops "forgot to run", **not** deliberate forgery. Strong evidence = a human reading the raw output, or a different model/account running the review.
@@ -1548,9 +1548,9 @@ When `record_review.py` is called with `--reviewer` containing "independent", it
 - `VIBE_REVIEW_SESSION=off` is the explicit escape hatch; it leaves a marker.
 - Relative mtime against the review file is judged by the project-side pre-commit; `record_review` runs while the review is still pending and does not judge it. Callers can pass `review_file` to `review_session.find_valid_session` to reuse that same judgement instead of writing a second one.
 - B4 `--session-file` (Gen-Provenance) is a different mechanism: a transcript path machine-checked for referencing the review context. It does not replace this artifact.
-- Pi-harness note: this ENFORCE entry's `action` currently has no handler in `pi-extension/vibe-enforcer.ts`; the real judgement is in the Python script, with a separate hard-coded R-D-59 handler as a Pi-side backstop (its log grep is the legacy one described above). Unifying the two is a follow-up, not part of this fix.
+- Pi-harness note: this ENFORCE entry's `action` currently has no handler in `pi-extension/vibe-enforcer.ts`; the real judgement is in the Python script, with a separate hard-coded Skill-R-D-59 handler as a Pi-side backstop (its log grep is the legacy one described above). Unifying the two is a follow-up, not part of this fix.
 
-<!-- ENFORCE: id=R-D-76, hook=tool_call, tool=bash, match=scripts/record_review\.py, action=verify_independent_session, message=record_review 声称 independent 前必须用 vibe session-record 把本 spec 的评审原始输出落盘到 .agents/reviews/sessions 目录 不要依赖 enforcer-log -->
+<!-- ENFORCE: id=Skill-R-D-76, hook=tool_call, tool=bash, match=scripts/record_review\.py, action=verify_independent_session, message=record_review 声称 independent 前必须用 vibe session-record 把本 spec 的评审原始输出落盘到 .agents/reviews/sessions 目录 不要依赖 enforcer-log -->
 
 When running on Pi, the Pi review path delegates to the `reviewer` subagent, which inherits a read-only tool allowlist (`read/grep/find/ls/bash`). It must NOT use `--no-tools`/`--no-skills`, and must NOT use `--no-extensions` because that disables the `subagent` tool. A reviewer without tools cannot grep call sites, read implementation files, or verify claims against actual code, producing false-negative APPROVED results. The prompt MUST explicitly declare: "只读！不要修改任何文件！只用 grep/read/pytest 验证". 2026-08-03 verified: tool-enabled reviewer modified zero files and caught 5 blocking bugs that tool-less reviews missed.
 
@@ -1562,7 +1562,7 @@ The tool-enabled reviewer MUST additionally check:
 2. **R69 sibling-scan claims MUST be re-run independently**: when the commit/review-summary contains `Sibling-Bug-Scan: ...`, the reviewer MUST re-run the grep themselves and verify the claimed count/result. A written "已排查/无同类" without reviewer-verified grep output is form-pass and must be CHANGES_REQUESTED.
 3. **TTL/expiry semantics**: any filter like `> now - CACHE_TTL` or `> now` MUST have its storage field semantics confirmed (created_at = past timestamp → `> now - TTL`; expires_at = future timestamp → `> now`). Comment must state semantics ("只保留未过期"), not a raw formula ("只留 7 天内"). If comment and formula disagree, resolve the field semantics first.
 
-### R-D-76 Timeout Fallback
+### Skill-R-D-76 Timeout Fallback
 
 The Pi review path (`pi --print --no-session "用 reviewer 评审 …"`) may timeout (>=30s) on long Chinese prompts (>200 chars). The Skill does not control pi-agent performance; projects must choose a documented fallback:
 
@@ -1572,11 +1572,11 @@ The Pi review path (`pi --print --no-session "用 reviewer 评审 …"`) may tim
 
 Whichever fallback is used, the spec's `## fallback 原因` section MUST explain why the chosen review session timed out or was unavailable, and the retro MUST answer "为什么用 fallback" to prevent fallback abuse.
 
-<!-- ENFORCE: id=R-D-76-fallback, hook=tool_call, tool=bash, match=record_review.*--reviewer.*grep-independent-review-fallback, action=check_fallback_justification, message=grep-independent-review-fallback fallback 必须含"fallback 原因"段 + retro 必答"为什么用 fallback" -->
+<!-- ENFORCE: id=Skill-R-D-76-fallback, hook=tool_call, tool=bash, match=record_review.*--reviewer.*grep-independent-review-fallback, action=check_fallback_justification, message=grep-independent-review-fallback fallback 必须含"fallback 原因"段 + retro 必答"为什么用 fallback" -->
 
 ### R-D-77: Risk-Gated Fallback Prohibition
 
-The `grep-independent-review-fallback` path from R-D-76 may NOT be used for medium-risk or high-risk specs. The grep fallback cannot observe runtime semantics (data integrity, transaction ordering, exception swallowing, race conditions), so it misses the failure modes that medium/high-risk work is most likely to introduce.
+The `grep-independent-review-fallback` path from Skill-R-D-76 may NOT be used for medium-risk or high-risk specs. The grep fallback cannot observe runtime semantics (data integrity, transaction ordering, exception swallowing, race conditions), so it misses the failure modes that medium/high-risk work is most likely to introduce.
 
 | Spec risk level | Fallback allowed | Required |
 |---|---|---|
@@ -1595,7 +1595,7 @@ Source: 2026-07-25 medium-risk-must-use-pi-agent candidate (feat-dev-seed-and-cl
 
 <!-- ENFORCE: id=R-D-77, hook=tool_call, tool=bash, match=record_review.*--reviewer.*grep-independent-review-fallback.*--risk.*(medium|high), action=block_grep_fallback_for_medium_high, message=medium/high-risk spec 禁止 grep fallback, 必须真独立 session. 拒绝 advance. -->
 
-## Rule R-D-79: Bug Diagnosis "Three-Layer Evidence Method"
+## Rule Skill-R-D-79: Bug Diagnosis "Three-Layer Evidence Method"
 
 When debugging a bug, agents MUST follow an evidence-driven (not hypothesis-driven) diagnostic flow. The 7-step framework below prevents wasted rounds (observed: 56 → 7, ~8x speedup) and identifies the binary split point within 5 rounds.
 
@@ -1653,9 +1653,9 @@ Do NOT keep grinding on the wrong branch — cut back to the upper layer and sta
 
 Source: 2026-07-25 bug-diagnosis-three-evidence candidate (56 → 7 round speedup observed in baidu-qrcode bug case).
 
-<!-- ENFORCE: id=R-D-79, hook=agent_end, action=check_diagnosis_rounds, message=bug 排查超过 5 轮无二分点 — 暂停, 回到 step 0 重新收集证据 -->
+<!-- ENFORCE: id=Skill-R-D-79, hook=agent_end, action=check_diagnosis_rounds, message=bug 排查超过 5 轮无二分点 — 暂停, 回到 step 0 重新收集证据 -->
 
-## Rule R-D-80: Operator Precedence Trap (Mixed Short-Circuit + Assignment + Ternary)
+## Rule Skill-R-D-80: Operator Precedence Trap (Mixed Short-Circuit + Assignment + Ternary)
 
 JS / Python / Rust expressions MUST NOT mix `&&` / `||` + `=` (assignment) + `===` / `==` + `?:` (ternary) in the same statement. The precedence confusion silently produces wrong results — most commonly the ternary result is discarded because `===` binds tighter than `?:`, but the assignment runs first.
 
@@ -1673,7 +1673,7 @@ The lint-level enforcement belongs to the project's ESLint / flake8 config (Skil
 
 Source: 2026-07-26 operator-precedence-lint candidate (theme icon bug in `frontend/app.js:2568`).
 
-## Rule R-D-81: Spec Scope Locked Before Plan
+## Rule Skill-R-D-81: Spec Scope Locked Before Plan
 
 The spec's "涉及范围" section is **locked** once the spec reaches `in-progress`. Any new file required during `execute` is an amend trigger — agent MUST amend the spec first, re-record evidence, then proceed. The Plan template must include a "Plan 完整前自检" step that cross-checks every Plan task against the spec scope; if any Plan task touches a file not in spec scope, the Plan is incomplete and must trigger spec amend.
 
@@ -1688,7 +1688,7 @@ This rule eliminates the "Plan realized new file needed → spec amend + re-veri
 
 Source: 2026-07-26 spec-scope-before-plan candidate.
 
-## Rule R-D-82: Verify Command Exit Code Policy
+## Rule Skill-R-D-82: Verify Command Exit Code Policy
 
 commands.verify MUST specify an explicit pytest exit policy (-x or --maxfail=N). Without it, pytest exit code varies across versions - 92 failed may report exit=0 locally but exit=1 in pi-agent session.
 
@@ -1696,7 +1696,7 @@ Evidence files MUST record actual exit code AND cite the exit policy used (local
 
 Source: 2026-07-27 pytest-exit-code-env-difference candidate.
 
-## Rule R-D-83: Medium-Risk Spec Requires >=3 Independent Review Rounds
+## Rule Skill-R-D-83: Medium-Risk Spec Requires >=3 Independent Review Rounds
 
 R-D-77 v2: medium-risk spec review MUST complete at least 3 independent pi-agent rounds before advance to released. Each round must:
 
@@ -1714,7 +1714,7 @@ vibe advance review gate MUST verify >=3 pi-agent-...round-N review files exist 
 
 Source: 2026-07-27 r-d-77-min-3-rounds candidate.
 
-## Rule R-D-83b: Review Findings Must Be Classified (Blocking vs Nit) So the Loop Can Converge
+## Rule Skill-R-D-83b: Review Findings Must Be Classified (Blocking vs Nit) So the Loop Can Converge
 
 An independent review loop only terminates if "no blocking issue remains" is a
 reachable state. Without a classification contract, a reviewer asked to "find
@@ -1751,9 +1751,9 @@ ran 11 evaluation rounds (project Rule 71 caps at 5); the first 3 rounds found
 structural issues, the last 8 were documentation-consistency/self-consistency
 nits with no convergence criterion to stop them.
 
-## Rule R-D-84: Pi-Agent Short Prompt Fallback Template
+## Rule Skill-R-D-84: Pi-Agent Short Prompt Fallback Template
 
-When R-D-76 v2 short-prompt fallback is used, prompt MUST be standardized to enforce 3 required response elements:
+When Skill-R-D-76 v2 short-prompt fallback is used, prompt MUST be standardized to enforce 3 required response elements:
 
 1. VERDICT - APPROVED or CHANGES_REQUESTED
 2. Blocking issues - file:line references with business conclusion
@@ -1767,7 +1767,7 @@ Template at templates/pi-agent-review-short-prompt.md (canonical form).
 
 Source: 2026-07-27 pi-agent-short-prompt-template candidate.
 
-## Rule R-D-87: Project Documentation Discipline (docs/ maintenance)
+## Rule Skill-R-D-87: Project Documentation Discipline (docs/ maintenance)
 
 Every vibe-coding project MUST maintain a `docs/` directory as cross-cutting project documentation. Per-feature specs/plans/retros cover individual changes, but docs/ holds the *cumulative project knowledge* that helps a fresh agent (or session-resume) become productive quickly.
 
@@ -1846,7 +1846,7 @@ Source: 2026-07-27 提案 (项目文档定期维护 + 联动 tidy/init/upgrade/d
 
 
 
-## Rule R-D-88: Plan Technical Claims Must Carry an Evidence Grade (M / S / U)
+## Rule Skill-R-D-88: Plan Technical Claims Must Carry an Evidence Grade (M / S / U)
 
 Every technical claim in a plan MUST be labeled with how it was established:
 
@@ -1885,7 +1885,7 @@ Source: 2026-11-25 `feat-checkin-local-day-boundary` + `fix-time-utc-residual-wr
 retro — 25 blocking findings, zero business-logic errors, all four categories traceable
 to unverified claims.
 
-## Rule R-D-89: Three Checks for Test Validity (skip rate / env factor / mock target)
+## Rule Skill-R-D-89: Three Checks for Test Validity (skip rate / env factor / mock target)
 
 A passing test proves nothing until you have confirmed the test was actually **exercising the
 thing it claims to guard**. Three real failures from 2026-11-25, all found by independent review
@@ -2019,7 +2019,7 @@ fired", not "wrong reason". If your probe cannot distinguish those two, it canno
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
 
-## Rule R-D-323: 反向门禁必须验证能抓住「等价改写」
+## Rule Skill-R-D-323: 反向门禁必须验证能抓住「等价改写」
 
 > 来源: 项目侧实测（2026-11-20 spec `fix-tz-source-mixed-audit`）；
 > 2026-11-26 复核发现该规则只在项目 `.agents/rules/`，skill 正文缺失。

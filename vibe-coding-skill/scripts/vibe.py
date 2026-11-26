@@ -613,7 +613,7 @@ def main() -> None:
     tidy_cmd.add_argument("--apply", action="store_true",
                           help="执行清理操作")
 
-    docs_init_cmd = sub.add_parser("docs-init", help="初始化 docs/ 目录骨架 (R-D-87)")
+    docs_init_cmd = sub.add_parser("docs-init", help="初始化 docs/ 目录骨架 (Skill-R-D-87)")
     docs_init_cmd.add_argument("project_root")
     docs_init_cmd.add_argument("--dry-run", action="store_true", default=True,
                                help="预览，不实际创建 (默认)")
@@ -698,7 +698,7 @@ def main() -> None:
 
     session = sub.add_parser(
         "session-record",
-        help="落盘独立评审原始输出为 session 产物 (R-D-76; 只记录不发起)")
+        help="落盘独立评审原始输出为 session 产物 (Skill-R-D-76; 只记录不发起)")
     session.add_argument("project_root")
     session.add_argument("spec")
     session.add_argument("output_file", help="独立评审命令的原始输出文件")
@@ -1391,7 +1391,7 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
     """
     groups = [
         ("1. Bootstrap (one-time)", [
-            ("vibe init <path>", "Initialize project: AGENTS.md + .agents/ + docs/ (R-D-87)"),
+            ("vibe init <path>", "Initialize project: AGENTS.md + .agents/ + docs/ (Skill-R-D-87)"),
             ("vibe install-auxiliary", "Install skill + pi extension into codex/claude/etc."),
             ("vibe install-precommit-hook", "Install pre-commit hook (blocks raw git commit)"),
         ]),
@@ -1410,8 +1410,8 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
         ]),
         ("4. Execute", [
             ("vibe evidence <path> <spec> <phase> <result>", "Record evidence (verify / release / observe)"),
-            ("vibe review-decision <path> <spec> <conclusion>", "Record reviewer decision (R-D-59/77/83)"),
-            ("vibe session-record <path> <spec> <out-file>", "Persist independent-review output (R-D-76)"),
+            ("vibe review-decision <path> <spec> <conclusion>", "Record reviewer decision (Skill-R-D-59/77/83)"),
+            ("vibe session-record <path> <spec> <out-file>", "Persist independent-review output (Skill-R-D-76)"),
             ("vibe commit", "Use instead of `git commit` (Rule 53 review + verify gate)"),
             ("vibe changelog <path> <spec>", "Generate changelog for released spec"),
             ("vibe retro <path> <spec>", "Create retro doc"),
@@ -1421,7 +1421,7 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
             ("vibe amend <path> <spec> <desc>", "Amend spec + recompute digest (Rule 47)"),
             ("vibe risk <path> <spec> <level>", "Confirm risk level (required for in-progress)"),
         ]),
-        ("6. Housekeeping (R-D-87 docs maintenance)", [
+        ("6. Housekeeping (Skill-R-D-87 docs maintenance)", [
             ("vibe docs-init <path>", "Create/update docs/ skeleton (idempotent)"),
             ("vibe tidy <path>", "Tidy .agents/ and docs/ (--apply to execute)"),
             ("vibe archive-stale <path>", "Archive old evidence / plans"),

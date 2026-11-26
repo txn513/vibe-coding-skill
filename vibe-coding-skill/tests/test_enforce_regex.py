@@ -99,12 +99,12 @@ class EnforceRegexSemanticsTests(unittest.TestCase):
         ("R53d", "block_tmp_bypass", "plain git commit -> no match",
          "git commit -m x", False),
 
-        # ── R-D-72: degradation coverage lookups ──────────────────────────
-        ("R-D-72", "check_degradation_coverage", "real verify call -> match",
+        # ── Skill-R-D-72: degradation coverage lookups ──────────────────────────
+        ("Skill-R-D-72", "check_degradation_coverage", "real verify call -> match",
          "vibe evidence . s verify passed 'x'", True),
-        ("R-D-72", "check_degradation_coverage", "'verify-config' is not verify -> no match",
+        ("Skill-R-D-72", "check_degradation_coverage", "'verify-config' is not verify -> no match",
          "vibe evidence . s verify-config passed 'x'", False),
-        ("R-D-72", "check_degradation_coverage", "'verifyx' is not verify -> no match",
+        ("Skill-R-D-72", "check_degradation_coverage", "'verifyx' is not verify -> no match",
          "vibe evidence . s verifyx passed 'x'", False),
     ]
 

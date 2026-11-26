@@ -334,5 +334,5 @@ def gate_sequence(profile: dict, workflow: dict | None = None) -> list[tuple[str
     if profile.get("require_release"):
         gates.append(("released", "release 证据"))
     if profile.get("require_observe"):
-        gates.append(("done", "observe 证据 + retro 实质自证 (R-D-69)"))
+        gates.append(("done", "observe 证据 + retro 实质自证 (Skill-R-D-69)"))
     return gates

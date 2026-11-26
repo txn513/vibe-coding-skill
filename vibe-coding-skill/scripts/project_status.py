@@ -2003,7 +2003,7 @@ def recommend_next(project_root: str, specs: list[dict] | None = None) -> dict:
             print("<!-- vibe:session_state: stale_activity -->")
             print()
 
-    # R-D-87: docs/ missing -> recommend docs-init (highest priority after drift).
+    # Skill-R-D-87: docs/ missing -> recommend docs-init (highest priority after drift).
     # Without docs/, the next agent / session-resume loses project context.
     # Check only for projects that have been around >7 days (have at least
     # one spec or some changelog) — new projects are handled by init.
@@ -2015,7 +2015,7 @@ def recommend_next(project_root: str, specs: list[dict] | None = None) -> dict:
         ) or glob.glob(os.path.join(project_root, ".agents", "changelogs", "*.md"))
         if has_history:
             return _recommendation(
-                "初始化 docs/ 目录 (R-D-87)",
+                "初始化 docs/ 目录 (Skill-R-D-87)",
                 "项目已有 specs/changelogs 历史但缺 docs/ — 下个 agent 或 session-resume 将丢失项目全景.",
                 checks=[
                     ".agents/specs/ 有 spec 文件 (项目运行中)",

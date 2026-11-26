@@ -745,18 +745,18 @@ def _audit_rule_bloat(project_root: str, warnings: list[str]) -> None:
                 "or marking with > 状态: stale."
             )
 def _audit_docs(project_root: str, warnings: list[str]) -> None:
-    """R-D-87 advisory: check docs/ completeness and staleness."""
+    """Skill-R-D-87 advisory: check docs/ completeness and staleness."""
     import re as _re
     import datetime as _dt
     docs_dir = os.path.join(project_root, "docs")
     if not os.path.isdir(docs_dir):
         warnings.append(
-            "R-D-87: docs/ directory missing - run "
+            "Skill-R-D-87: docs/ directory missing - run "
         )
         return
     readme = os.path.join(docs_dir, "README.md")
     if not os.path.exists(readme):
-        warnings.append("R-D-87: docs/README.md missing - run ")
+        warnings.append("Skill-R-D-87: docs/README.md missing - run ")
     stale_count = 0
     now_date = _dt.datetime.now()
     for root, _dirs, files in os.walk(docs_dir):
@@ -784,7 +784,7 @@ def _audit_docs(project_root: str, warnings: list[str]) -> None:
                 stale_count += 1
     if stale_count > 0:
         warnings.append(
-            f"R-D-87: {stale_count} docs/ files stale (last_updated > 30 days)"
+            f"Skill-R-D-87: {stale_count} docs/ files stale (last_updated > 30 days)"
         )
 
 
@@ -1804,7 +1804,7 @@ def _audit_test_setdefault(project_root: str, warnings: list[str]) -> None:
 
 
 def _audit_ghost_tests(project_root: str, warnings: list[str]) -> None:
-    """R-D-71 advisory: scan test files for ghost test patterns.
+    """Skill-R-D-71 advisory: scan test files for ghost test patterns.
 
     Ghost tests mock the system under test instead of its dependencies.
     They pass even when the implementation is deleted.
@@ -1853,7 +1853,7 @@ def _audit_ghost_tests(project_root: str, warnings: list[str]) -> None:
                             break
     if hits:
         warnings.append(
-            f"R-D-71: {len(hits)} test file(s) may contain ghost tests "
+            f"Skill-R-D-71: {len(hits)} test file(s) may contain ghost tests "
             "(mocking the system under test instead of dependencies):"
         )
         for h in hits[:5]:

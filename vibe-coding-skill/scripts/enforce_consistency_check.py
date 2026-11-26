@@ -76,21 +76,21 @@ _PURE_EXTENSION_RULES = {
     "R68e",  # block edit when spec not in-progress
     "R69",   # check ignored .agents/ files
     "R8.43", # block VIBE_SKIP_COMMIT_MSG_HOOK
-    "R-D-71", # ghost test ban (advisory)
-    "R-D-72", # degradation-path coverage (advisory)
-    "R-D-73", # AC numeric grep verification (advisory)
-    "R-D-74", # snapshot recency tolerance
-    "R-D-75", # follow-up tag must include spec-id
-    "R-D-76", # review must be verifiably independent (script-path gate)
-    "R-D-76-fallback", # grep-based fallback justification
+    "Skill-R-D-71", # ghost test ban (advisory)
+    "Skill-R-D-72", # degradation-path coverage (advisory)
+    "Skill-R-D-73", # AC numeric grep verification (advisory)
+    "Skill-R-D-74", # snapshot recency tolerance
+    "Skill-R-D-75", # follow-up tag must include spec-id
+    "Skill-R-D-76", # review must be verifiably independent (script-path gate)
+    "Skill-R-D-76-fallback", # grep-based fallback justification
     "R-D-77", # medium/high-risk cannot use grep fallback
-    "R-D-79", # bug diagnosis three-layer evidence method
-    "R-D-80", # operator precedence trap
-    "R-D-81", # spec scope locked before plan
-    "R-D-82", # verify command exit code policy
-    "R-D-83", # medium-risk spec >=3 review rounds (R-D-77 v2)
-    "R-D-84", # pi-agent short prompt fallback template
-    "R-D-87", # project documentation discipline (docs/ maintenance)
+    "Skill-R-D-79", # bug diagnosis three-layer evidence method
+    "Skill-R-D-80", # operator precedence trap
+    "Skill-R-D-81", # spec scope locked before plan
+    "Skill-R-D-82", # verify command exit code policy
+    "Skill-R-D-83", # medium-risk spec >=3 review rounds (R-D-77 v2)
+    "Skill-R-D-84", # pi-agent short prompt fallback template
+    "Skill-R-D-87", # project documentation discipline (docs/ maintenance)
     "IC6",    # before_agent_start self-check prompt (Interaction Contract #6);
               # pure extension — no CLI gate by design (a self-check, not a block)
 }
@@ -107,7 +107,7 @@ _KNOWN_CLI_IMPLS: dict[str, list[tuple[str, str]]] = {
     "R8.43": [
         ("commit.py", "commit_msg_hook"),
     ],
-    "R-D-59": [
+    "Skill-R-D-59": [
         ("set_status.py", "independent_review"),
     ],
     "R-D-68": [

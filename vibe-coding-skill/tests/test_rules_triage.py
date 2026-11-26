@@ -17,7 +17,7 @@ BOUND = """> 状态: adopted
 
 ## R53 review-summary 格式
 
-内容。R-D-76 独立评审校验。
+内容。Skill-R-D-76 独立评审校验。
 <!-- ENFORCE: id=R30c, hook=tool_call -->
 """
 

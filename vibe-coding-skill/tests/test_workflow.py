@@ -14649,7 +14649,7 @@ class AdvanceDoneRetroReminderTests(unittest.TestCase):
             retro_dir = _Path(tmp) / ".agents" / "retros"
             retro_dir.mkdir(parents=True, exist_ok=True)
             (retro_dir / "demo.md").write_text(
-                "# demo retro\n\n## 实质合规自证 (R-D-69)\n\n"
+                "# demo retro\n\n## 实质合规自证 (Skill-R-D-69)\n\n"
                 "- **evidence 命令是否真实执行**: 是，pytest tests/ -v → 9/9 passed\n"
                 "- **review 是否真正独立**: 是，独立 subagent 审查了 3 个文件\n\n"
                 "## 沉淀落点\n\n"

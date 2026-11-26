@@ -107,13 +107,13 @@ def _find_tidy_actions(project_root: str) -> list[dict]:
                     "reason": f"rules/proposed/ has {len(stale_rules)} rules older than 60 days still in proposed status: {', '.join(stale_rules[:5])}",
                 })
 
-    # === docs/ tidy actions (R-D-87) ===
+    # === docs/ tidy actions (Skill-R-D-87) ===
     docs_dir = os.path.join(project_root, "docs")
     if not os.path.isdir(docs_dir):
         actions.append({
             "action": "advise",
             "src": "docs/",
-            "reason": "docs/ directory missing - run `vibe docs-init <project_root> --apply` (R-D-87)",
+            "reason": "docs/ directory missing - run `vibe docs-init <project_root> --apply` (Skill-R-D-87)",
         })
     else:
         if not os.path.exists(os.path.join(docs_dir, "README.md")):
@@ -177,7 +177,7 @@ def _find_tidy_actions(project_root: str) -> list[dict]:
             except OSError:
                 pass
 
-        # R-D-87: advise when docs/ root has >15 files (suggest subdirs)
+        # Skill-R-D-87: advise when docs/ root has >15 files (suggest subdirs)
         try:
             root_md_files = [f for f in os.listdir(docs_dir)
                              if f.endswith(".md") and os.path.isfile(os.path.join(docs_dir, f))]

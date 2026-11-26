@@ -66,7 +66,7 @@ class DoctorUtf8Tests(unittest.TestCase):
         self.assertTrue(any(WARN_MARKERS["docs_stale"] in w for w in result["warnings"]))
 
     def test_bad_py_in_tests_no_longer_kills_doctor(self) -> None:
-        # discovered by this test suite: R-D-70a and R-D-71 glob tests/**/*.py
+        # discovered by this test suite: R-D-70a and Skill-R-D-71 glob tests/**/*.py
         import tempfile
         import shutil
 

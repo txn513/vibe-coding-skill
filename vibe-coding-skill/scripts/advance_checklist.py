@@ -402,7 +402,7 @@ def _check_fund_spec_plan_eval_rounds(
         if cap_hit:
             return (
                 f"方案评估循环已跑 {rounds} 轮（超过上限 {max_rounds}）后才 APPROVED："
-                f"请上报管理员复盘为何未提前收敛 (Rule 71/R-D-83b)"
+                f"请上报管理员复盘为何未提前收敛 (Rule 71/Skill-R-D-83b)"
             )
         return None
     near = _near_plan_eval_files(project_root, spec_name)

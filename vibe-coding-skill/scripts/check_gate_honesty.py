@@ -166,7 +166,7 @@ def _probe_s4_long_run_fake_green() -> tuple[bool, str]:
 
 
 def _probe_rd76_session_binding() -> tuple[bool, str]:
-    """R-D-76: log noise / a foreign spec artifact must stay RED; a real
+    """Skill-R-D-76: log noise / a foreign spec artifact must stay RED; a real
     artifact bound to this spec must be GREEN. Guards against the gate
     rotting back into a log grep (self-pollution hole, 2026-11-09)."""
     import review_session
@@ -183,7 +183,7 @@ def _probe_rd76_session_binding() -> tuple[bool, str]:
         Path(log).write_text(
             "- `2026-07-01T00:00:00Z` `R10` `action=pass` "
             "message=`之前用 subagent 查过`\n"
-            "- `2026-11-09T00:00:00Z` `R-D-59` `action=block` "
+            "- `2026-11-09T00:00:00Z` `Skill-R-D-59` `action=block` "
             "cmd=`pi --print --no-session` message=`独立 subagent/session`\n",
             encoding="utf-8")
         # Plus an artifact belonging to a DIFFERENT spec.

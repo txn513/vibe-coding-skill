@@ -161,7 +161,7 @@ def init_project(path: str, project_type: str = "generic", force: bool = False) 
         else:
             print(f"   ⚠️  bugs.inbox=true 但 templates/bug-inbox.md 不存在")
 
-    # R-D-87: docs/ scaffold creation. Use docs_init.py to leverage
+    # Skill-R-D-87: docs/ scaffold creation. Use docs_init.py to leverage
     # auto-detection of modules from .agents/specs/. Idempotent — only
     # creates missing files.
     try:
@@ -238,7 +238,7 @@ def init_project(path: str, project_type: str = "generic", force: bool = False) 
     print(f"   .agents/policy-differences.md — 待确认规范差异摘要 ({len(policy_manifest.get('review_items', []))} 项)")
     print(f"   .git/hooks/commit-msg — 阻止 raw git commit（Rule 53）")
     print(f"   .gitignore — 忽略 vibe 生成文件")
-    print(f"   docs/ — 项目文档骨架 (R-D-87, 跑  自动填充)")
+    print(f"   docs/ — 项目文档骨架 (Skill-R-D-87, 跑  自动填充)")
 
 
 def _read(name: str) -> str:
