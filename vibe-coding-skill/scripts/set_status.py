@@ -755,7 +755,7 @@ def set_status(
     force_reason: str | None = None,
     actor: str = "",
     role: str = "",
-    auto_changelog: bool = True,
+    auto_changelog: bool = False,
     changelog_version: str = "",
     allow_dirty: bool = False,
     no_checklist: bool = False,
@@ -1001,6 +1001,13 @@ def set_status(
     # Auto-generate changelog on a successful released transition.
     # Skipped on --force (user opted out of the workflow) and when
     # auto_changelog is explicitly disabled.
+    #
+    # 🔴 2026-11-26: default flipped True -> False. Measured in one real project:
+    # 1020 changelog files, 640 of them `unreleased-<timestamp>`, up to 52 in a
+    # single day. Every `released` transition minted a file nobody read. The
+    # generator itself is fine — the *automatic* trigger was the problem.
+    # Explicit `vibe changelog` still works; passing auto_changelog=True still
+    # auto-generates. This is a subtraction, not a new rule.
     if new_status == "released" and not force and auto_changelog:
         version = changelog_version.strip() or (
             "unreleased-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")

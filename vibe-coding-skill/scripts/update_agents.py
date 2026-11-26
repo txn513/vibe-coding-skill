@@ -121,13 +121,26 @@ def _extract_existing_version(agents_content: str) -> str | None:
 
 
 def update_agents(project_root: str, force: bool = False) -> dict:
-    """Update the phase-gates section in project's AGENTS.md.
-    
+    """Update project's AGENTS.md from the latest template.
+
+    2026-11-26: this used to extract a `## 阶段强制规范（Phase Gates）` section
+    from `templates/agents-phase-gates.md`. Measured: **that heading does not
+    exist in either template** (it only lives in SKILL.md) → the command failed
+    100% of the time with `模板中找不到 '## 阶段强制规范（Phase Gates）' 标记`.
+    Worse, `refresh_context` wrapped it in `try/except: pass`, so
+    `vibe context-refresh` looked healthy while silently failing every run.
+    Zero test coverage, so nobody noticed.
+
+    Now it forwards to `upgrade_agents`, which does the same job correctly
+    (whole-section merge + preserves project content + renders `{{RULES_INDEX}}`)
+    and HAS tests. The command name is kept so the 9 docs referencing
+    `vibe update-agents` and the `refresh_context` call site keep working.
+
     Returns:
         dict with keys: success (bool), message (str), version (str), updated (bool)
     """
     agents_path = os.path.join(project_root, "AGENTS.md")
-    
+
     if not os.path.exists(agents_path):
         return {
             "success": False,
@@ -135,20 +148,51 @@ def update_agents(project_root: str, force: bool = False) -> dict:
             "version": "",
             "updated": False,
         }
-    
+
     with open(agents_path, encoding="utf-8") as f:
-        existing_content = f.read()
-    
+        before = f.read()
+
     try:
-        template_content = _read_template()
-    except (FileNotFoundError, ValueError) as e:
+        import upgrade_agents
+        rc = upgrade_agents.upgrade_agents(project_root)
+    except Exception as exc:  # noqa: BLE001 — 返回结构化错误，由调用方决定是否打印
         return {
             "success": False,
-            "message": f"读取模板失败: {e}",
+            "message": f"转发 upgrade_agents 失败: {exc}",
             "version": "",
             "updated": False,
         }
-    
+
+    with open(agents_path, encoding="utf-8") as f:
+        after = f.read()
+
+    updated = before != after
+    return {
+        "success": rc == 0,
+        "message": (
+            "AGENTS.md 已按模板升级" if updated
+            else "AGENTS.md 已是最新（无变化）"
+        ),
+        "version": "",
+        "updated": updated,
+    }
+
+
+def _legacy_update_agents_unused(project_root: str, force: bool = False) -> dict:
+    """旧实现（保留仅为追溯，不再被调用）。见 update_agents 的 docstring。"""
+    agents_path = os.path.join(project_root, "AGENTS.md")
+
+    if not os.path.exists(agents_path):
+        return {"success": False, "message": "AGENTS.md 不存在", "version": "", "updated": False}
+
+    with open(agents_path, encoding="utf-8") as f:
+        existing_content = f.read()
+
+    try:
+        template_content = _read_template()
+    except (FileNotFoundError, ValueError) as e:
+        return {"success": False, "message": f"读取模板失败: {e}", "version": "", "updated": False}
+
     try:
         phase_gates_section = _extract_phase_gates_section(template_content)
     except ValueError as e:

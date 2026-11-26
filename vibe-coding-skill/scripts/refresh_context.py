@@ -131,9 +131,20 @@ def refresh_context(project_root: str) -> None:
                 # Version matches, no update needed
                 pass
             elif result.get("success") and result.get("updated"):
-                phase_gates_advisory.append(f"阶段强制规范已更新: {result.get('message')}")
-    except Exception:
-        pass  # Don't fail context-refresh if phase-gates check fails
+                phase_gates_advisory.append(f"AGENTS.md 已升级: {result.get('message')}")
+            elif not result.get("success"):
+                # 2026-11-26: 这里原来是 `except Exception: pass` —— 实测
+                # update_agents 因「模板里找不到标记」100% 失败，而
+                # `vibe context-refresh` 每次都显示正常，坏了几周没人知道。
+                # 不阻断（context-refresh 的主职责是刷上下文），但必须**说出来**。
+                phase_gates_advisory.append(
+                    f"⚠️  AGENTS.md 升级失败（context-refresh 本身已完成）: "
+                    f"{result.get('message')}"
+                )
+    except Exception as exc:  # noqa: BLE001 — 仍不阻断，但不再静默
+        phase_gates_advisory.append(
+            f"⚠️  AGENTS.md 升级异常（context-refresh 本身已完成）: {exc}"
+        )
 
     print(f"✅ AGENTS.md 已刷新 ({now})")
     if updates:
