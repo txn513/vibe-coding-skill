@@ -47,15 +47,20 @@ def build_index(skill_md: str) -> str:
         f"本 Skill 共 **{len(rules)} 条** Rule。下表由 `scripts/gen_rules_index.py` "
         "**从 SKILL.md 自动生成**（新增规则无需改模板）。",
         "",
-        "| 规则 | 标题 |",
+        "> ⚠️ **编号带 `Skill-` 前缀，与项目规则表是两个独立体系**：",
+        "> skill 规则跨项目通用，项目规则（`.agents/rules/`）只服务本项目，",
+        "> 两者各自独立递增 → 裸编号会撞车（实测 5 处，如 `R-D-88` 在两边指不同规则）。",
+        "> 看到 `Skill-R-D-xx` = 查 SKILL.md；看到 `R-D-xx` = 查本项目 `.agents/rules/`。",
+        "",
+        "| Skill 规则 | 标题 |",
         "|---|---|",
     ]
     for rid, title in rules:
-        lines.append(f"| `{rid}` | {title} |")
+        lines.append(f"| `Skill-{rid}` | {title} |")
     lines.append("")
     lines.append(
-        "> 需要正文时：`grep -A 40 \"^## Rule <编号>:\" <skill>/SKILL.md`"
-        "（或直接问 Agent「按 R-D-xx 做」）。"
+        "> 需要正文时：`grep -A 40 \"^## Rule R-D-xx:\" <skill>/SKILL.md`"
+        "（注意 SKILL.md 内部仍用裸号；或直接问 Agent「按 Skill-R-D-xx 做」）。"
     )
     return "\n".join(lines)
 

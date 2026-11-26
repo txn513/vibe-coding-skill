@@ -219,20 +219,43 @@ def upgrade_agents(project_root: str, dry_run: bool = False) -> int:
 
     merged, changes = merge_agents(existing, template)
 
-    # 模板里带 {{RULES_INDEX}} 占位符（规则索引自动生成）—— merge 是逐段文本合并，
-    # 不经过 init_project 的 _render，所以这里必须补渲染，否则存量项目看到字面量
-    # `{{RULES_INDEX}}`（2026-11-26 实测 bug）。
-    if "{{RULES_INDEX}}" in merged:
-        try:
-            from gen_rules_index import build_index
+    # 规则索引（自动生成）—— 两件事都要做：
+    #
+    # ① 占位符还在（首次渲染 / 模板刚升级）→ 替换 `{{RULES_INDEX}}`
+    # ② 占位符已不在（存量项目渲染过一次）→ **按特征找到旧索引段整段替换**
+    #
+    # ② 是 2026-11-26 修的第二个 bug：`merge_agents` 逐段合并时保留 existing，
+    # 所以第一次渲染后占位符就没了 → 后续新增 skill 规则**永远不会同步**进
+    # 存量项目的 AGENTS.md。实测：SKILL.md 已 22 条，本项目索引仍写「21 条」。
+    try:
+        from gen_rules_index import build_index
 
-            skill_md = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md"
-            )
-            with open(skill_md, encoding="utf-8") as _f:
-                merged = merged.replace("{{RULES_INDEX}}", build_index(_f.read()))
+        skill_md = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md"
+        )
+        with open(skill_md, encoding="utf-8") as _f:
+            new_index = build_index(_f.read())
+
+        if "{{RULES_INDEX}}" in merged:
+            merged = merged.replace("{{RULES_INDEX}}", new_index)
             changes.append("渲染: 规则索引（{{RULES_INDEX}} 从 SKILL.md 生成）")
-        except Exception as _exc:  # noqa: BLE001
+        else:
+            # ② 找已渲染的索引段并整段替换
+            import re as _re
+
+            # 起始：`本 Skill 共 **N 条** Rule。`（gen_rules_index 的固定开头）
+            m = _re.search(r"^本 Skill 共 \*\*\d+ 条\*\* Rule。", merged, _re.M)
+            if m:
+                start = m.start()
+                # 结束：下一个 `## ` 标题（索引段本身不含 ## 标题）
+                nxt = _re.search(r"^## ", merged[start:], _re.M)
+                end = start + nxt.start() if nxt else len(merged)
+                old_block = merged[start:end]
+                if old_block.rstrip() != new_index.rstrip():
+                    merged = merged[:start] + new_index + "\n\n" + merged[end:].lstrip("\n")
+                    changes.append("刷新: 规则索引（存量项目按段替换）")
+    except Exception as _exc:  # noqa: BLE001
+        if "{{RULES_INDEX}}" in merged:
             merged = merged.replace(
                 "{{RULES_INDEX}}",
                 f"> ⚠️ 规则索引渲染失败：{_exc}（请检查 Skill 安装完整性）",
