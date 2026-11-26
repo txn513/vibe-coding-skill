@@ -1941,6 +1941,11 @@ protecting something else.
 
 ### 89d. A mutation that stays green may be blocked by the *environment*, not by a weak assertion
 
+> **Prerequisite**: pass 89e's four scaffold gates first. If the probe ran with the wrong
+> interpreter, without the test files, or judges only by exit code, it cannot even tell whether
+> the mutation *should* have gone red — environment questions are moot at that point.
+> (Numbering reflects discovery order, not reading order: 89e -> 89d.)
+
 A mutation probe only proves something when the mutated code **would actually fail in the
 environment it runs in**. If the defect is environment-dependent — wall-clock time, timezone,
 locale, platform, filesystem ordering, random seed, data state — then running the mutation in an
