@@ -219,6 +219,26 @@ def upgrade_agents(project_root: str, dry_run: bool = False) -> int:
 
     merged, changes = merge_agents(existing, template)
 
+    # 模板里带 {{RULES_INDEX}} 占位符（规则索引自动生成）—— merge 是逐段文本合并，
+    # 不经过 init_project 的 _render，所以这里必须补渲染，否则存量项目看到字面量
+    # `{{RULES_INDEX}}`（2026-11-26 实测 bug）。
+    if "{{RULES_INDEX}}" in merged:
+        try:
+            from gen_rules_index import build_index
+
+            skill_md = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md"
+            )
+            with open(skill_md, encoding="utf-8") as _f:
+                merged = merged.replace("{{RULES_INDEX}}", build_index(_f.read()))
+            changes.append("渲染: 规则索引（{{RULES_INDEX}} 从 SKILL.md 生成）")
+        except Exception as _exc:  # noqa: BLE001
+            merged = merged.replace(
+                "{{RULES_INDEX}}",
+                f"> ⚠️ 规则索引渲染失败：{_exc}（请检查 Skill 安装完整性）",
+            )
+            changes.append(f"警告: 规则索引渲染失败（{_exc}）")
+
     # Retrofit: inject AGENT-MANDATORY Session Recovery section if missing (2026-07-14)
     merged, mandatory_changes = _inject_mandatory_section(merged, template)
     changes += mandatory_changes

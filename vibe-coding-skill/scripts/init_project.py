@@ -72,6 +72,7 @@ def init_project(path: str, project_type: str = "generic", force: bool = False) 
         "PROJECT_NAME": project_name,
         "PROJECT_DESCRIPTION": defaults["description"],
         "LANGUAGE_RUNTIME": defaults["language"],
+        "RULES_INDEX": _rules_index(),
         "FRAMEWORK": defaults["framework"],
         "DATABASE": defaults["database"],
         "DEPLOYMENT": defaults["deployment"],
@@ -246,6 +247,29 @@ def _read(name: str) -> str:
         with open(p) as f:
             return f.read()
     return ""
+
+
+def _rules_index() -> str:
+    """从 SKILL.md 实时抽取规则索引（新增规则自动生效，无需改模板）。"""
+    try:
+        from gen_rules_index import build_index  # 同目录
+    except ImportError:
+        try:
+            import importlib.util as _iu
+
+            _p = os.path.join(os.path.dirname(__file__), "gen_rules_index.py")
+            _spec = _iu.spec_from_file_location("gen_rules_index", _p)
+            _m = _iu.module_from_spec(_spec)
+            _spec.loader.exec_module(_m)
+            build_index = _m.build_index
+        except Exception:
+            return "> ⚠️ 规则索引生成失败（gen_rules_index.py 不可用）—— 请查 Skill 安装完整性。"
+    try:
+        skill_md = os.path.join(os.path.dirname(os.path.dirname(__file__)), "SKILL.md")
+        with open(skill_md, encoding="utf-8") as f:
+            return build_index(f.read())
+    except Exception as exc:  # noqa: BLE001
+        return f"> ⚠️ 规则索引生成失败：{exc}"
 
 
 def _render(template: str, vars: dict) -> str:

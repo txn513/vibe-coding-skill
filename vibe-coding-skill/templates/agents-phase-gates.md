@@ -118,6 +118,10 @@ Discovery → Spec → Plan → Execute → Verify → Review → Release → Ob
 
 **Related**: `R-D-119`（门禁必做反向探针）/ `R-D-190`（门禁必须回答「它漏什么」）。
 
+## 规则索引（自动生成）
+
+{{RULES_INDEX}}
+
 ## 技术栈
 
 - **语言/运行时**: {{LANGUAGE_RUNTIME}}
