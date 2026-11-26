@@ -2019,6 +2019,31 @@ fired", not "wrong reason". If your probe cannot distinguish those two, it canno
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
 
+## Rule R-D-323: 反向门禁必须验证能抓住「等价改写」
+
+> 来源: 项目侧实测（2026-11-20 spec `fix-tz-source-mixed-audit`）；
+> 2026-11-26 复核发现该规则只在项目 `.agents/rules/`，skill 正文缺失。
+
+**规则**：任何「禁止出现 X」型门禁（负向门禁）的反向探针，不能只造**字面违规**，
+必须再造**等价改写**——即语义相同但写法不同的违规，确认门禁**也能抓住**。
+
+| 层 | 只测字面（不够） | 必须加测等价改写 |
+|---|---|---|
+| 时间源 | `datetime.now()` | `datetime.today()` / `time.time()` / `now().timestamp()` |
+| 硬编码常量 | `2026-08` | `f"{y}-{m:02d}"` / `strftime("%Y-%m")` |
+| 未定义引用 | `foo()` | `getattr(mod, "foo")()` / `eval("foo()")` |
+| 裸 import | `from x import y` 在函数内 | `importlib.import_module("x").y` |
+
+**为什么**：只测字面违规 = 门禁只是「关键词黑名单」。真实违规往往用等价写法，
+黑名单抓不到 → 门禁给出**虚假安全感**（R-D-190 ② 的「它漏掉什么」具体化）。
+
+**判据**：反向探针清单里，每个负向判据至少 1 条等价改写样例；
+`Probe:` 行必须写明「字面 + 等价改写各 N 例」。
+
+**已知漏检**：等价改写的枚举不可能完备（图灵完备语言里「同一语义」有无穷种写法）；
+本规则只要求「想到的都要测」，不要求穷举。
+
+
 ## State Model
 
 Normal states are:

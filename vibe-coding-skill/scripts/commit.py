@@ -94,6 +94,17 @@ Multi-file 写法 (推荐换行分隔, 2026-07-11):
     --review-summary 'app.py: L789 area; L1130 area; utils.py: 加 helper'
                             ^^^^^^^^ splitter 切开, 后续 part 缺 : 触发 missing_line_refs
 
+纯版本串 / 机械替换文件 (2026-11-26 实测踩坑):
+  整份 diff 只有版本号/日期串替换的文件（如 index.html 的 `?v=` 批量 bump）
+  仍然需要行号 —— 但写法要说明「整份都是替换」，否则会被判缺行号。
+
+  ❌ `index.html: 全部资源引用行都改了`        ← 无 L 号 → missing_line_refs
+  ✅ `index.html: L30-34 等全部资源引用行——全 diff 82 行均为版本串替换`
+  ✅ `sw.js: L1-L5 CACHE_NAME 递增——其余无改动`
+
+  判据: 至少给一个 L 号（可以是范围），再加一句「其余是什么」。
+  同类: admin.html / 404.html 等 7 页的 `?v=` 批量替换。
+
   默认行为: 换行最稳, 描述里出现 ; 时也用换行更安全."""
 
 
