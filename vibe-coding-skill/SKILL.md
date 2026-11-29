@@ -677,7 +677,7 @@ project).
     46f. **Gate honesty ratchet (D1)**: `vibe check-gate-honesty` runs
     registered probes — each constructs a deliberate violation and
     asserts its gate goes RED. `GATE_PROBES` in
-    `scripts/check_gate_honesty.py` is the manifest: every NEW gate must
+    `scripts/gate_probe_ratchet.py` is the manifest: every NEW gate must
     register a probe (a gate absent from the registry is not probed).
     A probe failing means the gate rotted or its signature drifted.
     46g. **Permanently-red advisory gates are zero-signal cost (S1)**:

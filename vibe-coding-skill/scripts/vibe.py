@@ -1143,7 +1143,7 @@ def main() -> None:
             raise SystemExit(rc)
 
     elif args.operation == "check-gate-honesty":
-        import check_gate_honesty as _honesty
+        import gate_probe_ratchet as _honesty
         rc = _honesty.main([
             *(["--all"] if args.all else []),
             *(["--list"] if args.list else []),

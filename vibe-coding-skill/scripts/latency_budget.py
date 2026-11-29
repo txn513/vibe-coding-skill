@@ -170,7 +170,7 @@ class _Timer:
 # later — not a hand-typed shell script per audit.
 #
 # Honesty rule (audit §6): "变快必须同时证明没变瞎" — faster alone is
-# not a pass; the reverse probes live in check_gate_honesty. This file
+# not a pass; the reverse probes live in gate_probe_ratchet. This file
 # only measures; it never edits anything.
 # ---------------------------------------------------------------------------
 
