@@ -8,6 +8,7 @@ for a deliberately broken gate must go red (ratchet self-check).
 
 import io
 import sys
+import pathlib
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -71,5 +72,27 @@ class GateHonestyTests(unittest.TestCase):
         self.assertIn('"check-gate-honesty"', src)
 
 
+class TestCliWiring(unittest.TestCase):
+    def test_cli_list_works(self):
+        """反向前提：修之前这条必红（AttributeError）。"""
+        import subprocess
+        import sys
+        cli = pathlib.Path(__file__).resolve().parents[1] / "scripts" / "vibe.py"
+        r = subprocess.run(
+            [sys.executable, str(cli), "check-gate-honesty", "--list"],
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(r.returncode, 0, f"CLI 报错:\n{r.stderr[-800:]}")
+        self.assertIn("b1_record_review_selfcheck", r.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+# ── CLI 接线回归（2026-11-29 修的既有 bug）────────────────────────────
+#
+# 背景：check-gate-honesty 的 parser 从未定义 project_root，而 vibe.py 的
+# `root = os.path.abspath(args.project_root)` 无条件访问它 → 该子命令走 CLI
+# 一直报 AttributeError，**从来没工作过**（但模块直接调用正常，所以单测没发现）。
+#
+# 这个测试跑**真实 CLI 进程**，不是 import 模块 —— 只有这样才守得住接线。

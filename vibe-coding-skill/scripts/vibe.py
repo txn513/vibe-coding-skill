@@ -932,7 +932,22 @@ def main() -> None:
             raise SystemExit(rc)
         return
 
-    root = os.path.abspath(args.project_root)
+    # root-less 子命令：不需要 project_root（2026-11-29 修既有 bug ——
+    # `vibe check-gate-honesty` 的 parser 从未定义 project_root，而下面的
+    # `root = os.path.abspath(args.project_root)` 无条件访问它 → 该子命令一直报
+    # AttributeError，从来没工作过。同步把 getattr 兜底，防未来新命令再犯。）
+    if args.operation == "check-gate-honesty":
+        import gate_probe_ratchet as _honesty
+        rc = _honesty.main([
+            *(["--all"] if args.all else []),
+            *(["--list"] if args.list else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
+        return
+
+    root = os.path.abspath(getattr(args, "project_root", os.getcwd()))
     if args.operation == "status":
         project_status.project_status(root, args=args)
     elif args.operation == "next":
@@ -1137,16 +1152,6 @@ def main() -> None:
         rc = _triage.main([
             args.project_root,
             *(["--apply"] if args.apply else []),
-            *(["--json"] if args.json else []),
-        ])
-        if rc:
-            raise SystemExit(rc)
-
-    elif args.operation == "check-gate-honesty":
-        import gate_probe_ratchet as _honesty
-        rc = _honesty.main([
-            *(["--all"] if args.all else []),
-            *(["--list"] if args.list else []),
             *(["--json"] if args.json else []),
         ])
         if rc:
