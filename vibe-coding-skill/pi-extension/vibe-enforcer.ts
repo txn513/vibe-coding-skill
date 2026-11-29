@@ -260,7 +260,7 @@ function checkOverrideSession(projectRoot: string): { ok: boolean; detail: strin
  * 修法：从命令里解析 `cd <path>`（支持引号/半引号/括号），取**最后一个**生效的 cd，
  * 用它定位项目根；解析不到则用会话根（保持原有行为）。
  */
-function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): string {
+export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): string {
   // 只认「命令级」的 cd：行首、或在 ; & | ( 之后
   const re = /(?:^|[;&|(]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/g;
   let target = "";
