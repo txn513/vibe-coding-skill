@@ -27,3 +27,4 @@ FEEDBACK-*-AGENT.md
 FEEDBACK-*-UPDATED.md
 FEEDBACK-*-SESSION-RECOVERY.md
 .agents/.vibe-review-pending
+.agents/.vibe-pending-reviews.json
