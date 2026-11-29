@@ -29,6 +29,7 @@ import os
 import re
 import signal
 import subprocess
+import time as _time_mod
 import sys
 import code_pattern_gate
 
@@ -1107,7 +1108,32 @@ def _run(
         start_new_session=True,  # own process group → killpg reaches children
     )
     try:
-        out, err = proc.communicate(timeout=timeout)
+        # 心跳（2026-11-27，spec feat-unified-runner-tool-layer）：
+        # verify 子进程在 `communicate()` 期间**零输出**，长跑时界面看着像卡死
+        # （用户两次质问「退出了为什么还在跑」）。这里只**增加可见性**，
+        # 不改返回值、不改超时语义、不改判据 —— 心跳写 stderr，30s 一行。
+        import threading as _threading
+        _beat_stop = _threading.Event()
+        _beat_start = _time_mod.monotonic()
+
+        def _beat() -> None:
+            while not _beat_stop.wait(_verify_heartbeat_seconds()):
+                _elapsed = int(_time_mod.monotonic() - _beat_start)
+                try:
+                    print(
+                        f"    … verify 仍在运行 {_elapsed}s（{argv[0] if argv else ''}）",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                except Exception:
+                    return
+
+        _beat_thread = _threading.Thread(target=_beat, daemon=True)
+        _beat_thread.start()
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        finally:
+            _beat_stop.set()
     except subprocess.TimeoutExpired as exc:
         _kill_process_group(proc)
         try:
@@ -1217,6 +1243,16 @@ def _kill_process_group(proc: subprocess.Popen) -> None:
 # any healthy suite while still failing long before a human gives up and
 # kills the terminal (which is what leaves orphans behind).
 DEFAULT_VERIFY_TIMEOUT_SECONDS = 900
+
+
+def _verify_heartbeat_seconds() -> float:
+    """心跳间隔（秒）。默认 30；`VIBE_VERIFY_HEARTBEAT_SECONDS` 可覆盖（测试/排障用）。"""
+    raw = os.environ.get("VIBE_VERIFY_HEARTBEAT_SECONDS")
+    try:
+        v = float(raw) if raw is not None else 30.0
+    except (TypeError, ValueError):
+        return 30.0
+    return v if v > 0 else 30.0
 
 
 def _resolve_verify_timeout(workflow: dict) -> float:

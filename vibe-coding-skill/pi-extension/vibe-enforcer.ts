@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 interface EnforceRule {
@@ -248,6 +249,44 @@ function checkOverrideSession(projectRoot: string): { ok: boolean; detail: strin
 }
 
 
+/** 从命令文本解析出「这条命令实际在哪个项目里跑」。
+ *
+ * 问题（2026-11-26 实测）：R53b 的 step-1 检查读的是 `session_start` 时固定的
+ * `projectRoot`（= 会话 cwd）。但当命令是 `cd /其他仓库 && vibe commit ...` 时：
+ *   - step 1 的 pass 记录由 vibe.py 写进**那个仓库**的 .agents/enforcer-log.md（正确）
+ *   - 而 R53b 仍读会话根的日志 → 找不到 → **误拦**
+ * 实测：在 gate-kit 里改代码提交时，被「必须先跑 step 1」拦住，而 step 1 明明跑过。
+ *
+ * 修法：从命令里解析 `cd <path>`（支持引号/半引号/括号），取**最后一个**生效的 cd，
+ * 用它定位项目根；解析不到则用会话根（保持原有行为）。
+ */
+function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): string {
+  // 只认「命令级」的 cd：行首、或在 ; & | ( 之后
+  const re = /(?:^|[;&|(]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|)]+))/g;
+  let target = "";
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cmd)) !== null) {
+    const t = m[1] || m[2] || m[3] || "";
+    if (t) target = t; // 取最后一个生效的
+  }
+  if (!target) return sessionProjectRoot;
+
+  let expanded = target;
+  if (target === "~" || target.startsWith("~/")) {
+    expanded = path.join(os.homedir(), target.slice(1));
+  } else if (!path.isAbsolute(target)) {
+    expanded = path.resolve(sessionProjectRoot, target);
+  }
+  try {
+    if (!fs.existsSync(expanded)) return sessionProjectRoot;
+    const resolved = findProjectRoot(expanded);
+    return fs.existsSync(path.join(resolved, ".agents")) ? resolved : sessionProjectRoot;
+  } catch {
+    return sessionProjectRoot;
+  }
+}
+
+
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
   const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
   const ts = new Date().toISOString();
@@ -386,8 +425,11 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
           // R53b (2nd): block --reviewed without step 1 review
           if (id === "R53b" && rule.action === "block_without_review") {
             // Check if enforcer-log has a step 1 (vibe commit without --reviewed) entry
-            // for the current project in the last 10 minutes
-            const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
+            // 修（2026-11-26）：读**命令实际所在项目**的日志，不是会话根 ——
+            // `cd /其他仓库 && vibe commit ...` 时 step 1 记录写在那个仓库（vibe.py 写），
+            // 读会话根会永远找不到 → 误拦。详见 resolveCmdProjectRoot 的注释。
+            const cmdRoot = resolveCmdProjectRoot(cmd, projectRoot);
+            const logPath = path.join(cmdRoot, ".agents", "enforcer-log.md");
             let hasStep1 = false;
             try {
               if (fs.existsSync(logPath)) {
@@ -404,10 +446,10 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             if (!hasStep1) {
               const msg = "必须先跑 vibe commit (step 1) 看 diff 并审查，才能加 --reviewed。不能跳过 step 1 直接 step 2。";
               ctx.ui.notify(`🚫 R53b: ${msg}`, "warning");
-              appendEnforcerLog(projectRoot, "R53b", "block", cmd, msg);
+              appendEnforcerLog(cmdRoot, "R53b", "block", cmd, msg);
               return blockWithWarning(msg);
             }
-            appendEnforcerLog(projectRoot, "R53b", "pass", cmd, "Step 1 review found in log");
+            appendEnforcerLog(cmdRoot, "R53b", "pass", cmd, "Step 1 review found in log");
           }
 
           // R53c: governance batch review gate
