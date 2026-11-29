@@ -8,8 +8,7 @@ dist/
 build/
 
 # Backups / OS
-*.bak
-*.bak.*
+*.bak*
 .DS_Store
 *~
 *.swp
