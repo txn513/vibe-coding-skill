@@ -1844,14 +1844,40 @@ def commit(
     # this blocks, with an explicit auditable exemption (--no-spec-reason
     # → No-Spec-Reason trailer). Positioned BEFORE the diff display so a
     # doomed commit fails fast instead of after a full review round.
+    _commit_msg_for_gate = _extract_commit_message(commit_argv)
     if not no_spec_reason.strip() and _no_spec_in_progress_block(
-        project_root, _extract_commit_message(commit_argv)
+        project_root, _commit_msg_for_gate
     ):
-        print("🔒 提交门禁 — 业务代码提交但没有任何 in-progress spec (Rule 53 扩展):")
-        print("   本次提交包含业务代码，但 .agents/specs/ 中没有 in-progress 的 spec ——")
-        print("   spec-ready 校验、实施计划/方案评估 (Rule 71) 全部未执行，流程被整体跳过。")
-        print("   修复: vibe spec <name> 创建规格 → vibe advance <name> in-progress 后再提交;")
-        print("        推进前可跑 vibe preflight . <name> in-progress 一次看清全部硬门。")
+        # 2026-11-30: 文案要说清「到底缺什么」——
+        #   · trailer 指认的 spec 存在但状态不对 → 说清是哪个 spec、什么状态
+        #   · 没有 trailer / spec 不存在 → 才是「没有进行中的 spec」
+        # 旧文案只说「没有 in-progress 的 spec」，agent 看了不知道该 advance
+        # 哪个 spec，也看不出「我的 trailer 指向的 spec 已经是 done 了」。
+        _gate_spec = _commit_spec_status(project_root, _commit_msg_for_gate)
+        _gate_trailer = re.search(
+            r"^spec:\s*([A-Za-z0-9._-]+)[ \t]*$", _commit_msg_for_gate, re.MULTILINE
+        )
+        print("🔒 提交门禁 — 业务代码提交但没有对应的进行中 spec (Rule 53 扩展):")
+        if _gate_trailer:
+            _gate_name = _gate_trailer.group(1)
+            _gate_state = _gate_spec or "（spec 文件不存在）"
+            print(f"   本次提交声明的 spec 是「{_gate_name}」，它当前的状态是 {_gate_state} ——")
+            if _gate_spec in ("done", "cancelled", "superseded"):
+                print("   该 spec 已经收尾，它的工作已完成；此时再改业务代码说明：")
+                print("   ① 改动属于新工作 → 请新建 spec 并 advance 到 in-progress;")
+                print("   ② 属于该 spec 的返工 → 先 vibe advance <name> in-progress 再提交。")
+            elif _gate_spec is None:
+                print("   该 spec 文件不存在 —— trailer 写错了，或 spec 还没创建。")
+                print("   修复: 确认名字（vibe status . 看 spec 列表）或新建 spec 后再提交。")
+            else:
+                print("   业务代码的 spec-ready 校验、实施计划/方案评估 (Rule 71) 需要在")
+                print("   in-progress 阶段执行 —— 请先 vibe advance <name> in-progress。")
+        else:
+            print("   本次提交包含业务代码，但既没有 `spec:` trailer，也没有 in-progress 的 spec ——")
+            print("   spec-ready 校验、实施计划/方案评估 (Rule 71) 全部未执行，流程被整体跳过。")
+            print("   修复: vibe spec <name> 创建规格 → vibe advance <name> in-progress 后再提交;")
+            print("        或在 message 里写 `spec: <name>` trailer 指明本次提交属于哪个 spec。")
+        print("   推进前可跑 vibe preflight . <name> in-progress 一次看清全部硬门。")
         print("   豁免: 确实不走 spec 流程的改动 (基建/chore/依赖升级), 用")
         print("        vibe commit --no-spec-reason '<原因>' —— 原因写入 commit trailer 可审计。")
         print("<!-- vibe:commit_no_spec_gate: blocked -->")
