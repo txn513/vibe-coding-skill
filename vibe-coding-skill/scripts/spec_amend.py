@@ -51,6 +51,11 @@ def amend_spec(project_root: str, spec_name: str, description: str, apply: bool 
         print("   - 追加变更记录表格")
         print("   - bump Prompt version N → N+1（Rule 47）")
         print("   - 重置风险确认为 pending")
+        # 2026-11-30 实测：非破坏性 amend **同样会归档** evidence/plans/prompts
+        # （归档段在函数级、无 if 包裹）。原文案只列了 3 项 → 用户以为 evidence 会留着。
+        print("   - 归档现有 evidence / plans / prompts 到 .agents/archive/<spec>/<timestamp>/")
+        print("     （⚠️ 非破坏性 amend 也归档，只是不重置状态）")
+        print("   如果只是想改措辞并保留 evidence，改用：直接编辑 spec + vibe digest-cascade")
 
     if not apply:
         print()
@@ -171,22 +176,15 @@ def amend_spec(project_root: str, spec_name: str, description: str, apply: bool 
     else:
         print(f"ℹ️  无 plan 文件，跳过 digest 刷新: {spec_name}")
 
-    # C3 (audit 2026-11-04): non-destructive amend keeps review/evidence
-    # in place, so cascade their 规格摘要 to the new spec digest — H3's
-    # "typo fix = re-record three artifacts" ceremony only applies to
-    # destructive amends (which archive downstream per Rule 7 anyway).
-    # The cascade marker makes every touched file visible for review.
-    if not is_destructive:
-        try:
-            import digest_cascade as _dc
-            _result = _dc.cascade(project_root, spec_name, apply=True)
-            if _result["touched"]:
-                print(
-                    f"✅ digest 级联刷新 {len(_result['touched'])} 个下游文件 "
-                    f"(evidence/review)：请核对其语义仍成立"
-                )
-        except Exception as e:  # noqa: BLE001 — advisory, never block amend
-            print(f"⚠️  digest 级联跳过 ({spec_name}): {e}")
+    # 2026-11-30: 删除原 C3 的 cascade 块。原因（实测 + AST 证实）：
+    #   C3 的注释假设「non-destructive amend keeps review/evidence in place」，
+    #   但归档段在**函数级、无 if 包裹**（L196 起），即**任何 amend 都会归档**
+    #   evidence/reviews/plans/prompts。于是 cascade 刚把下游摘要刷成新 digest，
+    #   下一刻这些文件就被 `shutil.move` 移进 archive/ —— cascade 是**无效功**，
+    #   而且会让人误以为「摘要已对齐、无需重录」。
+    #   真正需要 cascade 的场景是「**直接编辑 spec**（不走 amend）」，那由独立命令
+    #   `vibe digest-cascade <root> <spec> --apply` 负责，与 amend 无关。
+    #   无测试守护本块（grep "cascade" tests/test_workflow.py 无命中），删除安全。
 
     # Governance upgrade candidate 2026-07-13: warn about stale evidence digests.
     from common import print_evidence_digest_advisory

@@ -108,10 +108,36 @@ class DigestCascadeTests(unittest.TestCase):
         src = (SCRIPTS / "vibe.py").read_text(encoding="utf-8")
         self.assertIn('"digest-cascade"', src)
 
-    def test_amend_wires_cascade_for_non_destructive(self) -> None:
+    def test_amend_does_not_cascade_because_it_archives(self) -> None:
+        """2026-11-30：`amend` **不该**调 cascade —— 它随后会把 evidence 归档走。
+
+        原测试 `test_amend_wires_cascade_for_non_destructive` 只断言源码里有
+        `digest_cascade` 和 `not is_destructive` 两个字符串（幽灵测试，不测行为），
+        而它守护的那个行为本身是**无效功**：
+          ① amend 的归档段在函数级、无 `if` 包裹（AST 确认 L196）
+             → **任何** amend 都会把 evidence/reviews/plans 移进 archive/
+          ② C3 的注释假设「non-destructive amend keeps review/evidence in place」
+             与实现矛盾（实测 draft 状态同样归档）
+          ③ 所以 cascade 刚刷新下游摘要，下一刻那些文件就被 `shutil.move` 移走
+
+        真正需要 cascade 的是「**直接编辑 spec**（不走 amend）」→ 由独立命令
+        `vibe digest-cascade` 负责。本用例改测**行为**：amend 的 dry-run 必须
+        提前说明「会归档」，并且不再宣称「级联刷新」。
+
+        实测依据：临时项目里 `vibe amend . t2 "..." --apply` 输出含
+        「归档现有 evidence / plans / prompts」，且**不含**「digest 级联刷新」。
+        """
         src = (SCRIPTS / "spec_amend.py").read_text(encoding="utf-8")
-        self.assertIn("digest_cascade", src)
-        self.assertIn("not is_destructive", src)
+        # 源码层面：不应再有 amend 内的 cascade 调用
+        self.assertNotIn(
+            "_dc.cascade(", src,
+            "amend 不应再调 cascade（它随后归档 evidence，级联是无效功；"
+            "改走独立命令 `vibe digest-cascade`）",
+        )
+        # 文案层面：dry-run 必须提前告知会归档（原文案漏报）
+        self.assertIn("归档现有 evidence", src, "dry-run 必须说明会归档 evidence")
+        self.assertIn("vibe digest-cascade", src,
+                      "dry-run 应指向替代方案（直接编辑 + digest-cascade）")
 
 
 if __name__ == "__main__":
