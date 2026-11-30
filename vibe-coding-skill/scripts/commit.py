@@ -297,6 +297,31 @@ def _commit_spec_status(project_root: str, commit_message: str) -> str | None:
         return None
 
 
+def _resolve_gate_message(project_root: str, commit_argv: list[str]) -> str:
+    """门禁要用的 commit message —— 先看 argv 的 `-m`，再退回 step-1 marker。
+
+    2026-11-30 实测缺口：`vibe commit` 两步制的 **step 2 通常不带 `-m`**
+    （message 在 step 1 写进了 marker）。不兜底的话这里拿到空串 → 看不到
+    `spec:` trailer → 退化成「全项目扫 in-progress」→ **review 态的合法返工又被误拦**。
+    真实症状：spec=review + step1 带 trailer + step2 不带 -m 时被
+    `vibe:commit_no_spec_gate: blocked` 拒绝。
+
+    抽成独立函数是为了**可测**：直接调 `_no_spec_in_progress_block(msg)` 测不到
+    「marker 兜底」这条路径（那样写出来的测试是幽灵测试，删掉兜底也不会红）。
+    """
+    msg = _extract_commit_message(commit_argv)
+    if msg:
+        return msg
+    marker = _read_review_marker(project_root)
+    if not marker:
+        return ""
+    try:
+        import json as _json_gate
+        return _json_gate.loads(marker).get("commit_message", "") or ""
+    except (ValueError, TypeError):
+        return ""
+
+
 def _business_code_files(project_root: str, files: list[str]) -> list[str]:
     """Return files that look like business code (2026-11-14).
 
@@ -1844,7 +1869,7 @@ def commit(
     # this blocks, with an explicit auditable exemption (--no-spec-reason
     # → No-Spec-Reason trailer). Positioned BEFORE the diff display so a
     # doomed commit fails fast instead of after a full review round.
-    _commit_msg_for_gate = _extract_commit_message(commit_argv)
+    _commit_msg_for_gate = _resolve_gate_message(project_root, commit_argv)
     if not no_spec_reason.strip() and _no_spec_in_progress_block(
         project_root, _commit_msg_for_gate
     ):

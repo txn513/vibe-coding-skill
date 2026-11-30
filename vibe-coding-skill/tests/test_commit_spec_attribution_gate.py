@@ -170,3 +170,81 @@ class CommitSpecAttributionGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Step2MarkerFallbackTests(unittest.TestCase):
+    """2026-11-30 实测发现的缺口：`vibe commit` 两步制的 step 2 通常**不带 `-m`**。
+
+    message 在 step 1 写进了 marker。若门禁不兜底读 marker，`_no_spec_in_progress_block`
+    拿到的 message 是空串 → 看不到 `spec:` trailer → 退化成「全项目扫 in-progress」
+    → **review 态的合法返工又被误拦**（正是当天修复要解决的问题）。
+
+    真实症状：spec=review + step1 带 trailer + step2 不带 -m 时被
+    `vibe:commit_no_spec_gate: blocked` 拒绝，agent 只能写 --no-spec-reason 绕过。
+    """
+
+    def setUp(self):
+        import tempfile
+        self.root = tempfile.mkdtemp(prefix="step2-marker-")
+        import os
+        os.makedirs(os.path.join(self.root, ".agents", "specs"))
+        os.makedirs(os.path.join(self.root, "src"))
+        with open(os.path.join(self.root, ".agents", "workflow.json"), "w") as f:
+            f.write('{"risk_profiles": {"medium": {}}}')
+        with open(os.path.join(self.root, "src", "main.py"), "w") as f:
+            f.write("x = 1\n")
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@t")
+        _git(self.root, "config", "user.name", "t")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def test_no_message_no_marker_returns_empty(self):
+        """两个来源都没有 → 空串（走老逻辑，不放宽）。"""
+        self.assertEqual(
+            commit._resolve_gate_message(self.root, []), "",
+            "无 -m 且无 marker 时必须返回空串 → 门禁走老逻辑",
+        )
+
+    def test_step2_message_comes_from_marker(self):
+        """🔴 核心：step 2 不带 -m 时，message 必须从 marker 读到。
+
+        这是当天实测的缺口：不兜底 → 空串 → 看不到 trailer → review 态返工被误拦。
+        """
+        commit._write_review_marker(
+            self.root, commit_message="fix: x\n\nspec: demo", scope="full"
+        )
+        self.assertEqual(
+            commit._resolve_gate_message(self.root, []),
+            "fix: x\n\nspec: demo",
+            "marker 里的 message 必须被读出（step 2 的兜底路径）",
+        )
+
+    def test_argv_message_takes_priority(self):
+        """argv 有 -m 时优先用它（不读 marker）—— 保持单步流程行为不变。"""
+        commit._write_review_marker(
+            self.root, commit_message="old: gone\n\nspec: demo", scope="full"
+        )
+        got = commit._resolve_gate_message(self.root, ["-m", "new: here\n\nspec: demo"])
+        self.assertEqual(got, "new: here\n\nspec: demo", "-m 必须优先于 marker")
+
+    def test_review_spec_passes_with_marker_message(self):
+        """端到端：review 态 spec + 仅 marker 里的 trailer → 放行。"""
+        import os
+        with open(os.path.join(self.root, ".agents", "specs", "demo.md"), "w") as f:
+            f.write("# demo\n\n> 状态: review\n> 风险: medium\n")
+        with open(os.path.join(self.root, "src", "main.py"), "a") as f:
+            f.write("y = 2\n")
+        _git(self.root, "add", "src/main.py")
+        commit._write_review_marker(
+            self.root, commit_message="fix: x\n\nspec: demo", scope="full"
+        )
+        msg = commit._resolve_gate_message(self.root, [])
+        self.assertFalse(
+            commit._no_spec_in_progress_block(self.root, msg),
+            "review 态 + marker 里的 trailer → 必须放行（step 2 的真实场景）",
+        )
