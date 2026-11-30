@@ -221,6 +221,32 @@ def spec_is_terminal(content: str) -> bool:
     return spec_status(content) in SPEC_TERMINAL_STATUSES
 
 
+# 2026-11-30 — 「spec 正在干活」的状态集合（单一真相源）。
+#
+# 背景：commit 期的「业务代码须有进行中 spec」门禁原本只认 in-progress，
+# 于是 **review 态的 spec 改代码会被误伤** —— 而「评审提 blocking → 改代码 →
+# 重审」是合法流程。实测某项目连续 2 个 spec 在 review 态修评审 blocking 时
+# 被这条门禁拦了 4 次，每次都得写 --no-spec-reason 绕过（门禁日志被污染，
+# 后人分不清「真绕过流程」和「评审返工」）。
+#
+# 语义分层（两层门禁各管各的，不重叠）：
+#   · commit 期（本组）：本次提交属于的 spec 处于 in-progress 或 review → 放行
+#   · deploy 期（gate-kit 的 spec-lifecycle 检查器）：review 态的代码上线 → 拦
+#     （那是「未审代码上线」的真缺陷，与本组无关）
+SPEC_ACTIVE_STATUSES = frozenset({"in-progress", "review"})
+
+
+def spec_is_active(content: str) -> bool:
+    """True when a spec is still being worked on (implementing or in review).
+
+    「review」算 active 的理由：评审阶段的返工（改代码）仍是该 spec 的
+    实现过程的一部分，此时它的代码不该被「没有进行中的 spec」门禁拦下。
+    终态（done/cancelled/superseded）不算 active —— 那些 spec 的代码
+    落到终态后再提交业务代码，仍然应该被拦。
+    """
+    return spec_status(content) in SPEC_ACTIVE_STATUSES
+
+
 def validate_artifact_name(name: str, label: str = "名称") -> str:
     """Reject path traversal and names unsafe for generated filenames."""
     value = name.strip()

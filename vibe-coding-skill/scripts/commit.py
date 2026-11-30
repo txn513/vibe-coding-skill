@@ -33,7 +33,14 @@ import time as _time_mod
 import sys
 import code_pattern_gate
 
-from common import parse_spec_type, spec_is_terminal, strip_html_comments
+from common import (
+    SPEC_ACTIVE_STATUSES,
+    parse_spec_type,
+    spec_is_active,
+    spec_is_terminal,
+    spec_status,
+    strip_html_comments,
+)
 from workflow_state import (
     SCHEMA_VERSION,
     configured_commands,
@@ -229,6 +236,67 @@ def _get_in_progress_specs(project_root: str) -> list[str]:
     return in_progress
 
 
+def _get_active_specs(project_root: str) -> list[str]:
+    """Return spec names currently in an ACTIVE state (in-progress or review).
+
+    2026-11-30: 与 `_get_in_progress_specs` 的区别 —— 「评审阶段」也算 active，
+    因为「评审提 blocking → 改代码 → 重审」是合法流程（review → in-progress
+    是状态机允许的流转，见 set_status.py ALLOWED_TRANSITIONS）。
+
+    本函数用于两处**不该被误伤**的判定：
+      · auto-add `spec:` trailer（review 态的 spec 也该被自动标记）
+      · gate preview（提示还缺哪些门禁）
+    门禁的**老逻辑兜底**仍用 `_get_in_progress_specs`（保守，不放宽）。
+    """
+    specs_dir = os.path.join(project_root, ".agents", "specs")
+    if not os.path.isdir(specs_dir):
+        return []
+    active: list[str] = []
+    for entry in sorted(os.listdir(specs_dir)):
+        if not entry.endswith(".md") or entry.endswith("-amendments.md"):
+            continue
+        path = os.path.join(specs_dir, entry)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except OSError:
+            continue
+        if spec_is_active(text):
+            active.append(entry[:-3])
+    return active
+
+
+def _commit_spec_status(project_root: str, commit_message: str) -> str | None:
+    """Status of the spec THIS commit declares itself to belong to.
+
+    2026-11-30: 判据从「全项目有没有 in-progress 的 spec」改成「本次提交
+    属于哪个 spec、那个 spec 此刻是什么状态」。
+
+    为什么需要：老判据 `_no_spec_in_progress_block` 问的是「项目里有没有人
+    在干活」，于是 **review 态的 spec 改代码会被误伤** —— 而那是合法流程。
+    实测某项目连续 2 个 spec 在 review 态修评审 blocking 被拦了 4 次，每次
+    都要写 --no-spec-reason 绕过（门禁日志被污染）。
+
+    判据用 commit message 里的 `spec: <name>` trailer：
+      · vibe commit 会在有 active spec 时自动加（见 auto-add 逻辑）
+      · agent 也可以手写（实测该项目的业务 commit 88% 带这个 trailer）
+    找不到 trailer / spec 文件不存在 / 状态读不出 → 返回 None → 走老逻辑
+    （**不放宽**：那 13% 无 trailer 的提交仍按老判据处理）。
+    """
+    match = re.search(r"^spec:\s*([A-Za-z0-9._-]+)[ \t]*$", commit_message, re.MULTILINE)
+    if not match:
+        return None
+    spec_name = match.group(1)
+    spec_file = os.path.join(project_root, ".agents", "specs", spec_name + ".md")
+    if not os.path.isfile(spec_file):
+        return None
+    try:
+        with open(spec_file, encoding="utf-8") as handle:
+            return spec_status(handle.read())
+    except OSError:
+        return None
+
+
 def _business_code_files(project_root: str, files: list[str]) -> list[str]:
     """Return files that look like business code (2026-11-14).
 
@@ -251,12 +319,23 @@ def _business_code_files(project_root: str, files: list[str]) -> list[str]:
     return [f for f in files if any(f.startswith(p) for p in prefixes)]
 
 
-def _no_spec_in_progress_block(project_root: str) -> bool:
-    """True when the commit contains business code but no spec is in-progress.
+def _no_spec_in_progress_block(project_root: str, commit_message: str = "") -> bool:
+    """True when the commit contains business code but no spec is active for it.
 
     Projects without .agents/specs/ don't use the spec flow and are
     skipped (no fake red). Docs/governance-only changes are skipped —
     only business code proves the workflow was bypassed.
+
+    2026-11-30 判据分层（先认「本次提交的 spec」，再退回老逻辑）：
+      ① commit message 里的 `spec: <name>` trailer 指认的 spec 若处于
+         in-progress 或 review → **放行**。
+         「review」必须算：评审提 blocking → 改代码 → 重审是合法流程
+         （review → in-progress 是状态机允许的流转），把它拦下等于逼迫
+         agent 用 --no-spec-reason 绕过 —— 门禁日志被污染，后人分不清
+         「真绕过流程」和「评审返工」。
+      ② 其余情况（无 trailer / trailer 指向的 spec 是终态或不存在）
+         → 退回老逻辑（全项目扫 in-progress），**不放宽**。
+         终态 spec 的业务提交仍然被拦 —— 这是本门禁的核心防护。
     """
     specs_dir = os.path.join(project_root, ".agents", "specs")
     if not os.path.isdir(specs_dir):
@@ -267,6 +346,12 @@ def _no_spec_in_progress_block(project_root: str) -> bool:
     staged = [f.strip() for f in out.strip().splitlines() if f.strip()]
     if not _business_code_files(project_root, staged):
         return False
+    # ① 本次提交声明的 spec 处于 active（in-progress / review）→ 放行
+    if commit_message:
+        status = _commit_spec_status(project_root, commit_message)
+        if status in SPEC_ACTIVE_STATUSES:
+            return False
+    # ② 退回老逻辑：全项目没有 in-progress 的 spec → 拦
     return not _get_in_progress_specs(project_root)
 
 
@@ -1759,7 +1844,9 @@ def commit(
     # this blocks, with an explicit auditable exemption (--no-spec-reason
     # → No-Spec-Reason trailer). Positioned BEFORE the diff display so a
     # doomed commit fails fast instead of after a full review round.
-    if not no_spec_reason.strip() and _no_spec_in_progress_block(project_root):
+    if not no_spec_reason.strip() and _no_spec_in_progress_block(
+        project_root, _extract_commit_message(commit_argv)
+    ):
         print("🔒 提交门禁 — 业务代码提交但没有任何 in-progress spec (Rule 53 扩展):")
         print("   本次提交包含业务代码，但 .agents/specs/ 中没有 in-progress 的 spec ——")
         print("   spec-ready 校验、实施计划/方案评估 (Rule 71) 全部未执行，流程被整体跳过。")
@@ -1780,7 +1867,9 @@ def commit(
     # commits (--no-spec-reason) skip the preview: the agent already
     # declared this commit out of the spec workflow.
     if not no_spec_reason.strip():
-        _inprog = _get_in_progress_specs(project_root)
+        # 2026-11-30: 用 active（含 review）—— review 态的 spec 也该预览
+        # 「还缺哪些门禁」，否则返工时 agent 看不到 guidance。
+        _inprog = _get_active_specs(project_root)
         if len(_inprog) == 1:
             try:
                 import preflight as _preflight
@@ -2655,8 +2744,10 @@ def commit(
         commit_message = _marker_commit_message
 
     # 2026-07-22 (Improvement B): auto-add spec: <name> trailer
+    # 2026-11-30: 用 active（含 review）而非仅 in-progress —— review 态的
+    # spec 返工时也该被自动标记，否则 agent 得手写 trailer（容易漏）。
     if not re.search(r"spec[:\s]+[a-z0-9-]+", commit_message, re.IGNORECASE):
-        in_progress_specs = _get_in_progress_specs(project_root)
+        in_progress_specs = _get_active_specs(project_root)
         if len(in_progress_specs) == 1:
             spec_name = in_progress_specs[0]
             spec_type = _spec_type(project_root, spec_name)
@@ -2960,7 +3051,9 @@ def _is_bug_fix_commit(
         return True
     if re.match(r"^(?:fix|bug)-[a-z0-9]", subject, re.IGNORECASE):
         return True
-    in_progress = _get_in_progress_specs(project_root)
+    # 2026-11-30: 用 active（含 review）—— bug-fix spec 在 review 态返工时
+    # 仍应被识别为 bug-fix commit（否则跳过 bug-fix 的额外 verify 门禁）。
+    in_progress = _get_active_specs(project_root)
     for spec_name in in_progress:
         if not _spec_is_bug_fix(project_root, spec_name):
             continue
