@@ -184,7 +184,11 @@ def amend_spec(project_root: str, spec_name: str, description: str, apply: bool 
     #   而且会让人误以为「摘要已对齐、无需重录」。
     #   真正需要 cascade 的场景是「**直接编辑 spec**（不走 amend）」，那由独立命令
     #   `vibe digest-cascade <root> <spec> --apply` 负责，与 amend 无关。
-    #   无测试守护本块（grep "cascade" tests/test_workflow.py 无命中），删除安全。
+    #   原测试 `test_digest_cascade.py::test_amend_wires_cascade_for_non_destructive`
+    #   只 grep 源码字符串（不测行为），已换成同文件的行为用例
+    #   `test_amend_does_not_cascade_because_it_archives`。
+    #   （更正：这条注释初版写「无测试守护」是错的 —— 当时只 grep 了
+    #    tests/test_workflow.py，漏了 tests/test_digest_cascade.py。）
 
     # Governance upgrade candidate 2026-07-13: warn about stale evidence digests.
     from common import print_evidence_digest_advisory
