@@ -50,9 +50,9 @@ test("AC1-c step1（无 --reviewed）→ 不让位（不进判定）", () => {
   assert.equal(r70ShouldDeferToPython(cmd), false);
 });
 
-test("边界 --review-summary-file=path 等号写法也能识别", () => {
+test("边界 等号写法不让位（Python 解析器只认空格形态，假装让位会让证据看不见）", () => {
   const cmd = 'vibe commit . --reviewed --review-summary-file=rs.txt -m "fix(x): y"';
-  assert.equal(r70ShouldDeferToPython(cmd), true);
+  assert.equal(r70ShouldDeferToPython(cmd), false);
 });
 
 test("边界 命令里只是提到该 flag（不在 step 2 上）→ 不让位", () => {
@@ -80,4 +80,19 @@ test("调用点在 isBypass 判定之后（顺序变了会让 bypass 语义漂�
   const iBypass = SRC.indexOf('"Documented bypass"');
   const iDefer = SRC.indexOf("if (r70ShouldDeferToPython(cmd))");
   assert.ok(iBypass > 0 && iDefer > iBypass, `bypass=${iBypass} defer=${iDefer}`);
+});
+
+// ── code r1 BLK-1：整条命令子串匹配会被「装饰性 flag」骗过 ────────────────────
+// 评审实测的**新增静默通过**形态：flag 在注释里 / 在 `||` 另一侧，
+// 真正执行的只有裸提交（Python 根本跑不到）→ 扩展层必须继续拦。
+test("BLK-1 decoy：flag 在注释里、真正执行的是裸提交 → 不让位", () => {
+  const cmd =
+    RAW + ' -m "fix(x): y" # vibe commit . --reviewed --review-summary-file rs.txt';
+  assert.equal(r70ShouldDeferToPython(cmd), false);
+});
+
+test("BLK-1 decoy：文件型提交 || 裸提交 → 不让位（|| 另一侧 Python 不判）", () => {
+  const cmd =
+    'vibe commit . --reviewed --review-summary-file f.txt || ' + RAW + ' -m "fix(x): y"';
+  assert.equal(r70ShouldDeferToPython(cmd), false);
 });

@@ -306,9 +306,24 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
  * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
  */
 export function r70ShouldDeferToPython(cmd: string): boolean {
-  const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|]*--reviewed/.test(cmd);
-  const usesSummaryFile = /--review-summary-file(?:=|\s)/.test(cmd);
-  return isReviewedStep2 && usesSummaryFile;
+  // 🔴 code r1 BLK-1：**不能**对整条命令做子串匹配。真实绕过形态（评审实测）：
+  //   `raw-commit -m "fix: x" # vibe commit . --reviewed --review-summary-file rs.txt`
+  //   `vibe commit . --reviewed --review-summary-file f || raw-commit -m "fix: x"`
+  // 两者都只有**裸提交真正执行**（注释不执行 / 前者被 Python 拦后 `||` 兜底），
+  // Python 根本不会跑到 → 扩展层若按子串 let 过去 = 两层都不判 = 新增静默通过。
+  //
+  // 三步收口：
+  //   ① 命令里**任何**位置出现裸提交 → 一律不让位（fail-closed，交回原有判据）；
+  //   ② 只认 `--review-summary-file <path>` 空格形态 —— Python 的解析器
+  //      （commit.py:3314）不认 `=`，认了却没读到文件会让证据「看不见」（rc=7），
+  //      所以 `=` 形态保持旧行为（拦），不在这里假装让位。
+  //
+  // 注：试过「先剥 `#` 注释」的版本，但实测没有可区分的行为（注释里的 flag 场景
+  // 已被 ① 拦下，探针 fail=0）→ 按「没有测试能区分的防御性代码就是噪音」删掉。
+  const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|&]*--reviewed/.test(cmd);
+  const usesSummaryFile = /--review-summary-file\s+\S/.test(cmd);
+  const hasRawGitCommit = /(?:^|[;&|]\s*|\n)\s*git\s+commit\b/.test(cmd);
+  return isReviewedStep2 && usesSummaryFile && !hasRawGitCommit;
 }
 
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
