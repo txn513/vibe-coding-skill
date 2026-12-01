@@ -216,6 +216,13 @@ def write_artifact(
     body = (
         f"# Review Session Artifact — {spec}\n"
         f"> spec: {spec}\n"
+        # 写方/校验方字段口径对齐（2026-12-01）：record_review.py 的 B4 provenance
+        # 校验器只认 `^>\s*review_context\s*:\s*auto\b` 或 review 文件名，
+        # 而本模板原先两者都不产出 → `vibe session-record` 的产物**必然**被
+        # `vibe record-review` 拒绝（builder 必须手工补一行才能过）。
+        # `auto` 分支是 record_review.py 2026-11-16 已实现的合法声明
+        # （见该文件 :350-360 注释），此处只是让写方默认产出它。
+        f"> review_context: auto\n"
         f"> recorded_at: {stamp}\n"
         f"> verdict: {verdict}\n"
         f"> command: {command or '未记录'}\n"
