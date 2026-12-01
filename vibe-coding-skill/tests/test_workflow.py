@@ -7461,6 +7461,49 @@ class ReviewSummaryGateTests(unittest.TestCase):
         out2 = buf2.getvalue()
         self.assertEqual(rc2, 0, f"expected pass, got rc={rc2}\n{out2[:2000]}")
 
+    def test_bug_fix_summary_file_form(self) -> None:
+        """AC3: `--review-summary-file` 的正文必须真的进入 R70 判据。
+
+        2026-12-01：扩展层（vibe-enforcer.ts）判 `cmd` 而非文件内容 →
+        文件型 summary 里写了证据仍被拦（单日实测 4 次）。修法是把文件形态
+        交给本层判，所以这里必须证明「读文件 → summary → R70」这条链通，
+        而不是只证明直传 `review_summary=` 可用
+        （既有 test_bug_fix_requires_sibling_scan 覆盖的是后者）。
+        """
+        import commit, io, contextlib
+        self._add_change()
+        rsf = self.project / "rs.txt"
+        rsf.write_text("new.txt: L1 修复问题，语义等价\n", encoding="utf-8")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = commit.run([
+                str(self.project), "-m", "fix(foo): patch", "--reviewed",
+                "--review-summary-file", str(rsf),
+            ])
+        out = buf.getvalue()
+        self.assertEqual(rc, 9, f"expected block via file form, got rc={rc}\n{out[:2000]}")
+        self.assertIn("同类问题排查证据", out)
+
+        # 同一份文件补上证据 → 放行（文件重写 + 重建 step1 marker）
+        (self.project / ".agents" / ".vibe-review-pending").write_text(
+            "step1", encoding="utf-8",
+        )
+        rsf.write_text(
+            "new.txt: L1 修复问题，语义等价\n"
+            "Sibling-Bug-Scan: grep -rn 'pattern' src/ → 2 处，无同类\n",
+            encoding="utf-8",
+        )
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = commit.run([
+                str(self.project), "-m", "fix(foo): patch", "--reviewed",
+                "--review-summary-file", str(rsf),
+            ])
+        self.assertEqual(
+            rc2, 0, f"expected pass, got rc={rc2}\n{buf2.getvalue()[:2000]}",
+        )
+
     def test_feature_commit_not_blocked_by_sibling_scan(self) -> None:
         # R70: feature commits must NOT require sibling scan.
         import commit, io, contextlib

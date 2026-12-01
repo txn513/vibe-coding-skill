@@ -286,6 +286,30 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
   }
 }
 
+/**
+ * R70 是否应「让位给 Python 层」。
+ *
+ * 起因（2026-12-01 实测）：R70 的判据读 `cmd`（bash 命令文本），而 review-summary 的
+ * 推荐载体是 `--review-summary-file <path>` —— 证据在**文件里**，命令里只剩路径。
+ * 结果「按规范写证据」反而被拦（单日实测 4 次），只有把关键词塞进 `-m` 才通过。
+ *
+ * Python 侧 `commit.py:2068-2101` 是**同一检查、正确对象**（对 `summary` 内容做 re.search，
+ * 由 `--review-summary-file` 读入），且只在 step 2 执行。所以文件型 summary 这一形态上，
+ * 判定应交给它 —— 同一语义只保留一个正确判定点，扩展层不再重复误判。
+ *
+ * 只对「step 2 + 文件型 summary」让位：
+ *   - 裸 `git commit`           → Python 不参与，扩展层必须继续拦
+ *   - inline `--review-summary` → cmd 里就有正文，扩展层的对象本来就是对的
+ *   - step 1（无 `--reviewed`）  → 原本就放行，不进判定
+ *
+ * 让位是安全的：`--review-summary-file` 读不到时 Python 侧 fatal 退出
+ * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
+ */
+export function r70ShouldDeferToPython(cmd: string): boolean {
+  const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|]*--reviewed/.test(cmd);
+  const usesSummaryFile = /--review-summary-file(?:=|\s)/.test(cmd);
+  return isReviewedStep2 && usesSummaryFile;
+}
 
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
   const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
@@ -526,6 +550,12 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             }
             if (isBypass) {
               appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Documented bypass");
+              return;
+            }
+            // 文件型 summary：证据在文件里，cmd 里只有路径 → 判据在扩展层结构上不可达。
+            // 交给 Python 层（commit.py 对 summary 内容判定，rc=9），避免误拦正确写法。
+            if (r70ShouldDeferToPython(cmd)) {
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Summary file — Python gate judges content");
               return;
             }
             // Extract the -m message only; scanning the whole command
