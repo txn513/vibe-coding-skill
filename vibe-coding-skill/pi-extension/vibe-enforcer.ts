@@ -306,24 +306,38 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
  * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
  */
 export function r70ShouldDeferToPython(cmd: string): boolean {
-  // 🔴 code r1 BLK-1：**不能**对整条命令做子串匹配。真实绕过形态（评审实测）：
-  //   `raw-commit -m "fix: x" # vibe commit . --reviewed --review-summary-file rs.txt`
-  //   `vibe commit . --reviewed --review-summary-file f || raw-commit -m "fix: x"`
-  // 两者都只有**裸提交真正执行**（注释不执行 / 前者被 Python 拦后 `||` 兜底），
-  // Python 根本不会跑到 → 扩展层若按子串 let 过去 = 两层都不判 = 新增静默通过。
+  // 🔴 同类 fail-open 已被两轮评审打回，根因都是「枚举裸提交写法」永远不全：
+  //   r1 BLK-1 命中 `#` 注释与 `||` 串联；r2 又命中 `git -C . commit`、
+  //   `bash -c "…"` 内层、以及**大小写** `GIT commit`（macOS 文件系统大小写不敏感，
+  //   `/usr/bin/GIT` 真能执行）。
   //
-  // 三步收口：
-  //   ① 命令里**任何**位置出现裸提交 → 一律不让位（fail-closed，交回原有判据）；
-  //   ② 只认 `--review-summary-file <path>` 空格形态 —— Python 的解析器
-  //      （commit.py:3314）不认 `=`，认了却没读到文件会让证据「看不见」（rc=7），
-  //      所以 `=` 形态保持旧行为（拦），不在这里假装让位。
+  // 改成**结构判据**，不做枚举：整条命令切段后，**唯一可执行动作**必须是一条
+  // `vibe commit … --reviewed --review-summary-file <path>`。
+  // 允许前置的 `cd <path>` / `VAR=val`（上下文，不执行提交）。
+  // 任何第二条动作 —— 分号/`&&`/`||`/换行后的裸提交、`bash -c "…"` 内层、
+  // `git -C . commit`、`GIT commit` —— **一律不让位**，交回原判据（fail-closed）。
   //
-  // 注：试过「先剥 `#` 注释」的版本，但实测没有可区分的行为（注释里的 flag 场景
-  // 已被 ① 拦下，探针 fail=0）→ 按「没有测试能区分的防御性代码就是噪音」删掉。
-  const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|&]*--reviewed/.test(cmd);
-  const usesSummaryFile = /--review-summary-file\s+\S/.test(cmd);
-  const hasRawGitCommit = /(?:^|[;&|]\s*|\n)\s*git\s+commit\b/.test(cmd);
-  return isReviewedStep2 && usesSummaryFile && !hasRawGitCommit;
+  // 为什么这样按构造安全：让位的前提是「Python 会跑到并判它」。
+  // 只要命令里还存在**别的**会执行的动作，就无法保证 Python 覆盖到它 → 不让位。
+  // 所以本函数判的是「命令里还有别的动作吗」，而不是「裸提交长什么样」。
+  //
+  // 已知代价（见 spec §已知漏检）：`-m "a; b"` 这类**引号内**出现分隔符时会被
+  // 保守切成两段 → 不让位 → 走旧判据可能误拦。方向是 fail-closed（宁可误拦）。
+  // `--review-summary-file=<path>` 等号形态同样不让位：Python 解析器（commit.py:3314）
+  // 只认空格形态，假装让位会让文件证据「看不见」（rc=7）。
+  const isContext = (seg: string) =>
+    /^(?:cd\s+\S+|(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+)$/.test(seg);
+  const segments = cmd
+    .split(/;|&&|\|\||\n/)
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0);
+  const actions = segments.filter((seg) => !isContext(seg));
+  if (actions.length !== 1) return false;
+  const only = actions[0];
+  // 必须**以** vibe 可执行名开头（可带路径前缀）——只「包含」不够：
+  // `raw-commit … # vibe commit …` 这种注释诈骗整段只有一个动作，会混进来。
+  if (!/^(?:[\w.~/-]*\/)?vibe commit\b/.test(only)) return false;
+  return /--reviewed\b/.test(only) && /--review-summary-file\s+\S/.test(only);
 }
 
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
