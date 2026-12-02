@@ -87,3 +87,22 @@ test("pytest 侧两种形态的 R70 用例都在", () => {
   assert.ok(py.includes("test_bug_fix_requires_sibling_scan"));
   assert.ok(py.includes("test_bug_fix_summary_file_form"));
 });
+
+// ── r7 评审提出的两条（含「-m 里塞 step2 字样」与进程替换）────────────────────
+test("r7 decoy：裸提交的 -m 参数里塞 step2 字样 → 不交付", () => {
+  const cmd = RAW + ' -m "fix: parser" -m "note: ' + VC + " " + REV + '"';
+  assert.equal(r70DelegateToPython(cmd), false);
+});
+
+test("r7 decoy：进程替换 <( ) 里的裸提交 → 不交付", () => {
+  const cmd = VC + " " + REV + " --review-summary-file <(" + RAW + " -m x)";
+  assert.equal(r70DelegateToPython(cmd), false);
+});
+
+test("r7 decoy：动作不以 vibe 开头（前面挂别的命令）→ 不交付", () => {
+  assert.equal(r70DelegateToPython("echo hi " + FILE_FORM), false);
+});
+
+test("r7 decoy：动作里带输出重定向 → 不交付", () => {
+  assert.equal(r70DelegateToPython(FILE_FORM + " > out.txt"), false);
+});
