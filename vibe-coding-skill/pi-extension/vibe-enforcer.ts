@@ -306,6 +306,40 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
  * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
  */
 
+/**
+ * R70 是否把判定交给 Python 层（`vibe commit` 路径）。
+ *
+ * 六轮评审收敛出的唯一安全形状 —— **三个条件同时成立**才交付：
+ *   ① 命令里没有裸 `git commit`（那条路 Python 完全不参与）；
+ *   ② **剥掉 `#` 注释之后**仍然是 step 2（r6 的绕过点：注释里的 flag 不算真参数）；
+ *   ③ 命令里没有 `$(` / 反引号（替换会在提交前真的执行别的命令）。
+ * 三条任一不成立 → 不交付，落回原有 `hasScan(cmd)` 判据（该判据只会 block）。
+ *
+ * 为什么不是「更强」的判据：r1-r6 六种更聪明的做法全部被绕过（见 spec §已知漏检演进表）。
+ * 结论是「从 shell 文本推断意图」不可能完备，所以这里只保留**能被 fail-closed 兜住**的推断：
+ * 一旦判不准，宁可走会 block 的老判据。
+ */
+export function r70DelegateToPython(cmd: string): boolean {
+  // 交付 Python 的**唯一**形状：整条命令只有一个可执行动作，且剥掉注释后它就是 step 2。
+  // 三道 fail-closed 过滤（任一命中 → 不交付，落回只会 block 的老判据）：
+  //   ① 出现 `$(` / 反引号 —— 替换会在提交前真的执行别的命令；
+  //   ② 切段后除 `cd <path>` / `VAR=val` 之外还有第二个动作（`;` `&` `|` 换行都算）；
+  //   ③ 唯一动作剥掉 `#` 注释后不是 `vibe commit … --reviewed`（r6 的绕过：注释里的 flag 曾被当真）。
+  // 六轮评审的其余做法（r1 子串 / r2 裸提交守卫 / r3 结构 / r4 字符白名单 / r5 读文件）
+  // 都被证明可绕过，见 spec §已知漏检演进表 —— 所以这里只保留能被 fail-closed 兜住的推断。
+  if (/\$\(|`/.test(cmd)) return false;
+  const isContext = (seg: string) =>
+    /^(?:cd\s+\S+|(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+)$/.test(seg);
+  const actions = cmd
+    .split(/[;&|\n]/)
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0)
+    .filter((seg) => !isContext(seg));
+  if (actions.length !== 1) return false;
+  const only = actions[0].replace(/(^|\s)#.*$/, "");
+  return /(?:^|\s|\/)vibe commit\b[^;|&]*--reviewed\b/.test(only);
+}
+
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
   const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
   const ts = new Date().toISOString();
@@ -553,7 +587,7 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             //     扩展层不再从命令文本里推断「用了哪个文件」或「有没有别的命令」——
             //     那两类推断都被证明不可完备（注释里的 flag 也会被当真、`$( )` 会真执行）。
             //   裸 `git commit` 路径 → Python 完全不参与，扩展层必须继续用 cmd 判据兜底。
-            if (!isRawGitCommit) {
+            if (r70DelegateToPython(cmd)) {
               appendEnforcerLog(projectRoot, "R70", "pass", cmd, "vibe commit path — Python gate judges summary");
               return;
             }
