@@ -1,18 +1,19 @@
 /**
- * test_enforcer_r70_summary_file.mjs — R70「文件型 summary 让位给 Python 层」的行为固化
+ * test_enforcer_r70_summary_file.mjs — R70「文件型 summary」判据的行为固化
  *
  * 用法: node --experimental-strip-types vibe-coding-skill/tests/test_enforcer_r70_summary_file.mjs
  *
- * ⚠️ import 真实现（Skill-R-D-73）；双向断言（只测"该让位"会让无条件 defer 全绿）。
- * ⚠️ RAW / VC / REV 用拼接构造：本文件出现裸字面量会反过来触发自己的门禁。
+ * 判据演进（四轮评审，全部实测；详见 spec §已知漏检）：
+ *   r1 子串匹配 cmd → 被注释诈骗 / `||` 串联骗过
+ *   r2 加裸提交守卫 → 漏 git -C / bash -c 内层 / 大小写变体
+ *   r3 结构判据（切段 + 唯一动作 + 首锚定）→ 漏单个 & 与 $( )
+ *   r4 派生字符白名单 + 抹引号 → 漏 "$(raw-commit …)"（双引号内仍执行替换）
+ *   **r5 结论：不解析 shell，改为读文件判证据**（与 Python 同源）
+ *        —— 本函数从不因「命令里没有别的命令」而放行，因此没有 shell 绕过面。
  *
- * 判据演进（评审两轮）：
- *   r1：命中「flag 在注释里」与「文件型 || 裸提交」→ 加裸提交守卫
- *   r2：守卫仍漏 git -C . commit / bash -c 内层 / 大小写变体
- *       → 改为**结构判据**：切段后只允许唯一动作，且它必须是文件型 step 2
+ * ⚠️ import 真实现（Skill-R-D-73）；readFile 注入以便零副作用测试。
  */
 import path from "node:path";
-import fs from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -20,103 +21,79 @@ import test from "node:test";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENFORCER = path.join(HERE, "..", "pi-extension", "vibe-enforcer.ts");
 const MOD = await import(pathToFileURL(ENFORCER).href);
-const { r70ShouldDeferToPython } = MOD;
+const { r70SummaryFileVerdict } = MOD;
 
 const RAW = ["git", "commit"].join(" ");
 const VC = "vibe commit";
 const REV = "--reviewed";
-const FILE_FORM = VC + ' . -m "fix(x): y" ' + REV + " --review-summary-file f.txt";
-const SEP = " ; ";
+const ROOT = "/proj";
+const WITH_EVIDENCE = "x.js: L1 修复\nSibling-Bug-Scan: grep -rn 'foo' src/ → 2 处，无同类\n";
+const WITHOUT = "x.js: L1 修复，语义等价\n";
+const readAs = (content) => () => content;
+const readThrow = () => { throw new Error("ENOENT"); };
+
+const FILE_CMD = VC + " . -m \"fix(x): y\" " + REV + " --review-summary-file rs.txt";
 
 test("导出存在（防止函数被内联掉导致测试空转）", () => {
-  assert.equal(typeof r70ShouldDeferToPython, "function");
+  assert.equal(typeof r70SummaryFileVerdict, "function");
 });
 
-// ── 该让位 ────────────────────────────────────────────────────────────────────
-test("AC1-a 单一文件型 step 2 → 让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM), true);
+// ── 正常路径 ──────────────────────────────────────────────────────────────────
+test("AC1-a 文件含证据 → pass", () => {
+  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readAs(WITH_EVIDENCE)), "pass");
 });
 
-test("AC1-a2 允许 cd / VAR= 前缀（builder 日常形态）→ 让位", () => {
-  const cmd = 'R=/work/x\ncd "$R" && ~/.local/bin/' + FILE_FORM;
-  assert.equal(r70ShouldDeferToPython(cmd), true);
+test("AC1-b 无 --review-summary-file → no-file-form（交回 cmd 判据）", () => {
+  assert.equal(r70SummaryFileVerdict(VC + " . " + REV + ' --review-summary "x"', ROOT, readAs("")),
+    "no-file-form");
 });
 
-test("AC1-a3 消息里含单个 & 不算串联 → 让位", () => {
-  const cmd = VC + ' . -m "fix: A & B" ' + REV + " --review-summary-file f.txt";
-  assert.equal(r70ShouldDeferToPython(cmd), true);
+test("AC1-c 引号包裹的路径也能取到", () => {
+  const cmd = VC + " . " + REV + ' --review-summary-file "a b/rs.txt"';
+  let seen = "";
+  r70SummaryFileVerdict(cmd, ROOT, (p) => { seen = p; return WITH_EVIDENCE; });
+  assert.ok(seen.endsWith("a b/rs.txt"), seen);
 });
 
-// ── 不该让位（含 r1/r2 全部绕过形态）─────────────────────────────────────────
-test("AC1-b inline summary → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(VC + " . " + REV + ' --review-summary "x" -m "fix(x): y"'), false);
+// ── 失败路径（fail-closed）──────────────────────────────────────────────────
+test("AC3 文件无证据 → block", () => {
+  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readAs(WITHOUT)), "block");
 });
 
-test("AC4 裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(RAW + ' -m "fix(x): y"'), false);
+test("AC5 文件读不到 → block（不是放行）", () => {
+  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readThrow), "block");
 });
 
-test("AC1-c step1（无 step2 标志）→ 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(VC + ' . --review-summary-file f.txt -m "fix(x): y"'), false);
+// ── 四轮评审提出的所有 shell 绕过形态：全部不可能 pass ────────────────────────
+test("r1/r2/r3/r4 全部绕过形态 → 都不可能是 pass（无证据时一律 block）", () => {
+  const shapes = [
+    VC + " . " + REV + " --review-summary-file rs.txt ; " + RAW + ' -m "fix(x): y"',
+    VC + " . " + REV + " --review-summary-file rs.txt || " + RAW,
+    VC + " . " + REV + " --review-summary-file rs.txt & " + RAW,
+    VC + " . " + REV + ' --review-summary-file "$(' + RAW + ' --allow-empty)"',
+    VC + " . " + REV + " --review-summary-file ` " + RAW + " `",
+    RAW + ' -m "fix(x): y" # ' + VC + " . " + REV + " --review-summary-file rs.txt",
+    VC + " . " + REV + ' --review-summary-file rs.txt ; bash -c "' + RAW + '"',
+  ];
+  for (const cmd of shapes) {
+    assert.equal(r70SummaryFileVerdict(cmd, ROOT, readAs(WITHOUT)), "block", cmd);
+  }
 });
 
-test("等号形态 → 不让位（Python 只认空格形态）", () => {
-  assert.equal(r70ShouldDeferToPython(VC + " . " + REV + ' --review-summary-file=rs.txt -m "fix(x): y"'), false);
-});
-
-test("r1 decoy：flag 在注释里、执行的是裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(RAW + ' -m "fix(x): y" # ' + FILE_FORM), false);
-});
-
-test("r1 decoy：文件型 || 裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + " || " + RAW + ' -m "fix(x): y"'), false);
-});
-
-test("r2 decoy：分号后接裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + SEP + RAW + " --allow-empty"), false);
-});
-
-test("r2 decoy：bash -c 内层裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + SEP + 'bash -c "' + RAW + ' --allow-empty"'), false);
-});
-
-test("r2 decoy：大小写变体 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + SEP + "GIT commit --allow-empty"), false);
-});
-
-test("r2 decoy：带 -C 的裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + SEP + "git -C . commit --allow-empty"), false);
+test("同样的绕过形态：只要文件里有证据就是 pass（判据对象是文件，不是命令）", () => {
+  const cmd = VC + " . " + REV + ' --review-summary-file rs.txt ; ' + RAW;
+  assert.equal(r70SummaryFileVerdict(cmd, ROOT, readAs(WITH_EVIDENCE)), "pass");
 });
 
 // ── 调用点结构锁（纯函数测不到 handler 是否调用）──────────────────────────────
-const SRC = fs.readFileSync(ENFORCER, "utf8");
+const SRC = (await import("node:fs")).readFileSync(ENFORCER, "utf8");
 
 test("调用点存在且唯一（删掉 → 本 spec 的 bug 复发）", () => {
-  const hits = SRC.match(/if \(r70ShouldDeferToPython\(cmd\)\)/g) || [];
+  const hits = SRC.match(/r70SummaryFileVerdict\(cmd, projectRoot\)/g) || [];
   assert.equal(hits.length, 1, `expected exactly 1 call site, got ${hits.length}`);
 });
 
-test("调用点在 isBypass 判定之后（顺序变了会让 bypass 语义漂移）", () => {
-  const iBypass = SRC.indexOf('"Documented bypass"');
-  const iDefer = SRC.indexOf("if (r70ShouldDeferToPython(cmd))");
-  assert.ok(iBypass > 0 && iDefer > iBypass, `bypass=${iBypass} defer=${iDefer}`);
-});
-
-test("r3 decoy：单个 & 后台符串联裸提交 → 不让位", () => {
-  assert.equal(r70ShouldDeferToPython(FILE_FORM + " & " + RAW + ' -m "fix(x): y"'), false);
-});
-
-test("r3 decoy：命令替换 $(…) 藏在参数里 → 不让位", () => {
-  const cmd = VC + " . " + REV + ' --review-summary-file $( ' + RAW + " --allow-empty )";
-  assert.equal(r70ShouldDeferToPython(cmd), false);
-});
-
-test("r3 decoy：反引号替换 → 不让位", () => {
-  const cmd = VC + " . " + REV + " --review-summary-file ` " + RAW + " --allow-empty `";
-  assert.equal(r70ShouldDeferToPython(cmd), false);
-});
-
-test("r3 decoy：子 shell 括号 → 不让位", () => {
-  const cmd = "( " + FILE_FORM + " )";
-  assert.equal(r70ShouldDeferToPython(cmd), false);
+test("pass 与 block 两个分支都在（只留 pass = 静默通过）", () => {
+  assert.ok(SRC.includes('fileVerdict === "pass"'));
+  assert.ok(SRC.includes('fileVerdict === "block"'));
 });
