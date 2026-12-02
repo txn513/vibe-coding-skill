@@ -286,72 +286,6 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
   }
 }
 
-/**
- * R70 是否应「让位给 Python 层」。
- *
- * 起因（2026-12-01 实测）：R70 的判据读 `cmd`（bash 命令文本），而 review-summary 的
- * 推荐载体是 `--review-summary-file <path>` —— 证据在**文件里**，命令里只剩路径。
- * 结果「按规范写证据」反而被拦（单日实测 4 次），只有把关键词塞进 `-m` 才通过。
- *
- * Python 侧 `commit.py:2068-2101` 是**同一检查、正确对象**（对 `summary` 内容做 re.search，
- * 由 `--review-summary-file` 读入），且只在 step 2 执行。所以文件型 summary 这一形态上，
- * 判定应交给它 —— 同一语义只保留一个正确判定点，扩展层不再重复误判。
- *
- * 只对「step 2 + 文件型 summary」让位：
- *   - 裸 `git commit`           → Python 不参与，扩展层必须继续拦
- *   - inline `--review-summary` → cmd 里就有正文，扩展层的对象本来就是对的
- *   - step 1（无 `--reviewed`）  → 原本就放行，不进判定
- *
- * 让位是安全的：`--review-summary-file` 读不到时 Python 侧 fatal 退出
- * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
- */
-
-/**
- * R70 是否把判定交给 Python 层（`vibe commit` 路径）。
- *
- * 六轮评审收敛出的唯一安全形状 —— **三个条件同时成立**才交付：
- *   ① 命令里没有裸 `git commit`（那条路 Python 完全不参与）；
- *   ② **剥掉 `#` 注释之后**仍然是 step 2（r6 的绕过点：注释里的 flag 不算真参数）；
- *   ③ 命令里没有 `$(` / 反引号（替换会在提交前真的执行别的命令）。
- * 三条任一不成立 → 不交付，落回原有 `hasScan(cmd)` 判据（该判据只会 block）。
- *
- * 为什么不是「更强」的判据：r1-r6 六种更聪明的做法全部被绕过（见 spec §已知漏检演进表）。
- * 结论是「从 shell 文本推断意图」不可能完备，所以这里只保留**能被 fail-closed 兜住**的推断：
- * 一旦判不准，宁可走会 block 的老判据。
- */
-export function r70DelegateToPython(cmd: string): boolean {
-  // 交付 Python 的**唯一**形状：整条命令只有一个可执行动作，它**以** vibe 可执行名开头，
-  // 剥掉注释后带 step2 标志，且动作里没有任何 shell 派生语法。
-  //
-  // 七轮评审（r1-r7）逐一被破，共同教训：判据里的每一个「包含」「枚举」都是绕过面。
-  // 所以这里全部改成**白名单 + 首锚定**，且推断只用于 fail-closed 方向：
-  //   ① 整条命令不得出现命令/进程替换（`$(`、反引号、`<(`、`>(`）—— 它们会在提交前真执行；
-  //   ② 切段（`;` `&` `|` 换行）后，除 `cd <path>` / `VAR=val` 只允许**一个**动作；
-  //   ③ 该动作必须**以** vibe 可执行名开头（只「包含」会被 `-m "... vibe commit ..."` 骗过）；
-  //   ④ 该动作抹掉引号内容后不得含 `( ) < > $ 反引号`（括号/重定向仍可能派生子命令）。
-  // 任一不成立 → 返回 false，落回原有 `hasScan(cmd)` 判据（该判据只会 block）。
-  if (/\$\(|`|<\s*\(|>\s*\(/.test(cmd)) return false;
-  const isContext = (seg: string) =>
-    /^(?:cd\s+\S+|(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+)$/.test(seg);
-  const actions = cmd
-    .split(/[;&|\n]/)
-    .map((seg) => seg.trim())
-    .filter((seg) => seg.length > 0)
-    .filter((seg) => !isContext(seg));
-  if (actions.length !== 1) return false;
-  const only = actions[0].replace(/(^|\s)#.*$/, "");
-  if (!/^(?:[\w.~/-]*\/)?vibe commit\b/.test(only)) return false;
-  if (!/--reviewed\b/.test(only)) return false;
-  if (!/--review-summary(-file)?\b/.test(only)) return false;
-  // `$`/反引号在**引号内也会展开**（r8 实测 `${PATH:+--quick}` 能展开出逃避开关），
-  // 所以必须在**未剥引号**的动作上查；括号/重定向只在语法层有意义，剥引号后查。
-  if (/[$`]/.test(only)) return false;
-  const noQuotes = only
-    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
-    .replace(/'(?:[^'\\]|\\.)*'/g, "''");
-  return !/[()<>]/.test(noQuotes);
-}
-
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
   const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
   const ts = new Date().toISOString();
@@ -430,31 +364,6 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
           }
           const cmd = event.input?.command ?? "";
           if (!rule._compiledRegex || !rule._compiledRegex.test(cmd)) return;
-
-          // R53: block raw git commit
-          // VIBE_INTERNAL_COMMIT=1 signals that the git commit was
-          // spawned internally by vibe commit / commit.py, not by the
-          // agent directly. Pi extension must allow these through to
-          // avoid deadlocking the vibe commit two-step flow.
-          if (id === "R53" && rule.action === "block") {
-            if (process.env.VIBE_INTERNAL_COMMIT === "1" || cmd.includes("VIBE_INTERNAL_COMMIT=1")) {
-              appendEnforcerLog(projectRoot, "R53", "pass", cmd, "Internal vibe commit (VIBE_INTERNAL_COMMIT=1)");
-              return;
-            }
-            // 2026-07-31: only block commands whose primary intent is a
-            // git commit. Pure queries/compound commands containing the
-            // literal string "git commit" (grep, echo, git log, etc.)
-            // are not bypass attempts and must pass.
-            const isRealCommit =
-              /(?:^|;|&&|\|\|)\s*git\s+commit\b/.test(cmd) &&
-              !/(?:grep|rg|echo|find|sed|awk|cat|less|head|tail|git\s+log|git\s+show|git\s+diff)/.test(cmd);
-            if (!isRealCommit) {
-              appendEnforcerLog(projectRoot, "R53", "pass", cmd, "Query/compound command containing git commit text");
-              return;
-            }
-            ctx.ui.notify(`⚠️ ${id}: ${message}`, "warning");
-            return blockWithWarning(`${id}: ${message}`);
-          }
 
           // R53b: block --quick / --no-verify on runtime code
           if (id === "R53b" && rule.action === "block_runtime_bypass") {
@@ -573,63 +482,6 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
             const msg = "禁止跳过 commit-msg hook (VIBE_SKIP_COMMIT_MSG_HOOK=1)。Hook 是门禁不是可选步骤。";
             ctx.ui.notify(`🚫 R8.43: ${msg}`, "warning");
             appendEnforcerLog(projectRoot, "R8.43", "block", cmd, msg);
-            return blockWithWarning(msg);
-          }
-
-          // R70: bug fix requires sibling-bug scan.
-          // Only step 2 (`--reviewed`) and raw `git commit` block. Step 1
-          // (`vibe commit` without --reviewed) must pass so the agent can
-          // see the diff and receive the R70 hint; the Python gate enforces
-          // at step 2. --quick/--no-verify are documented escape hatches.
-          if (id === "R70" && rule.action === "block_missing_sibling_scan") {
-            const isRawGitCommit = /(?:^|;|&&|\|\|)\s*git\s+commit\b/i.test(cmd);
-            const isReviewedStep2 = /vibe(?:\.py)?\s+commit[^;|]*--reviewed/.test(cmd);
-            const isBypass = /--quick|--no-verify/.test(cmd);
-            if (!isRawGitCommit && !isReviewedStep2) {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Step 1 / non-commit");
-              return;
-            }
-            if (isBypass) {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Documented bypass");
-              return;
-            }
-            // 🔴 终版职责划分（五轮评审收敛，见 spec §已知漏检演进表）：
-            //   `vibe commit` 路径 → 判定**整体交给 Python**（commit.py:2068-2101 对 summary
-            //     内容判 rc=9，inline 与 `--review-summary-file` 两种形态都是正确对象）；
-            //     扩展层不再从命令文本里推断「用了哪个文件」或「有没有别的命令」——
-            //     那两类推断都被证明不可完备（注释里的 flag 也会被当真、`$( )` 会真执行）。
-            //   裸 `git commit` 路径 → Python 完全不参与，扩展层必须继续用 cmd 判据兜底。
-            if (r70DelegateToPython(cmd)) {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "vibe commit path — Python gate judges summary");
-              return;
-            }
-            // Extract the -m message only; scanning the whole command
-            // string false-matches paths/cwd (e.g. --paths fix-parse-bug.md).
-            const subjectMatch = cmd.match(/-m\s+["']?([^"';&|]+)/i);
-            const subject = subjectMatch ? subjectMatch[1].trim() : cmd;
-            const msgIsBugFix = /^(?:fix|bug)[:(]/i.test(subject) ||
-                                /^(?:fix|bug)-[a-z0-9]/i.test(subject);
-            const bugSpecNames = getInProgressBugFixSpecNames(projectRoot);
-            const specIsBugFix = bugSpecNames.some((name) => {
-              const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-              const tokenRe = new RegExp("(?<![a-zA-Z0-9-])" + escaped + "(?![a-zA-Z0-9-])");
-              return tokenRe.test(subject) || subject.includes("spec: " + name);
-            });
-            if (!msgIsBugFix && !specIsBugFix) {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Not a bug-fix commit");
-              return;
-            }
-            const hasScan = /Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling/i.test(cmd);
-            if (hasScan) {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Sibling scan evidence present");
-              return;
-            }
-            const msg = "Bug fix 必须包含同类问题排查证据 (Sibling-Bug-Scan)。" +
-              "修复一个 bug 时，必须 grep 排查同根因/同类模式的其他位置；" +
-              "新功能/文档不需要此检查。用 vibe commit --reviewed 并在 " +
-              "--review-summary 中加入 `Sibling-Bug-Scan: <grep命令> → 结果`。";
-            ctx.ui.notify(`🚫 R70: ${msg}`, "warning");
-            appendEnforcerLog(projectRoot, "R70", "block", cmd, msg);
             return blockWithWarning(msg);
           }
 

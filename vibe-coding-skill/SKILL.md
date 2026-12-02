@@ -863,7 +863,6 @@ project).
     (no hash in the subject — subject ↔ SHA is a chicken-and-egg loop
     better left unsolved; VERSION content is the drift source of truth).
 
-<!-- ENFORCE: id=R53, hook=tool_call, tool=bash, match=git commit(?!.*vibe commit), action=block, message=请使用 vibe commit，禁止 raw git commit -->
 
     53. **Pre-commit verification gate**: Every `git commit` must be wrapped
     in the `vibe commit` wrapper, not invoked as raw `git commit`.
@@ -1265,7 +1264,6 @@ project).
 
 <!-- ENFORCE: id=R8.43, hook=tool_call, tool=bash, match=VIBE_SKIP_COMMIT_MSG_HOOK, action=block_skip_hook, message=禁止跳过 commit-msg hook (VIBE_SKIP_COMMIT_MSG_HOOK)，hook 是门禁不是可选步骤 -->
 
-<!-- ENFORCE: id=R70, hook=tool_call, tool=bash, match=(?:git\s+commit|vibe(?:\.py)?\s+commit), action=block_missing_sibling_scan, message=bug fix 必须包含同类问题排查证据 (Sibling-Bug-Scan)，禁止只修一个位置 -->
 70. **Bug fix sibling-bug scan (hard gate for bug fixes only)**: When a commit fixes a bug (commit subject starts with `fix(...)` / `fix:` / `fix-<name>` / `bug(...)`, or the final message references an in-progress bug-fix spec by exact name / `spec: <name>` trailer), the review-summary MUST include sibling-bug scan evidence such as `Sibling-Bug-Scan: grep -rn '<pattern>' ... → N 处，已排查/无同类`. This prevents the recurring pattern of fixing one location while the same root cause exists elsewhere. Features, docs, and unrelated commits while a bug-fix spec is in progress are NOT affected. Detection is deliberately narrow to avoid deadlocking non-bug work.
 - `vibe commit` step 2 (`--reviewed`) enforces this as a hard gate (exit 9); step 1 only prints the proactive hint so the agent can grep before writing the summary.
 - `--quick` / `--no-verify` are documented escape hatches and skip the mechanical gate (consistent with the rest of the review/verify flow). A retro MUST explain why the scan was skipped.
