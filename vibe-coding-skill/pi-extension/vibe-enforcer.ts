@@ -343,10 +343,13 @@ export function r70DelegateToPython(cmd: string): boolean {
   if (!/^(?:[\w.~/-]*\/)?vibe commit\b/.test(only)) return false;
   if (!/--reviewed\b/.test(only)) return false;
   if (!/--review-summary(-file)?\b/.test(only)) return false;
+  // `$`/反引号在**引号内也会展开**（r8 实测 `${PATH:+--quick}` 能展开出逃避开关），
+  // 所以必须在**未剥引号**的动作上查；括号/重定向只在语法层有意义，剥引号后查。
+  if (/[$`]/.test(only)) return false;
   const noQuotes = only
     .replace(/"(?:[^"\\]|\\.)*"/g, '""')
     .replace(/'(?:[^'\\]|\\.)*'/g, "''");
-  return !/[()<>$`]/.test(noQuotes);
+  return !/[()<>]/.test(noQuotes);
 }
 
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {

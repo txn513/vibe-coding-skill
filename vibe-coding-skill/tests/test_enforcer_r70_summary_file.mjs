@@ -106,3 +106,8 @@ test("r7 decoy：动作不以 vibe 开头（前面挂别的命令）→ 不交�
 test("r7 decoy：动作里带输出重定向 → 不交付", () => {
   assert.equal(r70DelegateToPython(FILE_FORM + " > out.txt"), false);
 });
+
+test("r8 decoy：参数展开 ${PATH:+--quick}（伪装逃避开关）→ 不交付", () => {
+  const cmd = VC + " . " + REV + ' --review-summary-file f.txt -m "fix: x" "${PATH:+--qu}${PATH:+ick}"';
+  assert.equal(r70DelegateToPython(cmd), false);
+});
