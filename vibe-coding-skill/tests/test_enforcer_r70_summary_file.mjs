@@ -1,99 +1,60 @@
 /**
- * test_enforcer_r70_summary_file.mjs — R70「文件型 summary」判据的行为固化
+ * test_enforcer_r70_summary_file.mjs — R70「vibe 路径交给 Python」的职责固化
  *
  * 用法: node --experimental-strip-types vibe-coding-skill/tests/test_enforcer_r70_summary_file.mjs
  *
- * 判据演进（四轮评审，全部实测；详见 spec §已知漏检）：
- *   r1 子串匹配 cmd → 被注释诈骗 / `||` 串联骗过
- *   r2 加裸提交守卫 → 漏 git -C / bash -c 内层 / 大小写变体
- *   r3 结构判据（切段 + 唯一动作 + 首锚定）→ 漏单个 & 与 $( )
- *   r4 派生字符白名单 + 抹引号 → 漏 "$(raw-commit …)"（双引号内仍执行替换）
- *   **r5 结论：不解析 shell，改为读文件判证据**（与 Python 同源）
- *        —— 本函数从不因「命令里没有别的命令」而放行，因此没有 shell 绕过面。
+ * 演进（五轮评审，全部实测；完整表在 spec §已知漏检）：
+ *   r1 子串匹配 cmd、r2 裸提交守卫、r3 结构判据、r4 派生字符白名单、r5 读 summary 文件
+ *   —— 每一次都被证明可绕过，共同根因：**从命令文本推断「这次到底有没有被真正检查」不可完备**
+ *      （注释里的 flag 会被当真、`$( )` 在双引号内照样执行）。
+ * 终版：`vibe commit` 路径**整体交给 Python**（按 summary 内容判 rc=9，inline/文件两种形态都正确）；
+ *       扩展层只保留裸提交分支的 cmd 判据（Python 不参与那条路）。
  *
- * ⚠️ import 真实现（Skill-R-D-73）；readFile 注入以便零副作用测试。
+ * ⚠️ import 真实现（Skill-R-D-73）；断言必须双向（只测「该放行」时删掉分支仍全绿）。
  */
 import path from "node:path";
+import fs from "node:fs";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENFORCER = path.join(HERE, "..", "pi-extension", "vibe-enforcer.ts");
-const MOD = await import(pathToFileURL(ENFORCER).href);
-const { r70SummaryFileVerdict } = MOD;
-
+const SRC = fs.readFileSync(ENFORCER, "utf8");
 const RAW = ["git", "commit"].join(" ");
-const VC = "vibe commit";
-const REV = "--reviewed";
-const ROOT = "/proj";
-const WITH_EVIDENCE = "x.js: L1 修复\nSibling-Bug-Scan: grep -rn 'foo' src/ → 2 处，无同类\n";
-const WITHOUT = "x.js: L1 修复，语义等价\n";
-const readAs = (content) => () => content;
-const readThrow = () => { throw new Error("ENOENT"); };
 
-const FILE_CMD = VC + " . -m \"fix(x): y\" " + REV + " --review-summary-file rs.txt";
-
-test("导出存在（防止函数被内联掉导致测试空转）", () => {
-  assert.equal(typeof r70SummaryFileVerdict, "function");
+// 复刻 handler 里两条既有判据（与实现同源：直接读源码里的正则字面量会漏改，
+// 所以这里断言的是「分支结构与顺序」，而不是再写一遍匹配逻辑）
+test("终版分支存在：非裸提交 → 交给 Python", () => {
+  assert.ok(SRC.includes('if (!isRawGitCommit) {'));
+  assert.ok(SRC.includes('"vibe commit path — Python gate judges summary"'));
 });
 
-// ── 正常路径 ──────────────────────────────────────────────────────────────────
-test("AC1-a 文件含证据 → pass", () => {
-  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readAs(WITH_EVIDENCE)), "pass");
+test("交付 Python 的分支在 hasScan 判据之前（顺序反了 = 永远走不到）", () => {
+  const iHandOff = SRC.indexOf('"vibe commit path — Python gate judges summary"');
+  const iHasScan = SRC.indexOf("const hasScan =");
+  assert.ok(iHandOff > 0 && iHasScan > iHandOff, `handOff=${iHandOff} hasScan=${iHasScan}`);
 });
 
-test("AC1-b 无 --review-summary-file → no-file-form（交回 cmd 判据）", () => {
-  assert.equal(r70SummaryFileVerdict(VC + " . " + REV + ' --review-summary "x"', ROOT, readAs("")),
-    "no-file-form");
+test("裸提交分支仍保留 cmd 判据（Python 不参与那条路）", () => {
+  assert.ok(SRC.includes("const isRawGitCommit ="));
+  assert.ok(SRC.includes("const hasScan ="));
 });
 
-test("AC1-c 引号包裹的路径也能取到", () => {
-  const cmd = VC + " . " + REV + ' --review-summary-file "a b/rs.txt"';
-  let seen = "";
-  r70SummaryFileVerdict(cmd, ROOT, (p) => { seen = p; return WITH_EVIDENCE; });
-  assert.ok(seen.endsWith("a b/rs.txt"), seen);
-});
-
-// ── 失败路径（fail-closed）──────────────────────────────────────────────────
-test("AC3 文件无证据 → block", () => {
-  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readAs(WITHOUT)), "block");
-});
-
-test("AC5 文件读不到 → block（不是放行）", () => {
-  assert.equal(r70SummaryFileVerdict(FILE_CMD, ROOT, readThrow), "block");
-});
-
-// ── 四轮评审提出的所有 shell 绕过形态：全部不可能 pass ────────────────────────
-test("r1/r2/r3/r4 全部绕过形态 → 都不可能是 pass（无证据时一律 block）", () => {
-  const shapes = [
-    VC + " . " + REV + " --review-summary-file rs.txt ; " + RAW + ' -m "fix(x): y"',
-    VC + " . " + REV + " --review-summary-file rs.txt || " + RAW,
-    VC + " . " + REV + " --review-summary-file rs.txt & " + RAW,
-    VC + " . " + REV + ' --review-summary-file "$(' + RAW + ' --allow-empty)"',
-    VC + " . " + REV + " --review-summary-file ` " + RAW + " `",
-    RAW + ' -m "fix(x): y" # ' + VC + " . " + REV + " --review-summary-file rs.txt",
-    VC + " . " + REV + ' --review-summary-file rs.txt ; bash -c "' + RAW + '"',
-  ];
-  for (const cmd of shapes) {
-    assert.equal(r70SummaryFileVerdict(cmd, ROOT, readAs(WITHOUT)), "block", cmd);
+test("已删掉全部「解析命令文本 → 放行」的函数（回归探针：删干净才没有绕过面）", () => {
+  for (const gone of ["r70ShouldDeferToPython", "r70SummaryFileVerdict", "hasRawGitCommit"]) {
+    assert.equal(SRC.includes(gone), false, `${gone} should be gone`);
   }
 });
 
-test("同样的绕过形态：只要文件里有证据就是 pass（判据对象是文件，不是命令）", () => {
-  const cmd = VC + " . " + REV + ' --review-summary-file rs.txt ; ' + RAW;
-  assert.equal(r70SummaryFileVerdict(cmd, ROOT, readAs(WITH_EVIDENCE)), "pass");
+test("没有从命令文本里取 summary 文件路径的代码（r5 的绕过面）", () => {
+  assert.equal(/--review-summary-file[^/]*\.match\(/.test(SRC), false);
+  assert.equal(SRC.includes("readFileSync(abs"), false);
 });
 
-// ── 调用点结构锁（纯函数测不到 handler 是否调用）──────────────────────────────
-const SRC = (await import("node:fs")).readFileSync(ENFORCER, "utf8");
-
-test("调用点存在且唯一（删掉 → 本 spec 的 bug 复发）", () => {
-  const hits = SRC.match(/r70SummaryFileVerdict\(cmd, projectRoot\)/g) || [];
-  assert.equal(hits.length, 1, `expected exactly 1 call site, got ${hits.length}`);
-});
-
-test("pass 与 block 两个分支都在（只留 pass = 静默通过）", () => {
-  assert.ok(SRC.includes('fileVerdict === "pass"'));
-  assert.ok(SRC.includes('fileVerdict === "block"'));
+// ── 行为层：Python 侧必须真的接住（本文件只验证契约存在，实跑在 pytest）────────
+test("pytest 侧存在文件型与 inline 两种形态的 R70 用例（跨层契约）", () => {
+  const py = fs.readFileSync(path.join(HERE, "test_workflow.py"), "utf8");
+  assert.ok(py.includes("test_bug_fix_requires_sibling_scan"));
+  assert.ok(py.includes("test_bug_fix_summary_file_form"));
 });

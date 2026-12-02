@@ -305,52 +305,6 @@ export function resolveCmdProjectRoot(cmd: string, sessionProjectRoot: string): 
  * 让位是安全的：`--review-summary-file` 读不到时 Python 侧 fatal 退出
  * （commit.py:3314-3336），不会因为「交给它」而变成静默通过。
  */
-export type R70FileVerdict = "pass" | "block" | "no-file-form";
-
-/**
- * 文件型 review-summary 的证据判定 —— 与 Python 侧同源，**不做 shell 解析**。
- *
- * 演进（四轮评审，全部实测）：
- *   r1 子串匹配 cmd → 被「flag 在 `#` 注释里」「`文件型 || 裸提交`」骗过
- *   r2 加裸提交守卫 → 漏 `git -C . commit` / `bash -c` 内层 / 大小写 `GIT commit`
- *   r3 改结构判据（切段 + 唯一动作 + 首锚定）→ 漏单个 `&` 后台符、`$( )` 替换
- *   r4 加派生字符白名单 + 抹引号 → 漏 `"$(raw-commit …)"`（**双引号内仍会执行替换**）
- *
- * 结论：**任何「解析命令文本 → 决定放行」的方案都不成立** —— shell 的分隔符、替换、
- * 引号嵌套是无界集合，枚举永远漏一项，而每次漏掉都等于新增一条静默通过。
- *
- * 所以这里取消「放行」这个概念，改成和 Python 一样的**读文件判证据**：
- *   - 命令里找不到 `--review-summary-file <path>` → `no-file-form`（交回原有 cmd 判据）
- *   - 文件里有证据 → `pass`
- *   - 文件里没证据 / 读不到 / 路径解析不了 → `block`（fail-closed）
- *
- * 关键性质：**本函数从不因为「命令里没有别的命令」而放行**。哪怕命令里藏着
- * `$(raw-commit …)`、`&`、`bash -c`，只要 summary 文件没有证据就是 block；
- * 有证据时 Python 侧同样会判它通过 —— 两层判定对象一致，不再有「两层都不判」的窗口。
- *
- * 已知代价（spec §已知漏检）：路径按 `projectRoot` 解析，若命令用 `cd` 切到别处再用相对
- * 路径，可能读不到 → block（fail-closed，可能误拦）。
- */
-export function r70SummaryFileVerdict(
-  cmd: string,
-  projectRoot: string,
-  readFile: (p: string) => string = (p) => fs.readFileSync(p, "utf-8"),
-): R70FileVerdict {
-  const m = cmd.match(/--review-summary-file[ \t]+(?:"([^"]+)"|'([^']+)'|(\S+))/);
-  if (!m) return "no-file-form";
-  const rel = m[1] || m[2] || m[3];
-  if (!rel) return "block";
-  const abs = path.isAbsolute(rel) ? rel : path.resolve(projectRoot, rel);
-  let content: string;
-  try {
-    content = readFile(abs);
-  } catch {
-    return "block"; // 读不到 → fail-closed（Python 侧同样 fatal，见 commit.py:3314-3336）
-  }
-  return /Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling/i.test(content)
-    ? "pass"
-    : "block";
-}
 
 function appendEnforcerLog(projectRoot: string, ruleId: string, action: string, cmd: string, message: string) {
   const logPath = path.join(projectRoot, ".agents", "enforcer-log.md");
@@ -593,21 +547,16 @@ function registerHandlers(pi: ExtensionAPI, rules: EnforceRule[], projectRoot: s
               appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Documented bypass");
               return;
             }
-            // 文件型 summary：证据在文件里，cmd 里只有路径 → cmd 判据结构上不可达。
-            // 改为**读文件**判证据（与 Python 同源，不做 shell 解析，见函数注释）。
-            const fileVerdict = r70SummaryFileVerdict(cmd, projectRoot);
-            if (fileVerdict === "pass") {
-              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "Summary file contains Sibling-Bug-Scan");
+            // 🔴 终版职责划分（五轮评审收敛，见 spec §已知漏检演进表）：
+            //   `vibe commit` 路径 → 判定**整体交给 Python**（commit.py:2068-2101 对 summary
+            //     内容判 rc=9，inline 与 `--review-summary-file` 两种形态都是正确对象）；
+            //     扩展层不再从命令文本里推断「用了哪个文件」或「有没有别的命令」——
+            //     那两类推断都被证明不可完备（注释里的 flag 也会被当真、`$( )` 会真执行）。
+            //   裸 `git commit` 路径 → Python 完全不参与，扩展层必须继续用 cmd 判据兜底。
+            if (!isRawGitCommit) {
+              appendEnforcerLog(projectRoot, "R70", "pass", cmd, "vibe commit path — Python gate judges summary");
               return;
             }
-            if (fileVerdict === "block") {
-              const fileMsg = "Bug fix 的 review-summary 文件里没有同类问题排查证据 (Sibling-Bug-Scan)。" +
-                "在 --review-summary-file 指向的文件里加入 `Sibling-Bug-Scan: <grep命令> → 结果`。";
-              ctx.ui.notify(`🚫 R70: ${fileMsg}`, "warning");
-              appendEnforcerLog(projectRoot, "R70", "block", cmd, fileMsg);
-              return blockWithWarning(fileMsg);
-            }
-            // no-file-form → 落回原有的 cmd 判据（inline summary / 裸提交）
             // Extract the -m message only; scanning the whole command
             // string false-matches paths/cwd (e.g. --paths fix-parse-bug.md).
             const subjectMatch = cmd.match(/-m\s+["']?([^"';&|]+)/i);
