@@ -1500,6 +1500,52 @@ When a spec changes **regex / string matching / exemption logic** (gates, parser
 
 Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19). The equivalent-form half, previously point 4 here, was merged into Skill-R-D-323 on 2026-12-02 (source: 2026-11-20 fix-tz-source-mixed-audit) to stop two rules describing one requirement.
 
+## Rule Skill-R-D-324: Feeding a Consumer Requires Proving Its Input Has a Producer
+
+An AC of the form "add field / parameter / event X **so that** Y can use it" is valid only if Y is
+**reachable** and the thing Y reads has a **writer**. "Y exists" is not evidence: a function can be
+complete, correctly typed and internally coherent, and still be unreachable, reading a node that
+nothing creates.
+
+**Before writing such an AC**, run the producer check and put the result INTO the AC:
+
+| Check | How | If it fails |
+|---|---|---|
+| Does Y exist? | grep Y's definition | the AC is void |
+| Is Y reachable? | trace Y's call chain / the DOM node / the event source it reads | the AC is void |
+| **Does anything write the position Y reads?** | grep the **assignment** side of that dataset / field / event | **0 hits -> the AC is void** |
+
+All three pass -> write the AC and **name the producer** (e.g. "`card.dataset.errorCat` is written
+by `app.js:1234`").
+
+Field case (2026-12-02): an AC required three new payload fields "for `_showWarnTip` to render the
+limit warning". The function existed and was called — from a handler guarded by
+`e.target.closest('.bookmark-warn')`, while `.bookmark-warn` had had **no creation point** since an
+earlier commit, and `data-error-cat` had **0** writers. The fields could never be read. Cost: two
+review rounds plus a verdict-only round, and an interim state where the comment said "reverted"
+while the code still read the field.
+
+**Why reading the code cannot catch it**: the consumer is internally self-consistent. Only grepping
+the write side falsifies it.
+
+**Not the same as dead-code cleanup**: this rule does not decide whether dead code should be
+deleted. It decides whether to build something new on top of it.
+
+**The converse also holds**: if the check fails after implementation has started, retract the AC
+**completely** (spec text + plan marked withdrawn + code removed) — not "comment says reverted,
+code still reads it", which manufactures the appearance of cleanup.
+
+**Known limits**: dynamically built writes (`Object.assign(el.dataset, {...})`, key-by-key loops)
+may not be greppable; framework/library-bound writes need a human check. A writer that exists but
+never executes (e.g. inside `if False:`) passes this check — it needs runtime evidence.
+
+**Mirror rule**: the project-level "after changing a field's WRITE semantics, audit every reader"
+is the other direction — there you own the writer and hunt readers; here you own the consumer's
+input and hunt writers.
+
+Source: 2026-12-02 candidate (`feat-post-size-limit-and-concurrency-gate`, AC7-⑥: three payload
+fields fed a dead function; caught by code review r2 B2 / r3 B1, not by tests).
+
 ## Rule Skill-R-D-73: AC Numeric Claims Must Be Grep-Verified
 
 When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调用点"), the spec-ready or verify phase MUST include a grep/count command that reproduces the number. Agents must not estimate counts from memory.
@@ -1879,7 +1925,7 @@ Source: 2026-11-25 `feat-checkin-local-day-boundary` + `fix-time-utc-residual-wr
 retro — 25 blocking findings, zero business-logic errors, all four categories traceable
 to unverified claims.
 
-## Rule Skill-R-D-89: Three Checks for Test Validity (skip rate / env factor / mock target)
+## Rule Skill-R-D-89: Six Checks for Test Validity (skip / env / mock / mutation attribution / occurrence coverage)
 
 A passing test proves nothing until you have confirmed the test was actually **exercising the
 thing it claims to guard**. Three real failures from 2026-11-25, all found by independent review
@@ -2008,10 +2054,44 @@ fired", not "wrong reason". If your probe cannot distinguish those two, it canno
 **Relation to 89d**: 89d is about the *defect's* trigger condition (environment); 89e is about the
 *probe's own* scaffolding. Both produce green output that means nothing.
 
+### 89f. A pattern that occurs N times must be asserted N times — "any occurrence" is not a check
+
+`assert "X" in src`, a regex that may match any of several sites, and `count("X") >= 1` all prove
+**at least one** occurrence exists — which is exactly the state a partial regression leaves behind.
+Two ghost assertions from ONE spec (2026-12-02; the suite was 19/19 green throughout):
+
+| Mutation | Assertion | Result |
+|---|---|---|
+| `_post_bytes += size` -> `_post_bytes = size` (per-item reset: a cross-item 1 GB cap never triggers) | `assert "_post_bytes" in fn_src` | 19/19 passed |
+| delete the main download loop's `break` (the loop must abort at the limit) | `re.search(r'_post_failed = True[\s\S]{0,200}?break', src)` — matched the **retry** loop's `break` | 19/19 passed |
+
+The function really contains **5** `break` statements and **2** `_post_bytes +=` sites; the
+assertions pinned down "somewhere", not "everywhere".
+
+**Rule**: when the guarded pattern can occur more than once inside the asserted scope, verify
+**each occurrence** and state the expected count. Acceptable forms: AST node collection plus a
+per-node assertion (`len(aug) >= 2`, and each `AugAssign` targets the right name with the right
+operator), or an explicit enumerated list of line anchors. Not acceptable: substring presence,
+"any match wins" regex, `count(...) >= 1`.
+
+**Corollary**: if you cannot state the expected count, you do not yet know the code shape — count
+it first (`grep -c` / AST), then assert that number.
+
+**Known limits**: (a) the right COUNT at the wrong PLACE still passes (both `+=` inside a dead
+branch) — position needs its own judgement; (b) a semantically equal rewrite (`x = x + 1` instead
+of `x += 1`) is a different axis, see Skill-R-D-323; (c) an unenumerable set ("all `except`
+branches") can only be sampled by category.
+
+**Relation to 89a-89e**: 89a-89c ask "did the test run"; 89d-89e ask "can a non-red result be
+attributed"; 89f asks "did the assertion cover every site it claims to cover". A suite can satisfy
+all five and still be green over a real regression.
+
 
 
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
+89f: 2026-12-02 `feat-post-size-limit-and-concurrency-gate` (19 green tests over a per-item
+reset and a deleted `break`).
 
 ## Rule Skill-R-D-323: 反向门禁必须验证能抓住「等价改写」
 
