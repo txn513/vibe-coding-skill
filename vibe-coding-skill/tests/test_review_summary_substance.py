@@ -210,5 +210,46 @@ class WiringTests(unittest.TestCase):
         )
 
 
+class ReviewSummaryMetaLineTests(unittest.TestCase):
+    """`Probe:` / `Known-Gap:` are META lines, not file entries.
+
+    2026-12-02: the project-side `check_gate_honesty.py` requires both markers
+    in the commit message (R-D-190 self-proof), and skill R-D-323 requires a
+    `Probe:` line stating how many equivalent-form samples were run. Agents
+    also paste those lines into --review-summary. The file-entry splitter did
+    not whitelist them, so the line-ref gate demanded a line number for a meta
+    line that can never have one — two gates deadlocked: write the marker and
+    get "missing line refs", omit it and get blocked by the honesty gate.
+    """
+
+    def _parts(self, summary: str) -> list[str]:
+        return commit._split_review_summary_file_parts(summary)
+
+    def test_probe_line_is_not_a_file_entry(self) -> None:
+        self.assertEqual(self._parts("Probe: probe.sh --file x → 3 红"), [])
+
+    def test_known_gap_line_is_not_a_file_entry(self) -> None:
+        self.assertEqual(self._parts("Known-Gap: 未删基线里的旧函数名"), [])
+
+    def test_bullet_variants_are_also_skipped(self) -> None:
+        """Agents write review summaries as markdown lists."""
+        for line in ("- Probe: probe.sh → 3 红", "* Known-Gap: 旧函数名未删"):
+            with self.subTest(line=line):
+                self.assertEqual(self._parts(line), [])
+
+    def test_full_width_colon_and_chinese_value_skipped(self) -> None:
+        self.assertEqual(self._parts("Probe：变异后 3 红"), [])
+
+    def test_real_files_named_probe_are_still_counted(self) -> None:
+        """REVERSE PROBE: the whitelist must not swallow real file entries."""
+        for entry in (
+            "Probe_helper.py: L5 新增 helper，无副作用",
+            "probe_notes.md: L2 记录探针参数",
+            "scripts/commit.py: L651 白名单补 Probe/Known-Gap",
+        ):
+            with self.subTest(entry=entry):
+                self.assertEqual(self._parts(entry), [entry])
+
+
 if __name__ == "__main__":
     unittest.main()

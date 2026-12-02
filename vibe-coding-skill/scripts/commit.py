@@ -651,7 +651,20 @@ _NON_FILE_TITLE_PATTERNS = re.compile(
     r"(?:"
     r"业务结论|审查要点|变更文件|结论依据|已核对的验证证据|"
     r"Sibling-Bug-Scan|同类问题|同根因|同类位置|sibling|"
-    r"Verify|Review|Bypass|Hotfix"
+    r"Verify|Review|Bypass|Hotfix|"
+    # 2026-12-01: `Probe:` / `Known-Gap:` are META lines, but they were not
+    # whitelisted → the line-ref gate demanded a line number for a line that
+    # can never have one. Both markers are REQUIRED elsewhere:
+    #   - project-side `scripts/check_gate_honesty.py` (R-D-190 self-proof)
+    #     mandates `Probe:` + `Known-Gap:` in the commit message;
+    #   - skill Skill-R-D-323 requires a `Probe:` line stating how many
+    #     literal / equivalent-form samples were run.
+    # So writing them was judged a missing line ref, and omitting them was
+    # blocked by the honesty gate — a two-gate deadlock. Measured:
+    # `Probe: probe.sh ...` and `Known-Gap: 未删基线里的 ...` both misfired.
+    # Note the trailing delimiter class keeps real files such as
+    # `Probe_helper.py:` / `probe_notes.md:` out of the whitelist.
+    r"Probe|Known-Gap|"
     r")(?:[\s\u4e00-\u9fff(:：])",
     re.UNICODE | re.IGNORECASE,
 )
