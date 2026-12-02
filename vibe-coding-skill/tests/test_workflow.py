@@ -386,6 +386,28 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("CHANGES_REQUESTED 必须重评审", content)
         self.assertIn("fresh session", content)
 
+    def test_review_template_covers_blocking_enumeration(self) -> None:
+        """2026-12-02: after a blocking, enumerate mechanisms first, then quantify.
+
+        The failure mode this pins: a builder answered a blocking with the two
+        options it already preferred, got asked "are there no other options?",
+        and only then produced four more mechanisms. The same delivery also
+        claimed "bypass surface went from infinite to zero" while its own
+        known-gaps list named six remaining bypasses.
+        """
+        content = (SKILL_DIR / "templates" / "rules" / "review.md").read_text(
+            encoding="utf-8",
+        )
+        for needle in (
+            "先列全再收敛",
+            "机制类别",
+            "量化对抗成本",
+            "未量化强断言",
+            "本方案不满足",
+        ):
+            with self.subTest(needle=needle):
+                self.assertIn(needle, content)
+
     def test_knowledge_gate_classifies_by_ownership(self) -> None:
         project = knowledge_gate.classify_knowledge(
             "记录认证边界",
