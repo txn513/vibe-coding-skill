@@ -1493,16 +1493,12 @@ When a spec changes **regex / string matching / exemption logic** (gates, parser
 1. **Judgement form + semantic anchor**: name the rule / regex / constant that implements the criterion (e.g. "the `NEGATION_RE` definition"), NOT just a line number — line numbers drift whenever a comment is added or removed.
 2. **Every case must be provable as hitting the criterion**: a case whose input never reaches the pattern is a vacuous assertion — it stays green even after the implementation is deleted. Cite Skill-R-D-72b's mutation probe, and the failure-attribution guard in `templates/rules/review.md` (a probe that dies on a scaffold error proves nothing).
 3. **Known-gaps list**: what this gate still misses, each item carrying (a) direction — "let through what should have been blocked" vs "blocked what should have passed"; (b) at least one reproducible input; (c) fixed or not (+ reason / follow-up).
-4. **Equivalent-form attack (NEGATIVE criteria only)**: when the criterion is negative — "this string / call / branch must NOT appear" — a literal pattern match proves the *spelling* is gone, not the *semantics*. Before calling the gate done, write down **≥2 alternate ways the same fact could be expressed** (synonym, restructured sentence, the mechanism named instead of the symptom, the value spelled out instead of the label) and test whether the pattern catches each one.
-   - If it misses them: either widen the pattern, **or** state explicitly in the AC that "this gate matches spelling, not semantics; semantic review is required". Silence is what turns a reverse gate into a decoration.
-   - **Widening must be verified in BOTH directions**: (a) it catches every equivalent form you listed; (b) it does **not** flag the wording the spec itself recommends or permits. Widening without (b) only swaps a false green for a false red — measured in the same project: a gate banning "要求评审重跑基线" also rejected its own recommended escape wording "范围限制：不要重跑基线".
-   - Record the equivalent forms **next to the pattern in the spec**, so the reviewer attacks them too instead of re-inventing them.
 
-**Not covered by point 2**: point 2 asks "can this case hit the criterion?" (vacuous-assertion guard). Point 4 asks the opposite direction — "can the criterion be satisfied while the defect is still present?" A gate can be perfectly non-vacuous and still miss every paraphrase of the thing it forbids.
+**Negative criteria** ("this string / call / branch must NOT appear") need one more thing on top of the three above: a literal pattern proves the *spelling* is gone, not the *semantics*. That requirement — equivalent-form attack, plus how to widen safely — lives in **Skill-R-D-323** so it applies to every reverse gate, not only to spec ACs. Point 2 here is a different failure: it asks "can this case hit the criterion?"; R-D-323 asks the opposite — "can the criterion be satisfied while the defect is still present?"
 
 **Scope**: only specs that touch judgement logic. A semantic description is acceptable in place of a verbatim regex — do not bind the spec to implementation details. Advisory: enforced through review, not by an automated check.
 
-Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19). Point 4: 2026-11-20 candidate (fix-tz-source-mixed-audit AC10: a "no more `回退 UTC`" grep went 11→0 yet the same 8-hour bug stayed, written as "不用 _now_local_tz 否则偏 8 小时"; caught by review, not by the gate — same project had 3 prior spelling-vs-semantics cases).
+Source: 2026-11-17 candidate (review-guard negation-whitelist: 3/4 review rounds CHANGES_REQUESTED over AC fact drift — reversed known-gap direction, stale line reference, "14 cases" that were actually 18/19). The equivalent-form half, previously point 4 here, was merged into Skill-R-D-323 on 2026-12-02 (source: 2026-11-20 fix-tz-source-mixed-audit) to stop two rules describing one requirement.
 
 ## Rule Skill-R-D-73: AC Numeric Claims Must Be Grep-Verified
 
@@ -2019,8 +2015,10 @@ Source: 2026-11-25 three independent reviews —
 
 ## Rule Skill-R-D-323: 反向门禁必须验证能抓住「等价改写」
 
-> 来源: 项目侧实测（2026-11-20 spec `fix-tz-source-mixed-audit`）；
-> 2026-11-26 复核发现该规则只在项目 `.agents/rules/`，skill 正文缺失。
+> 来源: 项目侧实测（2026-11-20 spec `fix-tz-source-mixed-audit`），
+> 2026-11-26 从项目 `.agents/rules/` 提升进 skill 正文。
+> 2026-12-02 合并 Skill-R-D-85 原第 4 点（同一要求写了两处），并补入其
+> 「加宽必须双向验证」与「清单写在判据旁」两条约束。
 
 **规则**：任何「禁止出现 X」型门禁（负向门禁）的反向探针，不能只造**字面违规**，
 必须再造**等价改写**——即语义相同但写法不同的违规，确认门禁**也能抓住**。
@@ -2035,8 +2033,22 @@ Source: 2026-11-25 three independent reviews —
 **为什么**：只测字面违规 = 门禁只是「关键词黑名单」。真实违规往往用等价写法，
 黑名单抓不到 → 门禁给出**虚假安全感**（R-D-190 ② 的「它漏掉什么」具体化）。
 
+**漏检后只有两条合法出路**（沉默是把反向门禁变成装饰的原因）：
+1. **加宽判据**——但必须**双向验证**：(a) 抓住你列出的每一条等价改写；(b) **不得**误伤
+   spec / 规则自己推荐或允许的写法。只验 (a) 等于拿假绿换假红：实测同一项目里，
+   禁止「要求评审重跑基线」的门禁把它**自己推荐的**逃生措辞「范围限制：不要重跑基线」也拦了。
+2. **显式声明只管拼写**——在 AC 里写明「本门禁只匹配拼写，语义需人工评审」，让读者知道边界。
+
+**记录位置**：等价改写清单写在**判据旁边**（spec 的 pattern 处 / 规则的判据段），
+好让评审者直接拿去攻，不用重新发明。
+
 **判据**：反向探针清单里，每个负向判据至少 1 条等价改写样例；
 `Probe:` 行必须写明「字面 + 等价改写各 N 例」。
+
+**与 Skill-R-D-85 第 2 点的区别**：第 2 点问「这个用例能不能命中判据」（防空转）；
+本条问反方向——「判据满足了，缺陷还在不在」。判据可以完全非空转，却漏掉它禁止之事的每一种说法。
+门禁类 spec 的 AC 该怎么写，见 Skill-R-D-85（本条是它的负向特例，但**不限于 spec**：
+任何负向门禁的探针都适用）。
 
 **已知漏检**：等价改写的枚举不可能完备（图灵完备语言里「同一语义」有无穷种写法）；
 本规则只要求「想到的都要测」，不要求穷举。
