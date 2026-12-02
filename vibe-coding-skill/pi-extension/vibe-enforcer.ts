@@ -327,13 +327,25 @@ export function r70ShouldDeferToPython(cmd: string): boolean {
   // 只认空格形态，假装让位会让文件证据「看不见」（rc=7）。
   const isContext = (seg: string) =>
     /^(?:cd\s+\S+|(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s*)+)$/.test(seg);
-  const segments = cmd
-    .split(/;|&&|\|\||\n/)
+  // 先把引号内内容抹成空串再判：`-m "fix(x): y"` 里的括号/分号/`&` 是**数据**不是语法。
+  // （引号配对不了时也不怕：抹不干净只会让判据更保守 → fail-closed。）
+  const scan = cmd
+    .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+    .replace(/'(?:[^'\\]|\\.)*'/g, "''");
+  const segments = scan
+    .split(/[;&|\n]/)
     .map((seg) => seg.trim())
     .filter((seg) => seg.length > 0);
   const actions = segments.filter((seg) => !isContext(seg));
   if (actions.length !== 1) return false;
   const only = actions[0];
+  // 动作段里出现任何「还能再派生命令」的字符 → 一律不让位：
+  //   `$` / 反引号（命令替换）、`(` `)`（子 shell / 进程替换）、`<` `>`（重定向）。
+  // 原因：r3 实测 `--review-summary-file $(raw-commit …)` 与
+  //   `文件型提交 & 裸提交`（单个 `&` 是后台符，不是 `&&`）都能让扩展层 defer
+  //   而裸提交照跑 —— 分隔符与替换语法是**无界集合**，逐项枚举永远漏一项。
+  // 这里改为**白名单**：动作段必须是「不含任何派生能力」的简单命令。
+  if (/[$`()<>]/.test(only)) return false;
   // 必须**以** vibe 可执行名开头（可带路径前缀）——只「包含」不够：
   // `raw-commit … # vibe commit …` 这种注释诈骗整段只有一个动作，会混进来。
   if (!/^(?:[\w.~/-]*\/)?vibe commit\b/.test(only)) return false;

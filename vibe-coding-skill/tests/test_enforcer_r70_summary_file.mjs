@@ -101,3 +101,22 @@ test("调用点在 isBypass 判定之后（顺序变了会让 bypass 语义漂�
   const iDefer = SRC.indexOf("if (r70ShouldDeferToPython(cmd))");
   assert.ok(iBypass > 0 && iDefer > iBypass, `bypass=${iBypass} defer=${iDefer}`);
 });
+
+test("r3 decoy：单个 & 后台符串联裸提交 → 不让位", () => {
+  assert.equal(r70ShouldDeferToPython(FILE_FORM + " & " + RAW + ' -m "fix(x): y"'), false);
+});
+
+test("r3 decoy：命令替换 $(…) 藏在参数里 → 不让位", () => {
+  const cmd = VC + " . " + REV + ' --review-summary-file $( ' + RAW + " --allow-empty )";
+  assert.equal(r70ShouldDeferToPython(cmd), false);
+});
+
+test("r3 decoy：反引号替换 → 不让位", () => {
+  const cmd = VC + " . " + REV + " --review-summary-file ` " + RAW + " --allow-empty `";
+  assert.equal(r70ShouldDeferToPython(cmd), false);
+});
+
+test("r3 decoy：子 shell 括号 → 不让位", () => {
+  const cmd = "( " + FILE_FORM + " )";
+  assert.equal(r70ShouldDeferToPython(cmd), false);
+});
