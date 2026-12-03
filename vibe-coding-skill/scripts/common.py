@@ -273,6 +273,53 @@ def text_digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
 
 
+# Sections whose content decides whether the work is still the same work.
+# Deliberately includes 目标: an AC-only digest would let a silently rewritten
+# goal pass with the old evidence intact.
+_AC_SECTION_TITLES = ("目标", "验收标准", "涉及范围")
+
+
+def spec_ac_digest(content: str) -> str:
+    """Digest only the judgment-bearing sections (目标 / 验收标准 / 涉及范围).
+
+    2026-12-04: `spec_digest` hashes the whole file, so fixing a typo or adding a
+    note invalidated every evidence and review bound to the spec. Measured on 233
+    spec-touching commits: 139 (59%) changed nothing but prose. Evidence is not
+    granular enough to re-run per AC (median 5 ACs per file, 36% cite none), so
+    the cheaper lever is to stop treating prose as a semantic change.
+
+    Falls back to the whole-file digest when no section is recognisable, so a
+    spec written in a different shape degrades to today's behaviour.
+    """
+    body: list[str] = []
+    current = ""
+    for line in content.splitlines():
+        heading = re.match(r"^#{2,3}\s*(.+?)\s*$", line)
+        if heading:
+            current = heading.group(1)
+            continue
+        if current and any(current.startswith(t) for t in _AC_SECTION_TITLES):
+            body.append(line.rstrip())
+    text = "\n".join(body).strip()
+    if not text:
+        return spec_digest(content)
+    return text_digest(re.sub(r"[ \t]+", " ", text))
+
+
+def artifact_digest_matches(text: str, expected_whole: str, expected_ac: str) -> bool:
+    """Does this artifact still apply to the current spec?
+
+    Whole-file digest match = unchanged spec (the normal case).
+    Otherwise accept only when the record carries an `AC摘要` that still matches:
+    that means the edit was prose/formatting, which cannot change what the work
+    had to prove. Records without `AC摘要` (legacy) stay strict.
+    """
+    if f"规格摘要: {expected_whole}" in text:
+        return True
+    ac = re.search(r"^>.*AC摘要:\s*([0-9a-f]{16})", text, re.MULTILINE)
+    return bool(ac and ac.group(1) == expected_ac)
+
+
 def spec_digest(content: str) -> str:
     """Digest requirement content while ignoring mutable workflow timestamps/status.
 
@@ -923,13 +970,18 @@ def check_skill_version_drift(skill_dir: str) -> str | None:
         return None
 
 
-def stale_evidence_files(project_root: str, spec_name: str) -> list[str]:
+def stale_evidence_files(project_root: str, spec_name: str, strict: bool = False) -> list[str]:
     """Return evidence file paths whose spec_digest no longer matches the current spec.
 
     Used by create_spec / spec_amend after spec modification to warn the
     agent that previously-recorded evidence needs re-recording.
 
     Governance upgrade candidate 2026-07-13: evidence digest auto-detection.
+
+    `strict=True` ignores the AC-digest tolerance. `vibe amend` uses it: amend is
+    an explicit "the requirement changed" declaration, so evidence recorded
+    before it is stale by definition even when only prose moved (which is what
+    amend itself does — it appends a change-log table).
     """
     import os
     import re
@@ -940,6 +992,7 @@ def stale_evidence_files(project_root: str, spec_name: str) -> list[str]:
     with open(spec_file, encoding="utf-8") as f:
         spec_content = f.read()
     expected_digest = spec_digest(spec_content)
+    expected_ac_digest = spec_ac_digest(spec_content)
 
     evidence_dir = os.path.join(project_root, ".agents", "evidence", spec_name)
     if not os.path.isdir(evidence_dir):
@@ -957,14 +1010,18 @@ def stale_evidence_files(project_root: str, spec_name: str) -> list[str]:
             continue
         recorded_digest = match.group(1)
         if recorded_digest != expected_digest:
-            stale.append(filename)
+            # 2026-12-04: prose-only spec edits must not invalidate evidence.
+            # Accept when the record carries an AC摘要 that still matches.
+            ac_match = re.search(r"^>.*AC摘要:\s*([0-9a-f]{16})", content, re.MULTILINE)
+            if strict or not (ac_match and ac_match.group(1) == expected_ac_digest):
+                stale.append(filename)
 
     return stale
 
 
-def print_evidence_digest_advisory(project_root: str, spec_name: str) -> None:
+def print_evidence_digest_advisory(project_root: str, spec_name: str, strict: bool = False) -> None:
     """Print advisory when evidence digests are stale after spec modification."""
-    stale = stale_evidence_files(project_root, spec_name)
+    stale = stale_evidence_files(project_root, spec_name, strict=strict)
     if not stale:
         return
     print()

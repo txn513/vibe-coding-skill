@@ -13,6 +13,7 @@ from common import (
     git_snapshot,
     inline_or_index,
     project_context_digest,
+    spec_ac_digest,
     spec_digest,
     validate_artifact_name,
 )
@@ -155,6 +156,7 @@ def generate_review(
             print(f"❌ 规格不存在: {spec_name}")
             return None
     spec_version = spec_digest(spec_content) if spec_content else "N/A"
+    ac_version = spec_ac_digest(spec_content) if spec_content else "N/A"
     context_digest = project_context_digest(project_root)
     git = git_snapshot(project_root)
 
@@ -179,6 +181,7 @@ def generate_review(
     content = f"""# Code Review — {now}
 
 > 规格: {spec_name or 'N/A'} | 规格摘要: {spec_version} | 上下文摘要: {context_digest} | 结论: pending | 分支: {branch}
+> AC摘要: {ac_version}
 > Commit: {git['commit']} | Snapshot: {git.get('snapshot', 'N/A')} | Created-At: {datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} | 工作区: {git['worktree']} | Reviewer: {reviewer or '未记录'} | Role: reviewer
 > Decision-Record: pending
 > Gen-Provenance: pid={os.getpid()} utc={gen_utc} session={session_file or 'none'} tokens={token_summary or 'none'}

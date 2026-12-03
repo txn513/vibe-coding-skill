@@ -25,6 +25,8 @@ from common import (
     project_rule_status,
     review_provenance_status,
     set_spec_status,
+    artifact_digest_matches,
+    spec_ac_digest,
     spec_digest,
     strip_html_comments,
     text_digest,
@@ -1296,6 +1298,7 @@ def _has_approved_review(
     if not os.path.exists(reviews_dir):
         return False, None
     expected_digest = spec_digest(spec_content)
+    expected_ac_digest = spec_ac_digest(spec_content)
     expected_context = project_context_digest(project_root)
     git = git_snapshot(project_root)
     separation_reason: str | None = None
@@ -1559,6 +1562,7 @@ def _review_candidates_diagnostic(
     if not os.path.isdir(reviews_dir):
         return []
     expected_digest = spec_digest(spec_content)
+    expected_ac_digest = spec_ac_digest(spec_content)
     expected_context = project_context_digest(project_root)
     git = git_snapshot(project_root)
     lines: list[str] = []
@@ -1577,6 +1581,7 @@ def _review_candidates_diagnostic(
         reason = _first_review_failure(
             text, filename, spec_name, expected_digest,
             expected_context, git, project_root,
+            expected_ac_digest=expected_ac_digest,
         )
         mark = "✓ 通过" if reason is None else f"✗ {reason}"
         lines.append(f"     {filename}  {mark}")
@@ -1591,6 +1596,7 @@ def _first_review_failure(
     expected_context: str,
     git: dict,
     project_root: str,
+    expected_ac_digest: str = "",
 ) -> str | None:
     """First concrete failure reason for ONE review file (diagnostic only)."""
     if not re.search(r"\|\s*结论:\s*approved(?:\s*\||\s*$)", text):
@@ -1603,7 +1609,7 @@ def _first_review_failure(
         return "缺结论依据"
     if not re.search(r"^-\s*已核对的验证证据:\s*\S.+$", text, re.MULTILINE):
         return "缺验证证据"
-    if f"规格摘要: {expected_digest}" not in text:
+    if not artifact_digest_matches(text, expected_digest, expected_ac_digest):
         return "规格摘要不匹配"
     if f"上下文摘要: {expected_context}" not in text:
         return "上下文摘要不匹配"

@@ -16,6 +16,7 @@ from common import (
     command_digest,
     git_snapshot,
     project_context_digest,
+    spec_ac_digest,
     spec_digest,
     validate_artifact_name,
 )
@@ -620,6 +621,7 @@ def record_evidence(
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     digest = spec_digest(spec_content)
+    ac_digest = spec_ac_digest(spec_content)
     context_digest = project_context_digest(project_root)
     git = git_snapshot(project_root)
     evidence_name = phase if purpose == "standard" else f"{phase}-{purpose}"
@@ -634,7 +636,7 @@ def record_evidence(
     )
     content = f"""# {spec_name} — {phase}
 
-> 规格: {spec_name} | 规格摘要: {digest} | 上下文摘要: {context_digest} | 阶段: {phase} | 结果: {result}
+> 规格: {spec_name} | 规格摘要: {digest} | AC摘要: {ac_digest} | 上下文摘要: {context_digest} | 阶段: {phase} | 结果: {result}
 > 用途: {purpose}
 > Commit: {git['commit']} | Snapshot: {git.get('snapshot', 'N/A')} | 工作区: {git['worktree']} | Actor: {actor or '未记录'} | Role: {role or '未记录'}
 > 记录: {now} | 规格状态: {status} | Exit: {','.join(exit_codes) or 'N/A'}
@@ -1007,11 +1009,18 @@ def _check_evidence_digest(
 
     m = _re.search(r"^>.*规格摘要:\s*([0-9a-f]{16})", evidence, _re.MULTILINE)
     recorded = m.group(1) if m else None
+    # 2026-12-04: a prose-only spec edit must not invalidate this evidence.
+    # Accept when the record's AC摘要 still matches the current spec.
+    _ac = _re.search(r"^>.*AC摘要:\s*([0-9a-f]{16})", evidence, _re.MULTILINE)
+    prose_only = bool(_ac) and _ac.group(1) == spec_ac_digest(spec_content)
     print(f"证据里的 digest: {recorded or '（缺失）'}")
     print()
 
     ok = True
-    if recorded != expected:
+    if recorded != expected and prose_only:
+        print("ℹ️  规格摘要已变，但 AC摘要 一致 —— 只改了散文/格式，证据继续有效。")
+        print()
+    elif recorded != expected:
         print("❌ 规格摘要不匹配")
         print(f"   当前 spec = {expected}")
         print(f"   证据     = {recorded or '缺失'}")
