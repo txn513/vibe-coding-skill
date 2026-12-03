@@ -1605,6 +1605,58 @@ def _decode_git_path(path: str) -> str:
         return path
 
 
+# 2026-12-03: measured over 300 commits on a mature project — median diff 244
+# lines, but 22% exceed 1,000 and the tail reaches 20,130. Printing is the right
+# thing for the median; for the tail it is ~40-120 KB of stdout per commit.
+# Never truncate silently: above the limit we print a per-file summary and say
+# where the full text lives (the review material still carries all of it).
+_DIFF_PRINT_LIMIT = 400
+
+
+def _summarize_diff(full_diff: str) -> tuple[list[tuple[str, int, int]], int]:
+    """(path, added, removed) per file, plus total printed lines."""
+    rows: list[tuple[str, int, int]] = []
+    current = None
+    added = removed = 0
+    for line in full_diff.splitlines():
+        if line.startswith("diff --git "):
+            if current is not None:
+                rows.append((current, added, removed))
+            parts = line.split(" b/", 1)
+            current = parts[1] if len(parts) == 2 else line
+            added = removed = 0
+        elif line.startswith("+++") or line.startswith("---"):
+            continue
+        elif line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    if current is not None:
+        rows.append((current, added, removed))
+    return rows, len(full_diff.splitlines())
+
+
+def _print_diff_for_review(full_diff: str, show_all: bool = False) -> bool:
+    """Print the diff, folding above the limit. Returns True when folded.
+
+    The marker that follows must tell the truth: `diff_shown` means the agent
+    saw everything; a folded render must not claim that.
+    """
+    rows, total = _summarize_diff(full_diff)
+    if show_all or total <= _DIFF_PRINT_LIMIT:
+        print("📝 完整 diff:")
+        print(full_diff)
+        print()
+        return False
+    print(f"📝 diff 摘要（{total} 行 > {_DIFF_PRINT_LIMIT}，已折叠）:")
+    for path, added, removed in rows:
+        print(f"   {path}  +{added} -{removed}")
+    print("   ⚠️  上面不是完整内容：完整 diff 用 `vibe commit --full-diff` 或 `git diff --cached`。")
+    print("      独立评审那一轮读的是材料文件，那里包含全文。")
+    print()
+    return True
+
+
 def _git_diff_full(project_root: str, staged_only: bool = False) -> str:
     """Return full `git diff` so the Agent can review actual code
     changes, not just file names and line counts.
@@ -1945,6 +1997,7 @@ def commit(
     review_summary: str = "",
     no_async_gate: bool = False,
     no_spec_reason: str = "",
+    print_full_diff: bool = False,
 ) -> int:
     """Run Rule 53 gate, then hand off to `git commit` if all clear.
 
@@ -2184,10 +2237,9 @@ def commit(
             print("<!-- vibe:commit_granularity: large_diff -->")
         print()
     full_diff = _git_diff_full(project_root, staged_only=use_scoped_diff)
+    _diff_folded = False
     if full_diff and full_diff != "(no tracked changes)":
-        print("📝 完整 diff:")
-        print(full_diff)
-        print()
+        _diff_folded = _print_diff_for_review(full_diff, show_all=print_full_diff)
     # Rule 53e: path-based context-sensitive advisories
     _check_rule53e_path_advisories(project_root)
     # Rule 53 review declaration gate: Agent must confirm it
@@ -2240,7 +2292,7 @@ def commit(
             project_root, diff_text=full_diff,
         )
         code_pattern_gate.print_code_pattern_hints(hints, suppress=no_async_gate)
-    print("<!-- vibe:commit_review: diff_shown -->")
+    print(f"<!-- vibe:commit_review: {'diff_folded' if _diff_folded else 'diff_shown'} -->")
     # Step 2 enforcement: --reviewed must come after a prior step 1
     # (vibe commit without --reviewed) that wrote the marker.
     if reviewed and not quick and not no_verify:
@@ -3466,6 +3518,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     no_async_gate = False
     staged_only = False
     full_verify = False
+    print_full_diff = False
     reviewed = False
     quick = False
     trivial_kind = ""
@@ -3504,6 +3557,10 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
             continue
         if a == "--staged":
             staged_only = True
+            i += 1
+            continue
+        if a == "--full-diff":
+            print_full_diff = True
             i += 1
             continue
         if a == "--reviewed":
@@ -3586,6 +3643,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
         "full_verify": full_verify,
         "reviewed": reviewed,
         "quick": quick,
+        "print_full_diff": print_full_diff,
         "trivial_kind": trivial_kind,
         "paths": paths,
         "review_summary": review_summary,
@@ -3613,6 +3671,7 @@ def run(argv: list[str]) -> int:
     full_verify = state["full_verify"]
     reviewed = state["reviewed"]
     quick = state["quick"]
+    print_full_diff = state["print_full_diff"]
     trivial_kind = state.get("trivial_kind", "")
     paths = state["paths"]
     review_summary = state["review_summary"]
@@ -3713,6 +3772,7 @@ def run(argv: list[str]) -> int:
         review_summary=review_summary,
         no_async_gate=no_async_gate,
         no_spec_reason=no_spec_reason,
+        print_full_diff=print_full_diff,
     )
 
 
