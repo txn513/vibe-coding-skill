@@ -531,19 +531,31 @@ def cmd_uninstall(root: pathlib.Path) -> int:
         #     · 段被删到只剩两个标记时，块只有 2 行 < 阈值 → 标记不删却打印「已移除」
         #   → 现在：成对标记 = 精确删区间；残缺/多段/顺序异常 = **一律不动 + 明确报错要人工处理**
         #     （r1 原始期望就允许「明确报错要求人工处理」，只是不许谎报成功）
-        pairs, ok_pairs = [], True
-        for b in idx_b:
-            e = next((x for x in idx_e if x > b), None)
-            if e is None:
-                ok_pairs = False
-                break
-            pairs.append((b, e))
+        # 🔴 2026-12-03 评审 r5 blocking#1：必须**严格交替** B,E,B,E… 才配对。
+        #   原来「每个 BEGIN 挑其后第一个 END」会让 B,B,E,E 得到**重叠对** [(1,3),(2,3)]，
+        #   再按原下标逆序删 → 第二次删除越过 END → **吃掉区间外的用户行**，还报「其余部分未动 ✓」✗
+        pairs, ok_pairs, cur_b, expect_b = [], True, None, True
+        seq = sorted([(i, 0) for i in idx_b] + [(i, 1) for i in idx_e])
+        for i, kind in seq:
+            if kind == 0:                      # BEGIN
+                if not expect_b:
+                    ok_pairs = False
+                    break
+                cur_b, expect_b = i, False
+            else:                              # END
+                if expect_b or cur_b is None:
+                    ok_pairs = False
+                    break
+                pairs.append((cur_b, i))
+                cur_b, expect_b = None, True
+        if expect_b is False:                  # 最后一个 BEGIN 没有闭合
+            ok_pairs = False
         if not idx_b and not idx_e:
             if len(uniq & stripped) < 2:
                 print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
                 continue
             ok_pairs = False  # 有本段独有行但一个标记都没有 → 也是残缺，不猜
-        if not ok_pairs or len(pairs) != len(idx_b) or len(pairs) != len(idx_e):
+        if not ok_pairs:
             print(f"✗ {name}: 检测到**残缺/异常的段标记**（BEGIN×{len(idx_b)} / END×{len(idx_e)}）"
                   f"→ 为避免误删你自己的代码，**未改动该文件**", file=sys.stderr)
             print(f"   请手工删除包含 `_MDL_SK` 的那几行（或先恢复成完整的 BEGIN/END 段再跑 uninstall）",
