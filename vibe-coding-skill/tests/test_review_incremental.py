@@ -130,3 +130,86 @@ class PlanReferenceTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 init_project.init_project(root, "generic", force=True)
             self.assertEqual(generate_review._plan_reference(root, "feat-x"), "")
+
+
+class ClaimMappingTests(unittest.TestCase):
+    """'申报已修' 必须是可映射的声明，否则 blocking (2026-12-04).
+
+    Root cause of 8 of 13 rounds in one incident (42 min): the author wrote
+    "已删除/已刷新" in the commit message and the artifact never changed. The
+    review believed the narrative; the next round found a zero delta.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        with redirect_stdout(io.StringIO()):
+            init_project.init_project(self.root, "generic", force=True)
+        (Path(self.root) / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@e.com")
+        _git(self.root, "config", "user.name", "t")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init", "--no-verify")
+        self.base = _git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _commit(self, message: str) -> str:
+        (Path(self.root) / "a.py").write_text(
+            message + "\n", encoding="utf-8"
+        )
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", message, "--no-verify")
+        return _git(self.root, "rev-parse", "--short", "HEAD").stdout.strip()
+
+    def test_extracts_claims_with_sha(self):
+        sha = self._commit("fix: 已修复边界问题")
+        claims, note = generate_review._claims_since(self.root, self.base)
+        self.assertEqual(note, "")
+        self.assertEqual(len(claims), 1)
+        self.assertEqual(claims[0]["sha"], sha)
+        self.assertIn("已修复", claims[0]["text"])
+
+    def test_ignores_non_claims(self):
+        self._commit("chore: 顺手改了注释")
+        claims, _ = generate_review._claims_since(self.root, self.base)
+        self.assertEqual(claims, [])
+
+    def test_empty_base_is_explained(self):
+        claims, note = generate_review._claims_since(self.root, "")
+        self.assertEqual(claims, [])
+        self.assertIn("没记录基线提交", note)
+
+    def _decided(self):
+        """A decided round is what makes the NEXT round a re-review."""
+        (Path(self.root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: in-progress\n", encoding="utf-8"
+        )
+        with redirect_stdout(io.StringIO()):
+            path = generate_review.generate_review(self.root, "feat-x")
+        text = Path(path).read_text(encoding="utf-8").replace(
+            "> Decision-Record: pending", "> Decision-Record: " + "a" * 16
+        )
+        Path(path).write_text(text, encoding="utf-8")
+
+    def _re_review(self) -> str:
+        with redirect_stdout(io.StringIO()):
+            path = generate_review.generate_review(
+                self.root, "feat-x", since_last=True
+            )
+        return Path(path).read_text(encoding="utf-8")
+
+    def test_material_lists_claims_with_mapping_rule(self):
+        self._decided()
+        self._commit("fix: 已删除旧守卫")
+        text = self._re_review()
+        self.assertIn("映射不到的声明 = 未落盘 = blocking", text)
+        self.assertIn("待映射 hunk", text)
+
+    def test_material_says_when_no_claims_found(self):
+        self._decided()
+        self._commit("chore: 顺手改了注释")
+        text = self._re_review()
+        self.assertIn("未从提交信息里识别到", text)

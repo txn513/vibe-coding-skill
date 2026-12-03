@@ -86,7 +86,51 @@ def _plan_reference(project_root: str, spec_name: str | None) -> str:
     )
 
 
-def _prior_section(last: dict) -> tuple[str, str]:
+# Claims a re-review must verify against the DIFF, not the narrative.
+# Measured root cause of 8 of 13 rounds in one incident (42 min): the author
+# wrote "已删除/已刷新" and the artifact never changed. The review read the
+# message, believed it, and the next round discovered the delta was zero.
+_CLAIM_RE = re.compile(
+    r"(已\s*(?:修复|修好|改正|删除|删掉|移除|刷新|改为|改成|补上|加上|落盘)"
+    r"|修复了|补了|删了)"
+)
+
+
+def _claims_since(project_root: str, base_commit: str) -> tuple[list[dict], str]:
+    """Collect 'I fixed X' claims from commits made since the reviewed commit.
+
+    Returns (claims, note). Each claim keeps the short sha of the commit that
+    made it, so the reviewer can jump to it.
+    """
+    if not base_commit:
+        return [], "（上一轮没记录基线提交，无法枚举声明）"
+    try:
+        proc = subprocess.run(
+            ["git", "log", f"{base_commit}..HEAD", "--no-merges",
+             "--format=@@%h%n%B"],
+            cwd=project_root, capture_output=True, text=True,
+        )
+    except OSError:
+        return [], "（git 不可用，无法枚举声明）"
+    if proc.returncode != 0:
+        return [], f"（`git log {base_commit}..HEAD` 失败，无法枚举声明）"
+    claims: list[dict] = []
+    for block in proc.stdout.split("@@"):
+        block = block.strip()
+        if not block:
+            continue
+        lines = block.splitlines()
+        sha = lines[0].strip()
+        for line in lines[1:]:
+            text = line.strip().lstrip("-*").strip()
+            if not text or len(text) < 6:
+                continue
+            if _CLAIM_RE.search(text):
+                claims.append({"sha": sha, "text": text[:160]})
+    return claims[:12], ""
+
+
+def _prior_section(project_root: str, last: dict) -> tuple[str, str]:
     """Return (section markdown, instruction) for a re-review round.
 
     2026-12-04: the material's own diff is already "working tree vs the commit
@@ -96,6 +140,22 @@ def _prior_section(last: dict) -> tuple[str, str]:
     blocking findings and a narrowed mandate. Those are what this adds.
     """
     blocking = "\n".join(f"- {b}" for b in last["blocking"]) or "- (上一轮没有记录 blocking 条目)"
+    claims, claim_note = _claims_since(project_root, last["commit"])
+    if claims:
+        claim_lines = "\n".join(
+            f"- [ ] `{c['sha']}` {c['text']}  → 待映射 hunk" for c in claims
+        )
+        claim_section = (
+            "## 本轮作者声明（逐条映射到 hunk）\n\n"
+            f"{claim_lines}\n\n"
+            "**映射不到的声明 = 未落盘 = blocking。** 不要用 commit message 的文字当依据，只认 diff。\n"
+        )
+    else:
+        claim_section = (
+            "## 本轮作者声明\n\n"
+            f"未从提交信息里识别到\"已修复/已删除/已刷新\"类声明{('：' + claim_note) if claim_note else ''}。\n"
+            "如果作者在对话里声称修了什么，把它补进这里再核。\n"
+        )
     section = f"""## 上一轮结论（必须先逐条核对）
 
 - 上一轮材料: `{os.path.basename(last['path'])}`
@@ -103,10 +163,12 @@ def _prior_section(last: dict) -> tuple[str, str]:
 
 {blocking}
 
+{claim_section}
 """
     instruction = (
-        "本轮是**复审**，只需做两件事：(1) 逐条核验上面每个 blocking 是否真的修好"
-        "（指出对应的 diff 行）；(2) 审查本次 diff。"
+        "本轮是**复审**，只需做三件事：(1) 逐条核验上一轮每个 blocking 是否真的修好"
+        "（指出对应的 diff 行）；(2) 把\"本轮作者声明\"逐条映射到 `file:line`，映射不到即 blocking；"
+        "(3) 审查本次 diff。"
         "已批准的设计取舍不要重开——若你认为它仍然错，归为 nit 并说明理由，不要标 blocking。"
     )
     return section, instruction
@@ -170,7 +232,7 @@ def generate_review(
     if since_last:
         last = _last_decision(project_root, spec_name)
         if last:
-            _section, _instruction = _prior_section(last)
+            _section, _instruction = _prior_section(project_root, last)
             delta_section = _section
             delta_instruction = (_instruction + "\n\n" + delta_instruction).strip()
         else:
