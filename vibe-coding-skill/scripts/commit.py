@@ -855,16 +855,39 @@ TRIVIAL_KINDS = ("docs", "config", "agents-md")
 # `_business_code_files` (src/ backend/ frontend/ …): those prefixes are one
 # project's layout, while a "trivial" commit is defined by touching no
 # executable file at all. 2026-12-03.
+#
+# 2026-12-03 (feedback D1/D2): three classes were missing and each one is a real
+# hole, measured — not hypothetical:
+#   · `.mjs`/`.cjs` (+ TS `.mts`/`.cts`): the actual ESM/CJS extensions. gate-kit
+#     had 3 non-test `.mjs`, one of them `lane-guard-logic.mjs` — a GATE's own
+#     logic — so "config" could rewrite what runs. gemkeep had 64, including the
+#     `verify*.mjs` scripts that produce evidence conclusions.
+#   · `.css`/`.html`: gemkeep's frontend had 45 `.css` + 8 `.html`, all
+#     user-visible runtime artifacts. One `styles.css` edit misaligns the page,
+#     yet the old list called it non-runtime. "No executable file" is the
+#     lane's self-defence; a stylesheet is runtime enough to break that claim.
 _RUNTIME_EXTENSIONS = {
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java",
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx",
+    ".go", ".rs", ".java",
     ".rb", ".php", ".c", ".cpp", ".h", ".hpp", ".swift", ".kt",
     ".scala", ".sh", ".bash", ".sql",
+    ".css", ".html", ".htm",
 }
 
 
 def _is_test_path(path: str) -> bool:
     """True for test files — they are not shipped, so they don't make a
-    commit "runtime" for the trivial/quick lanes."""
+    commit "runtime" for the trivial/quick lanes.
+
+    KNOWN MISS, on purpose (2026-12-03, feedback D4): a commit that ONLY edits
+    tests can therefore take the trivial lane. Tests ARE executable code — just
+    not published — so this exempts a real hole in the lane's own justification
+    ("trivial = touches no executable file"). Kept because the alternative
+    (tests count as runtime) would send every test-only fix through the full
+    spec lane, which is exactly the cost this lane exists to avoid. Callers that
+    must not accept a test-only commit pass `include_tests=True`
+    (`_runtime_files_by_extension(..., include_tests=True)`).
+    """
     parts = path.replace("\\", "/").split("/")
     if any(p in {"tests", "test", "__tests__", "_test"} for p in parts[:-1]):
         return True
@@ -2044,9 +2067,19 @@ def commit(
         from common import trivial_lane_hook_mismatch
 
         if trivial_lane_hook_mismatch(project_root):
-            print("⚠️  本项目 pre-commit hook 会拦 spec，且不认 Trivial-Kind: ——")
-            print("   这次 --trivial-kind 很可能被 hook 拒绝。要么先接 hook（让它接受该 trailer），")
-            print("   要么本项目不走快道。")
+            # 2026-12-03 (feedback D3): the old text said "the hook WILL reject
+            # this". Measured on two real repos it was wrong twice: gate-kit has
+            # no "spec required" L1 at all, and gemkeep's hook requires a spec
+            # only for BUSINESS code — docs/config already passed. The trivial
+            # lane only allows docs/config/agents-md, so those two sets don't
+            # intersect. What actually collides is an over-broad gate that
+            # demands a spec for non-runtime files too. Saying "will be
+            # rejected" made people add Trivial-Kind exceptions to the gate
+            # instead of narrowing it — the opposite of the fix.
+            print("⚠️  本项目 pre-commit hook 提到 spec，且不认 Trivial-Kind:。")
+            print("   若该门禁只拦业务代码，docs/config/agents-md 改动本来就放行，可忽略此行。")
+            print("   若该门禁连非运行时文件都要求 spec，本次快道会被拒 —— 先确认它是不是过宽；")
+            print("   过宽应把门禁改窄，而不是给它加 Trivial-Kind 特例。")
             print("<!-- vibe:commit_trivial_hook_mismatch -->")
 
     _commit_msg_for_gate = _resolve_gate_message(project_root, commit_argv)

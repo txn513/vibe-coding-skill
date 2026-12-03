@@ -129,6 +129,40 @@ class RuntimeDetectionTests(unittest.TestCase):
                 [],
             )
 
+    def test_esm_cjs_extensions_are_runtime(self) -> None:
+        """D1 (2026-12-03): `.mjs`/`.cjs` are the real ESM/CJS extensions and
+        were missing, so a gate's own logic (`lane-guard-logic.mjs`) or an
+        evidence producer (`verify*.mjs`) could pass as a "config" trivial
+        commit — the exact hole the lane exists to close."""
+        for path in (
+            "pi-packages/incremental-lane/extensions/lane-guard-logic.mjs",
+            "tools/convert.cjs",
+            "src/a.mts",
+            "src/b.cts",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    commit._runtime_files_by_extension([path]), [path]
+                )
+
+    def test_stylesheet_and_markup_are_runtime(self) -> None:
+        """D2: a frontend `.css`/`.html` is user-visible runtime output — one
+        stylesheet edit misaligns the page — so it must not count as trivial."""
+        for path in ("frontend/styles.css", "frontend/index.html", "public/a.htm"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    commit._runtime_files_by_extension([path]), [path]
+                )
+
+    def test_docs_only_commit_stays_trivial(self) -> None:
+        """Widening the list must not swallow real docs changes."""
+        self.assertEqual(
+            commit._runtime_files_by_extension(
+                ["README.md", "docs/guide.md", ".agents/AGENTS.md"]
+            ),
+            [],
+        )
+
     def test_is_test_path_variants(self) -> None:
         for path in ("tests/a.py", "backend/tests/a.py", "test_a.py",
                      "a_test.py", "x.spec.js", "x.test.ts"):
