@@ -20,6 +20,56 @@ from workflow_state import ensure_workflow
 CONCLUSIONS = {"approved", "changes-requested"}
 
 
+_BLOCKING_ID_RE = re.compile(r"\bBLK[-_ ]?(\d+)\b", re.IGNORECASE)
+_BLOCKING_LABEL_RE = re.compile(
+    r"^\s*(?:[-*]\s*)?(?:\[|\*\*)?\s*blocking\b", re.IGNORECASE | re.MULTILINE
+)
+
+
+def _count_blocking(text: str, conclusion: str) -> str:
+    """Blocking findings in this review record, as a STRING ("无法解析" possible).
+
+    2026-12-03 (S3): the loop had no convergence signal. `--quick` aside, the
+    agent's only stopping rule was "close every finding", which is how 4 nits
+    became 3 extra rounds (RETRO-swap-overhead). Counting blocking findings is
+    the signal — but review bodies are free-form, so the count must be able to
+    say "I cannot tell". Returning 0 for an unparseable CHANGES_REQUESTED
+    review would print "已收敛" over an unresolved review, i.e. a new false
+    green (R-D-190).
+    """
+    ids = set(_BLOCKING_ID_RE.findall(text))
+    if ids:
+        return str(len(ids))
+    labels = len(_BLOCKING_LABEL_RE.findall(text))
+    if labels:
+        return str(labels)
+    if conclusion == "changes-requested":
+        return "无法解析"
+    return "0"
+
+
+def _blocking_trend(project_root: str, spec_name: str) -> list[str]:
+    """Per-review blocking counts for `spec_name`, oldest first (chars: 0,1,2,?)."""
+    import glob as _glob
+
+    counts: list[tuple[str, str]] = []
+    for path in _glob.glob(
+        os.path.join(project_root, ".agents", "reviews", "review-*.md")
+    ):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        head = text[:2000]
+        if f"规格: {spec_name}" not in head and f"`{spec_name}`" not in head:
+            continue
+        match = re.search(r"^-\s*Blocking:\s*(\S+)", text, re.MULTILINE)
+        counts.append((os.path.basename(path), match.group(1) if match else "?"))
+    counts.sort(key=lambda item: item[0])
+    return [c for _name, c in counts]
+
+
 def record_review(
     project_root: str,
     spec_name: str,
@@ -242,6 +292,10 @@ def record_review(
         appended.append(f"- 结论依据: {basis}")
     if not re.search(r"^-\s*已核对的验证证据[^:]*:.*$", content, re.MULTILINE):
         appended.append(f"- 已核对的验证证据: {evidence}")
+    # 2026-12-03 (S3): persist the blocking count so the loop has a convergence
+    # signal instead of "close every finding". Counted BEFORE the line is added.
+    if not re.search(r"^-\s*Blocking:", content, re.MULTILINE):
+        appended.append(f"- Blocking: {_count_blocking(content, conclusion)}")
     has_decision_record = re.search(
         r"^>\s*Decision-Record:\s*.*$", content, re.MULTILINE
     )
@@ -318,6 +372,27 @@ def record_review(
     # Rule 53d: clear pending review marker if one exists.
     # A review decision means the bypassed review has been addressed.
     _clear_pending_review_marker(project_root)
+
+    # 2026-12-03 (S3): show the trend where the decision is actually made.
+    # "已收敛" only when the last round had 0 blocking — unparseable rounds are
+    # shown as `?` and never counted as convergence.
+    _trend = _blocking_trend(project_root, spec_name)
+    if _trend:
+        _arrow = " → ".join(f"r{i}={v}" for i, v in enumerate(_trend, 1))
+        _tail = _trend[-1]
+        if _tail == "0":
+            _zero_run = 0
+            for _v in reversed(_trend):
+                if _v != "0":
+                    break
+                _zero_run += 1
+            print(f"📊 blocking 趋势: {_arrow}  ✓ 已收敛（连续 {_zero_run} 轮 0 blocking）")
+            print("   可以收尾了；nit 类 finding 记 follow-up 即可，不必全部闭环。")
+        elif _tail == "无法解析":
+            print(f"📊 blocking 趋势: {_arrow}")
+            print("   最后一轮认不出 blocking 标记 —— 不代表 0，请人工确认评审结论。")
+        else:
+            print(f"📊 blocking 趋势: {_arrow}")
 
     return review_file
 

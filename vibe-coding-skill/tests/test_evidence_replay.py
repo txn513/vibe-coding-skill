@@ -90,9 +90,12 @@ class EvidenceReplayTests(unittest.TestCase):
     # ---------- replay verdicts ----------
 
     def test_replay_ok_when_exits_match(self) -> None:
-        content = _evidence_file([["echo", "hi"]], ["0"])
+        # outputs=["hi"] so the replayed text matches what was recorded —
+        # otherwise the clean-OK path is never exercised (2026-12-03).
+        content = _evidence_file([["echo", "hi"]], ["0"], outputs=["hi"])
         result = evidence_replay.replay_evidence(self.root, content)
         self.assertEqual(result["verdict"], "REPLAY_OK")
+        self.assertFalse(result["output_drift"])
         self.assertTrue(result["details"][0]["ok"])
 
     def test_replay_drift_when_passing_command_now_fails(self) -> None:
@@ -158,9 +161,14 @@ class EvidenceReplayTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "REPLAY_DRIFT")
 
     def test_output_diff_is_informational_only(self) -> None:
+        """2026-12-03: drift keeps the verdict in the OK class (exit parity
+        holds) but no longer reads as a bare REPLAY_OK — the word was laundering
+        evidence whose output had silently become `（未取到）`."""
         content = _evidence_file([["echo", "hi"]], ["0"], outputs=["old"])
         result = evidence_replay.replay_evidence(self.root, content)
-        self.assertEqual(result["verdict"], "REPLAY_OK")  # exit parity holds
+        self.assertEqual(result["verdict"], "REPLAY_OK_WITH_OUTPUT_DRIFT")
+        self.assertNotEqual(result["verdict"], "REPLAY_DRIFT")
+        self.assertTrue(result["output_drift"])
         self.assertGreater(result["details"][0]["diff_lines"], 0)
 
     # ---------- CLI ----------

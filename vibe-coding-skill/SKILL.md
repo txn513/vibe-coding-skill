@@ -1918,6 +1918,20 @@ Every technical claim in a plan MUST be labeled with how it was established:
    regex, so a hard gate would only manufacture fake labels — exactly the failure mode this
    rule exists to prevent (see the formalism-gate warning in R-D-190).
 
+**An M claim carries its environment.** A measured value is true in the environment you measured
+it in, not in the project. Before writing a concrete value into a spec or an assertion (model
+name, version, port, absolute path, default timezone), decide which kind it is:
+
+| It is… | Write | Never write |
+|---|---|---|
+| **configuration** — a committed setting that applies everywhere | the literal, and cite the config file | — |
+| **a field observation** — what happened to be true in your session | the RELATIONSHIP (e.g. "`PI_MODEL` equals the parent session's model") | the literal you happened to see |
+
+Field case (2026-12-03): a spec asserted "`PI_MODEL` == `deepseek`" because the agent was running
+on deepseek at that moment — the parent session was actually `minimax-m3.1-flash`. It cost a
+blocking finding in review round 3, and only a reviewer re-running the check in a different
+session could see it. Same shape with ports, version pins and absolute paths.
+
 **Cost** ~2 minutes while writing the plan. **Benefit**: the "I thought so" class of findings
 disappears from review rounds 3+, which is where the rework cost concentrates.
 

@@ -26,9 +26,12 @@ recorded in an evidence file and compares:
      output proves the same thing it proved at record time.
 
 Verdicts: REPLAY_OK (all commands re-ran, exit codes match, digests
-reconcile) / REPLAY_DRIFT (any mismatch above). Exit codes: 0 = OK,
-1 = DRIFT, 2 = evidence file missing or unparseable (run error, not a
-gate verdict — mirrors sync_copies --check semantics).
+reconcile) / REPLAY_OK_WITH_OUTPUT_DRIFT (same, but the replayed output text
+differs — still exit 0, because normalization is project-specific; the verdict
+word exists so "OK" cannot launder a broken assertion) / REPLAY_DRIFT (any
+mismatch in digests or exit codes). Exit codes: 0 = OK or
+OK_WITH_OUTPUT_DRIFT, 1 = DRIFT, 2 = evidence file missing or unparseable (run
+error, not a gate verdict — mirrors sync_copies --check semantics).
 
 Safety: replay executes the SAME commands record time executed, via the
 same subprocess mechanism — no new risk class. `--timeout` bounds each
@@ -205,8 +208,21 @@ def replay_evidence(
         })
 
     digest_ok = len(facts["commands"]) == len(facts["digests"])
+    # 2026-12-03: output drift does not change the VERDICT CLASS (still exit 0 —
+    # normalization is project-specific and a hard diff cries wolf), but it must
+    # stop the verdict from READING as clean. Measured failure: an evidence file
+    # whose replay showed `AC4 内部: 5 passed` -> `（未取到）` still printed a bare
+    # REPLAY_OK, so "OK" laundered a broken assertion.
+    output_drift = any(d.get("diff_lines") for d in details)
+    if drift:
+        verdict = "REPLAY_DRIFT"
+    elif output_drift:
+        verdict = "REPLAY_OK_WITH_OUTPUT_DRIFT"
+    else:
+        verdict = "REPLAY_OK"
     return {
-        "verdict": "REPLAY_DRIFT" if drift else "REPLAY_OK",
+        "verdict": verdict,
+        "output_drift": output_drift,
         "details": details,
         "digests_recorded": len(facts["digests"]),
         "digests_matched": len(facts["commands"]),
@@ -286,6 +302,12 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"          {line}")
         print()
     if overall_ok:
+        if any(e.get("output_drift") for e in report):
+            print("REPLAY_OK_WITH_OUTPUT_DRIFT")
+            print("   命令都重跑成功、exit 与 digest 一致，但输出内容与录制时不同。")
+            print("   判定仍为 OK（输出归一化因项目而异，硬判会误报）；")
+            print("   但如果漂移里出现 `?` / `未取到` / `跳过`，那说明断言没真跑 —— 请人工看一眼。")
+            return 0
         print("REPLAY_OK")
         return 0
     print("REPLAY_DRIFT —— evidence 记录与当前项目状态不符，请核对后重新录制。")

@@ -97,6 +97,11 @@ def _rule_stem_referenced(project_root: str, rule_stem: str) -> bool:
         os.path.join(project_root, ".agents", "retros", "*.md"),
         os.path.join(project_root, ".agents", "designs", "*.md"),
         os.path.join(project_root, ".agents", "intents", "*.md"),
+        # 2026-12-03: reviews were missing, so a rule cited ONLY by reviewers
+        # (e.g. "R-D-216 允许 [won't-fix:]") was reported as unreferenced and
+        # offered for retirement. Measured in one project: `## Critical`
+        # appears 459 times and `BLK-` in 1266 review files — none of it counted.
+        os.path.join(project_root, ".agents", "reviews", "*.md"),
     ]
     needle = re.escape(rule_stem)
     for pattern in patterns:
