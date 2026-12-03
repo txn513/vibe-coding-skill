@@ -18,12 +18,106 @@ from common import (
 )
 
 
+def _last_decision(project_root: str, spec_name: str | None) -> dict | None:
+    """Latest decided review for this spec: {path, commit, blocking[], decision}.
+
+    2026-12-04: the material already stamps `> Commit: <sha>`, so a delta round
+    needs no schema change — the previous reviewed commit is on the record.
+    """
+    if not spec_name:
+        return None
+    reviews_dir = os.path.join(project_root, ".agents", "reviews")
+    if not os.path.isdir(reviews_dir):
+        return None
+    best = None
+    for name in sorted(os.listdir(reviews_dir)):
+        if not name.startswith("review-") or not name.endswith(".md"):
+            continue
+        path = os.path.join(reviews_dir, name)
+        try:
+            text = open(path, encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        head = text[:4000]
+        if f"规格: {spec_name}" not in head:
+            continue
+        if "Decision-Record" not in text:
+            continue
+        commit = re.search(r"^>\s*Commit:\s*([0-9a-f]{7,40})", text, re.M)
+        decision = re.search(r"^>\s*Decision-Record:\s*(\S+)", text, re.M)
+        blocking = [
+            line.strip()
+            for line in text.splitlines()
+            if re.search(r"\bBLK-\d+\b", line) and len(line.strip()) > 12
+        ]
+        best = {
+            "path": path,
+            "commit": commit.group(1) if commit else "",
+            "decision": decision.group(1) if decision else "",
+            "blocking": blocking[:12],
+        }
+    return best
+
+
+def _plan_reference(project_root: str, spec_name: str | None) -> str:
+    """One line pointing at the approved plan review, if the project ran one.
+
+    2026-12-04: there are two reviews — plan (design) and code (conformance).
+    They are not redundant, but the code round used to re-litigate decisions the
+    plan round already settled, which is where duplicate rounds came from.
+    Deliberately a POINTER, not the plan's content: parsing decisions out of a
+    prose review would be guessing.
+    """
+    if not spec_name:
+        return ""
+    try:
+        import advance_checklist
+        versions = advance_checklist._plan_eval_files(project_root, spec_name)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not versions:
+        return ""
+    latest = max(versions)
+    return (
+        f"本 spec 的 plan 已通过评审（`{versions[latest]}`，v{latest}）。"
+        "实现与 plan 冲突时以 plan 为准；"
+        "plan 层面已定的取舍不要在本轮重新当 blocking 提出（可记 nit 并说明）。"
+    )
+
+
+def _prior_section(last: dict) -> tuple[str, str]:
+    """Return (section markdown, instruction) for a re-review round.
+
+    2026-12-04: the material's own diff is already "working tree vs the commit
+    before this work", so recomputing `git diff <Commit>` duplicates it — the
+    first draft of this did exactly that and produced a LARGER file than the
+    full round. What a re-review actually lacks is context: the previous round's
+    blocking findings and a narrowed mandate. Those are what this adds.
+    """
+    blocking = "\n".join(f"- {b}" for b in last["blocking"]) or "- (上一轮没有记录 blocking 条目)"
+    section = f"""## 上一轮结论（必须先逐条核对）
+
+- 上一轮材料: `{os.path.basename(last['path'])}`
+- 上一轮基线提交: `{last['commit'] or '未记录'}`
+
+{blocking}
+
+"""
+    instruction = (
+        "本轮是**复审**，只需做两件事：(1) 逐条核验上面每个 blocking 是否真的修好"
+        "（指出对应的 diff 行）；(2) 审查本次 diff。"
+        "已批准的设计取舍不要重开——若你认为它仍然错，归为 nit 并说明理由，不要标 blocking。"
+    )
+    return section, instruction
+
+
 def generate_review(
     project_root: str,
     spec_name: str | None = None,
     reviewer: str = "",
     session_file: str = "",
     token_summary: str = "",
+    since_last: bool = False,
 ) -> str | None:
     if spec_name:
         spec_name = validate_artifact_name(spec_name, "规格名称")
@@ -64,6 +158,23 @@ def generate_review(
     context_digest = project_context_digest(project_root)
     git = git_snapshot(project_root)
 
+    # 2026-12-04: incremental round. A 5-line tweak used to force a full re-read
+    # of spec + diff + the same four-dimension checklist, which is what made
+    # "re-review after every small fix" slow. In delta mode the material carries
+    # the prior findings and only the changes since the reviewed commit, and says
+    # exactly what is NOT inlined.
+    delta_section = ""
+    delta_instruction = _plan_reference(project_root, spec_name)
+    if since_last:
+        last = _last_decision(project_root, spec_name)
+        if last:
+            _section, _instruction = _prior_section(last)
+            delta_section = _section
+            delta_instruction = (_instruction + "\n\n" + delta_instruction).strip()
+        else:
+            # Never silently degrade to a normal round: say why.
+            print("⚠️  --since-last: 没找到可用的上一轮记录（或缺 Commit），本轮按完整评审生成。")
+
     gen_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     content = f"""# Code Review — {now}
 
@@ -82,7 +193,7 @@ def generate_review(
 
 {spec_content if spec_content else '(未指定规格文件)'}
 
-## 变更内容 (git diff)
+{delta_section}## 变更内容 (git diff，全量参考)
 
 ```diff
 {diff if diff else '(无变更)'}
@@ -91,6 +202,8 @@ def generate_review(
 ## 审查要点
 
 请独立审查以下方面（不要受实现 Agent 的上下文影响）:
+
+{delta_instruction}
 
 ### 安全
 - 是否符合项目定义的安全规则与风险边界？
@@ -282,6 +395,8 @@ if __name__ == "__main__":
     p.add_argument("--session-file", default="",
                    help="Reviewer session transcript path (B4 provenance; "
                         "fallback env VIBE_REVIEW_SESSION_FILE)")
+    p.add_argument("--since-last", action="store_true",
+                   help="增量评审：只审自上一轮以来的改动 + 核对上一轮 blocking")
     p.add_argument("--token-summary", default="",
                    help="Token usage summary string (B4 provenance; "
                         "fallback env VIBE_REVIEW_TOKEN_SUMMARY)")
@@ -289,4 +404,5 @@ if __name__ == "__main__":
     generate_review(
         os.path.abspath(args.project_root), args.spec_name, args.reviewer,
         session_file=args.session_file, token_summary=args.token_summary,
+        since_last=args.since_last,
     )

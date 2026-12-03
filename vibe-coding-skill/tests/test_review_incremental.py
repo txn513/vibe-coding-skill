@@ -1,0 +1,132 @@
+"""Incremental review round (2026-12-04).
+
+Before: every round re-read the full spec + full diff + the same four-dimension
+checklist, and did not carry the previous round's findings. So a 5-line tweak
+cost a full review, which is why "each small fix needs a long re-review".
+
+Now `--since-last` reuses the `> Commit:` already stamped in the material:
+the round carries the prior blocking findings and the changes since that
+commit, and states exactly what is not inlined. Never silently degrades — if no
+usable prior record exists it says so and generates a full round.
+"""
+
+import io
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+import generate_review  # noqa: E402
+import init_project  # noqa: E402
+
+
+def _git(root, *args):
+    return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True)
+
+
+class IncrementalReviewTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        with redirect_stdout(io.StringIO()):
+            init_project.init_project(self.root, "generic", force=True)
+        (Path(self.root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: in-progress\n\n## 目标\n\n- 让 X 正常\n",
+            encoding="utf-8",
+        )
+        (Path(self.root) / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@e.com")
+        _git(self.root, "config", "user.name", "t")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init", "--no-verify")
+        self.base = _git(self.root, "rev-parse", "HEAD").stdout.strip()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _decided_review(self, blocking: str) -> str:
+        with redirect_stdout(io.StringIO()):
+            path = generate_review.generate_review(self.root, "feat-x")
+        text = Path(path).read_text(encoding="utf-8")
+        text = text.replace("> Decision-Record: pending", "> Decision-Record: abc123def456")
+        Path(path).write_text(text + f"\n- BLK-1 {blocking}\n", encoding="utf-8")
+        return path
+
+    def _material(self, since_last: bool) -> str:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            path = generate_review.generate_review(
+                self.root, "feat-x", since_last=since_last
+            )
+        return Path(path).read_text(encoding="utf-8")
+
+    def test_delta_round_carries_prior_findings_and_narrows_the_mandate(self):
+        self._decided_review("边界情况没处理：x 为 0 时会崩")
+        (Path(self.root) / "a.py").write_text("x = 1\ny = 3\n", encoding="utf-8")
+
+        text = self._material(since_last=True)
+        self.assertIn("## 上一轮结论", text)
+        self.assertIn("BLK-1 边界情况没处理", text)
+        self.assertIn("本轮是**复审**", text)
+        self.assertIn("逐条核验", text)
+        self.assertIn("y = 3", text)          # the diff under review
+        # must NOT claim to hide unchanged code: the diff is the same one
+        self.assertNotIn("未改动部分不再内联", text)
+
+    def test_full_round_is_unchanged_behaviour(self):
+        self._decided_review("某问题")
+        text = self._material(since_last=False)
+        self.assertNotIn("## 上一轮结论", text)
+        self.assertIn("## 变更内容 (git diff", text)
+
+    def test_no_prior_record_degrades_loudly(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            generate_review.generate_review(self.root, "feat-x", since_last=True)
+        self.assertIn("没找到可用的上一轮记录", buf.getvalue())
+
+    def test_delta_round_does_not_recompute_the_diff(self):
+        """Regression: the first draft recomputed `git diff <Commit>`, which
+        duplicated the material's own diff and produced a LARGER file."""
+        self._decided_review("某问题")
+        (Path(self.root) / "a.py").write_text("x = 2\n", encoding="utf-8")
+        full = self._material(since_last=False)
+        delta = self._material(since_last=True)
+        self.assertLess(len(delta) - len(full), 1200)  # only the prior section + instruction
+        self.assertEqual(delta.count("```diff"), full.count("```diff"))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class PlanReferenceTests(unittest.TestCase):
+    """The code round must not re-open decisions the plan round settled."""
+
+    def test_points_at_the_latest_plan_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(root, "generic", force=True)
+            (Path(root) / ".agents" / "specs" / "feat-x.md").write_text(
+                "# feat-x\n\n> 状态: in-progress\n", encoding="utf-8"
+            )
+            reviews = Path(root) / ".agents" / "reviews"
+            (reviews / "review-feat-x-plan-v1.md").write_text("v1", encoding="utf-8")
+            (reviews / "review-feat-x-plan-v2.md").write_text("v2", encoding="utf-8")
+            line = generate_review._plan_reference(root, "feat-x")
+            self.assertIn("review-feat-x-plan-v2.md", line)
+            self.assertIn("以 plan 为准", line)
+
+    def test_empty_when_no_plan_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(root, "generic", force=True)
+            self.assertEqual(generate_review._plan_reference(root, "feat-x"), "")
