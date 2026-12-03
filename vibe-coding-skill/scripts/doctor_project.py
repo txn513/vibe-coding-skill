@@ -1063,6 +1063,7 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
     _check_spec_frontmatter_uniqueness(project_root, warnings)
     _check_stale_retro_action_items(project_root, warnings)
     _check_trivial_lane_hook_wiring(project_root, warnings)
+    _check_commit_msg_hook(project_root, warnings)
 
     for name in _missing_auxiliaries():
         warnings.append(
@@ -1115,6 +1116,59 @@ _UNIQUE_FRONTMATTER_FIELDS = (
     "风险确认",
     "更新时间",
 )
+
+
+def _check_commit_msg_hook(project_root: str, warnings: list[str]) -> None:
+    """Report a missing or outdated Vibe Coding commit-msg hook (2026-12-03).
+
+    The hook is the guard: the extension layer no longer predicts "was this
+    commit checked?", so a commit with no hook is a raw `git commit` that
+    nothing inspects. Two ways to end up there, neither self-healing:
+
+      · never installed (project predates the hook, or it was deleted) — the
+        R70 commit itself lists this as a known gap;
+      · installed from an older template — `install_precommit_hook` upgrades it,
+        but only when someone re-runs the installer, and a Skill upgrade does
+        not re-run it.
+
+    Scans EVERY file in the hooks dir, not just `commit-msg`: a project may
+    chain ours under another name. Measured 2026-12-03 on the reporting project:
+    `.git/hooks/commit-msg.vibe` was a 2026-11-09 v1 template with no marker —
+    a silently stale guard, found by this check and by nothing else.
+    """
+    if not (Path(project_root) / ".agents" / "specs").is_dir():
+        return                          # project doesn't use the spec flow
+    from install_precommit_hook import HOOK_MARKER
+
+    hooks_dir = Path(project_root) / ".git" / "hooks"
+    if not hooks_dir.is_dir():
+        return
+    ours: list[Path] = []
+    stale: list[Path] = []
+    for candidate in sorted(hooks_dir.iterdir()):
+        if not candidate.is_file() or candidate.name.endswith(".sample"):
+            continue
+        try:
+            text = candidate.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if "Vibe-Commit:" not in text:
+            continue                    # user-authored hook: not ours to nag about
+        ours.append(candidate)
+        if HOOK_MARKER not in text:
+            stale.append(candidate)
+    if stale:
+        names = ", ".join(p.name for p in stale)
+        warnings.append(
+            f"Vibe Coding commit-msg hook 是旧版（{names} 缺 {HOOK_MARKER}）—— "
+            "旧模板的判据可能已失效。运行 `vibe install-precommit-hook <project_root>` 升级。"
+        )
+        return
+    if not ours and not (hooks_dir / "commit-msg").exists():
+        warnings.append(
+            "commit-msg hook 未安装 —— 裸 `git commit` 不会被任何门禁检查。"
+            "运行 `vibe install-precommit-hook <project_root>` 安装。"
+        )
 
 
 def _check_trivial_lane_hook_wiring(project_root: str, warnings: list[str]) -> None:

@@ -170,6 +170,23 @@ class GateReachabilityTests(_Base):
         assert reason is not None
         self.assertIn("reviewer 身份不匹配", reason)
 
+    def test_mismatch_message_explains_how_to_configure_override(self) -> None:
+        """2026-12-03: the escape is opt-in; if it isn't configured, the message
+        must say so AND how to add it — otherwise the project has no legal exit
+        and no hint that one exists."""
+        with open(
+            os.path.join(self.root, ".agents", "workflow.json"), "w", encoding="utf-8"
+        ) as fh:
+            json.dump({
+                "commands": {"verify": [], "release": [], "observe": []},
+                "roles": {"reviewer": "pi-agent-independent-session", "builder": "lance"},
+            }, fh)
+        path = self._record(reviewer="lance", role="")
+        _ok, reason = self._review_gate(path)
+        assert reason is not None
+        self.assertIn("尚未配置", reason)
+        self.assertIn("override_approver", reason)
+
     def test_mismatch_message_leads_with_override_and_warns_on_config_edit(self) -> None:
         path = self._record(reviewer="lance", role="")
         _ok, reason = self._review_gate(path)

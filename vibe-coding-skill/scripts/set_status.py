@@ -1457,6 +1457,20 @@ def _has_approved_review(
                             f"（--reviewer 必须等于 roles.override_approver="
                             f"{override_actor!r}，Role 会被写进记录）。"
                         )
+                    else:
+                        # 2026-12-03: without this branch the message named no
+                        # legal exit at all when the project never configured the
+                        # escape — a dead end whose fix (one config key) was
+                        # nowhere in the output. The escape is opt-in, so the
+                        # hint has to include the opt-in step.
+                        override_hint = (
+                            "若需要人类代行（评审轮次到顶 / 轮次上限已尽等），本项目**尚未配置** "
+                            "override 身份：先在 .agents/workflow.json 的 roles 里加 "
+                            "`\"override_approver\": \"<人类的名字>\"`（一次性配置），"
+                            "再按 `vibe review-decision … --reviewer <该名字> "
+                            "--role override_approver --reason \"<为什么由人类代行>\"` 重跑。"
+                            "不配置的话，这条路径在本项目不存在。"
+                        )
                     identity_reason = (
                         f"reviewer 身份不匹配: 审查记录 {filename} 中的 Reviewer 是 "
                         f"{reviewer!r}，而 workflow.json roles.reviewer 是 "

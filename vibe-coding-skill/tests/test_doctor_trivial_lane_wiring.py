@@ -113,3 +113,61 @@ class CommitPreflightWarningTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CommitMsgHookVersionTests(unittest.TestCase):
+    """2026-12-03: a stale or missing commit-msg hook was invisible.
+
+    Found live on a real project: `.git/hooks/commit-msg.vibe` was a 2026-11-09
+    v1 template with no marker — a silently stale guard.
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        subprocess.run(["git", "init", "-q"], cwd=self.root, capture_output=True)
+        (Path(self.root) / ".agents" / "specs").mkdir(parents=True)
+        (Path(self.root) / ".git" / "hooks").mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _warnings(self) -> list[str]:
+        warnings: list[str] = []
+        doctor_project._check_commit_msg_hook(self.root, warnings)
+        return warnings
+
+    def test_warns_when_hook_missing(self) -> None:
+        warnings = self._warnings()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("未安装", warnings[0])
+
+    def test_warns_when_hook_is_an_old_template(self) -> None:
+        (Path(self.root) / ".git" / "hooks" / "commit-msg.vibe").write_text(
+            "#!/bin/sh\n# Vibe Coding commit-msg hook\ngrep Vibe-Commit: \"$1\"\n",
+            encoding="utf-8",
+        )
+        warnings = self._warnings()
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("旧版", warnings[0])
+        self.assertIn("commit-msg.vibe", warnings[0])
+
+    def test_silent_when_hook_is_current(self) -> None:
+        from install_precommit_hook import HOOK_MARKER
+
+        (Path(self.root) / ".git" / "hooks" / "commit-msg").write_text(
+            f"#!/bin/sh\n{HOOK_MARKER}\nVibe-Commit:\n", encoding="utf-8"
+        )
+        self.assertEqual(self._warnings(), [])
+
+    def test_silent_for_user_authored_hook(self) -> None:
+        (Path(self.root) / ".git" / "hooks" / "commit-msg").write_text(
+            "#!/bin/sh\necho my own hook\n", encoding="utf-8"
+        )
+        self.assertEqual(self._warnings(), [])
+
+    def test_silent_when_project_does_not_use_specs(self) -> None:
+        import shutil
+
+        shutil.rmtree(Path(self.root) / ".agents" / "specs")
+        self.assertEqual(self._warnings(), [])
