@@ -45,6 +45,29 @@ def _display_heading(heading: str) -> str:
     return "文件头" if heading == "__header__" else heading
 
 
+_HEADING_LINE_RE = re.compile(r"(?m)^(#{2,3})[ \t]+(.+?)[ \t]*$")
+
+
+def find_duplicate_sections(text: str) -> list[tuple[str, list[int]]]:
+    """Return ``(heading, [line, ...])`` for headings that appear 2+ times.
+
+    2026-12-03: gemkeep's AGENTS.md picked up a **second copy** of
+    `技术栈 / 项目结构 / 编码约定 / 架构约束 / 安全要求 / 不让 Agent 做的事 /
+    当前状态` plus `场景触发表` in commit 900dd71c6 (2026-11-26) — a hand edit
+    that inserted 186 lines and deleted nothing. Nothing noticed: the file grew
+    by ~5K chars and every review round afterwards paid for the duplicated half.
+
+    Detection only. The duplicate is never removed here, because the two copies
+    can legitimately differ (in that repo they do: 5,336 vs 5,098 chars) and
+    picking one is a content decision, not a mechanical one.
+    """
+    seen: dict[str, list[int]] = {}
+    for match in _HEADING_LINE_RE.finditer(text):
+        line = text.count("\n", 0, match.start()) + 1
+        seen.setdefault(match.group(2), []).append(line)
+    return [(heading, lines) for heading, lines in seen.items() if len(lines) > 1]
+
+
 def _join_sections(sections: list[tuple[str, str]], trailing_newline: bool) -> str:
     text = "\n\n".join(content for _, content in sections)
     if trailing_newline:
@@ -350,6 +373,18 @@ def upgrade_agents(project_root: str, dry_run: bool = False) -> int:
             changes += managed_changes
         except OSError as _exc:
             changes.append(f"警告: 托管段同步失败（{_exc}）")
+
+    # 2026-12-03: duplicate sections are reported here because this is the one
+    # command that already reads both the file and the template — and because
+    # the failure mode is invisible otherwise (see find_duplicate_sections).
+    duplicates = find_duplicate_sections(merged)
+    if duplicates:
+        print("⚠️  检测到重复章节 —— 同一标题出现多次（review 材料包与实现提示词"
+              "都会整段注入，重复即双倍上下文）：")
+        for heading, lines in duplicates:
+            where = ", ".join(f"L{n}" for n in lines)
+            print(f"   - {heading}  ×{len(lines)}  （{where}）")
+        print("   未自动删除：两份内容可能不同，保留哪一份属于内容决策。")
 
     if merged.strip() == existing.strip():
         print("✅ AGENTS.md 已是最新，无需更新")

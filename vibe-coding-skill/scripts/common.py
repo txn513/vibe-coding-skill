@@ -446,6 +446,171 @@ def adopted_project_rule_paths(project_root: str | Path) -> list[Path]:
     return adopted
 
 
+# --- context embedding -------------------------------------------------
+#
+# 2026-12-03 实测（gemkeep）：AGENTS.md 175,558 字符 / 3,105 行，
+# `.agents/rules/` 467,747 字符。旧实现把 AGENTS.md **原样**写进 review 材料包
+# 和实现提示词，于是每一轮评审、每一个任务都要重新付一次这份成本，
+# 而其中 90% 的章节与当前 diff 无关。
+#
+# 但直接截断是另一类事故：材料包看起来齐全，reviewer 却看不到后半部分
+# （`_truncate_diff_by_file` 的 docstring 记着同一个教训）。所以这里不"砍"，
+# 而是换成 **带行号的章节索引 + 命中关键词的章节摘录 + 显式列出未内联章节**，
+# reviewer 拿索引就能按行号去读原文。
+
+CONTEXT_INLINE_LIMIT = 12000        # 超过此长度才改走索引（小文件行为完全不变）
+CONTEXT_SECTION_LIMIT = 2500        # 单个章节摘录上限
+CONTEXT_SMALL_SECTION = 500         # 小章节即使不命中关键词也内联（索引里光秃秃更费解）
+CONTEXT_MARKER = "<!-- vibe:context-index -->"
+
+_H2_RE = re.compile(r"(?m)^##[ \t]+(.+?)[ \t]*$")
+_ANY_HEADING_RE = re.compile(r"(?m)^(#{2,3})[ \t]+(.+?)[ \t]*$")
+_CONTEXT_RELEVANT_RE = re.compile(
+    "安全|权限|风险|禁止|不允许|不让|约束|架构|编码|约定|规范|测试|验收|标准|"
+    "security|permission|risk|forbid|constraint|architecture|convention|test|standard",
+    re.IGNORECASE,
+)
+
+
+def _heading_line(text: str, offset: int) -> int:
+    return text.count("\n", 0, offset) + 1
+
+
+def inline_or_index(
+    text: str,
+    *,
+    path: str = "AGENTS.md",
+    inline_limit: int = CONTEXT_INLINE_LIMIT,
+    section_limit: int = CONTEXT_SECTION_LIMIT,
+) -> str:
+    """Render a long guidance file as index + relevant excerpts.
+
+    Short files are returned byte-for-byte (no behaviour change for the
+    small test fixtures and for projects whose AGENTS.md is still lean).
+    Long files are never silently truncated: the caller gets an explicit
+    index with line numbers, the review-relevant sections inline, and a
+    bullet list of everything that was NOT inlined, so a reviewer can
+    still read it instead of assuming it is absent.
+    """
+    if not text or len(text) <= inline_limit:
+        return text
+
+    total_chars = len(text)
+    total_lines = text.count("\n") + (0 if text.endswith("\n") else 1)
+
+    # Split at `##` only; `###` children stay inside their parent block so an
+    # inlined "## 安全要求" keeps its subsections together.
+    h2 = list(_H2_RE.finditer(text))
+    blocks: list[tuple[str, int, int, str]] = []      # heading, start, end, body
+    if not h2:
+        blocks = [("(无章节标题)", 0, len(text), text)]
+    else:
+        if h2[0].start() > 0:
+            blocks.append(("(文件头)", 0, h2[0].start(), text[: h2[0].start()]))
+        for i, m in enumerate(h2):
+            end = h2[i + 1].start() if i + 1 < len(h2) else len(text)
+            blocks.append((m.group(1), m.start(), end, text[m.start():end]))
+
+    inlined: list[str] = []
+    inlined_ids: set[int] = set()
+    used = 0
+    seen: dict[str, int] = {}                       # heading -> first line no.
+    repeated: list[tuple[str, int, int]] = []       # (heading, first, again)
+
+    for index, (heading, start, end, body) in enumerate(blocks):
+        line_no = _heading_line(text, start)
+        is_header = heading == "(文件头)"
+        size = len(body.rstrip())
+
+        if is_header and not body.strip():
+            continue
+        if not is_header:
+            # `seen` 记录**所有**标题（不只是被内联的），否则没内联的那一节
+            # 重复出现时检测不到 —— 实测漏掉过 `当前状态`。
+            if heading in seen:
+                repeated.append((heading, seen[heading], line_no))
+                continue
+            seen[heading] = line_no
+        if not is_header and not (
+            _CONTEXT_RELEVANT_RE.search(heading) or size <= CONTEXT_SMALL_SECTION
+        ):
+            continue
+
+        budget = min(section_limit, inline_limit - used)
+        if budget <= 200:
+            continue
+        snippet = body.rstrip()
+        if len(snippet) > budget:
+            omitted = len(snippet) - budget
+            snippet = (
+                snippet[:budget]
+                + f"\n\n... （本节省略 {omitted:,} 字符，共 {size:,}；"
+                  f"看全文: `Read {path}` L{line_no}） ..."
+            )
+        label = "文件头" if is_header else heading
+        inlined.append(
+            f"#### {label}（L{line_no}–L{_heading_line(text, max(start, end - 1))}，"
+            f"原文 {size:,} 字符）\n\n{snippet}"
+        )
+        inlined_ids.add(index)
+        used += len(snippet)
+
+    index_rows = ["| 行 | 级别 | 章节 | 是否内联 |", "|---:|:---:|---|---|"]
+    for m in _ANY_HEADING_RE.finditer(text):
+        level = len(m.group(1))
+        heading = m.group(2).replace("|", "\\|")
+        covered = any(
+            i in inlined_ids and blocks[i][1] <= m.start() < blocks[i][2]
+            for i in range(len(blocks))
+        )
+        index_rows.append(
+            f"| {_heading_line(text, m.start())} | {'##' if level == 2 else '###'} "
+            f"| {heading} | {'✅' if covered else '—'} |"
+        )
+
+    not_inlined = [
+        (heading, _heading_line(text, start), len(body.rstrip()))
+        for index, (heading, start, end, body) in enumerate(blocks)
+        if index not in inlined_ids and heading != "(文件头)"
+    ]
+    skipped_chars = sum(size for _, _, size in not_inlined)
+
+    parts = [
+        CONTEXT_MARKER,
+        f"> ⚠️ **未全文内联**：`{path}` 原始 {total_chars:,} 字符 / {total_lines:,} 行，"
+        f"超过内联上限 {inline_limit:,} 字符。",
+        f"> 下面是**带行号的章节索引** + 命中审查关键词的章节摘录（{len(inlined)} 段）。"
+        f"**未内联 ≠ 不存在** —— 需要时用 `Read {path}` 按索引行号读取原文。",
+        "",
+        "### 章节索引",
+        "",
+        *index_rows,
+    ]
+
+    if inlined:
+        parts += ["", f"### 已内联摘录（{len(inlined)} 段 / {used:,} 字符）", "", *inlined]
+
+    if not_inlined:
+        parts += [
+            "",
+            f"🔴 **未内联的 {len(not_inlined)} 个章节**（共 {skipped_chars:,} 字符）："
+            "规则可能在其中，审查时必须按需读取。",
+            "",
+            *[f"- L{line} `{heading}`（{size:,} 字符）" for heading, line, size in not_inlined],
+        ]
+
+    if repeated:
+        parts += [
+            "",
+            f"⚠️ **{len(repeated)} 个标题在文件中重复出现**（只内联首次出现，"
+            "重复的那份请先合并，否则每次评审都要为它付两遍）：",
+            "",
+            *[f"- `{h}`：首见 L{first}，又见 L{again}" for h, first, again in repeated],
+        ]
+
+    return "\n".join(parts)
+
+
 def project_context_digest(project_root: str | Path) -> str:
     """Digest durable project guidance without importing business knowledge."""
     root = Path(project_root)

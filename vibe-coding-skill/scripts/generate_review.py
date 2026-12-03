@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from common import (
     atomic_write,
     git_snapshot,
+    inline_or_index,
     project_context_digest,
     spec_digest,
     validate_artifact_name,
@@ -42,6 +43,16 @@ def generate_review(
     diff = _git_diff(project_root)
     branch = _git_branch(project_root)
     agents_md = _read(os.path.join(project_root, "AGENTS.md"))
+    # 2026-12-03: AGENTS.md used to be embedded verbatim here. Measured on a
+    # real project: 175,558 chars — 90% of it unrelated to the current diff,
+    # re-charged on every review round. Long files now render as a line-numbered
+    # index + review-relevant excerpts + an explicit "not inlined" list, so the
+    # material never silently omits a section the reviewer needed.
+    agents_block = (
+        inline_or_index(agents_md, path="AGENTS.md")
+        if agents_md
+        else "(AGENTS.md 未找到 — 请先运行 init_project.py)"
+    )
     spec_content = ""
     if spec_name:
         spec_file = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
@@ -65,7 +76,7 @@ def generate_review(
 
 ## 项目上下文
 
-{agents_md if agents_md else '(AGENTS.md 未找到 — 请先运行 init_project.py)'}
+{agents_block}
 
 ## 功能规格
 

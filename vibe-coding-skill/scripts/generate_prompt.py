@@ -15,6 +15,7 @@ from common import (
     adopted_project_rule_paths,
     atomic_write,
     git_snapshot,
+    inline_or_index,
     project_context_digest,
     spec_digest,
     validate_artifact_name,
@@ -28,6 +29,14 @@ def generate_prompt(project_root: str, spec_name: str, with_design: bool = False
     spec_name = validate_artifact_name(spec_name, "规格名称")
 
     agents_content = _read(os.path.join(project_root, "AGENTS.md"))
+    # Same rule as generate_review (2026-12-03): a 175K-char AGENTS.md was
+    # copied into every execution prompt in full. Long files become an index +
+    # relevant excerpts, never a silent truncation.
+    agents_block = (
+        inline_or_index(agents_content, path="AGENTS.md")
+        if agents_content
+        else "(先运行 init_project.py 或 onboard_project.py)"
+    )
 
     spec_content = _read(os.path.join(project_root, ".agents", "specs", f"{spec_name}.md"))
     if not spec_content:
@@ -89,7 +98,7 @@ def generate_prompt(project_root: str, spec_name: str, with_design: bool = False
 
 ## 项目上下文
 
-{agents_content if agents_content else '(先运行 init_project.py 或 onboard_project.py)'}
+{agents_block}
 
 ---
 
