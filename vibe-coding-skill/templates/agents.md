@@ -29,6 +29,11 @@
 > 碰了可执行文件就被**硬拒**（exit 12），必须回完整流程。这不是"跳过流程"，是"同一套流程走短"——
 > 判断标准是**改的东西是不是可执行代码**，不是"改动看起来小"。反例：为 5 行配置改写了 571 行验证脚本，
 > 那已经不是 trivial，是过度设计。
+>
+> **项目侧 hook 要认它**：`--trivial-kind` 只绕过 Skill 自己的 spec 门禁。若本项目的 pre-commit hook
+> 也带「业务代码 + 无匹配 spec → exit 1」，那个 hook 还需要额外接受提交信息里的 `Trivial-Kind: <kind>`
+> （一次性接线，改 hook 判据即可）。**没接线的项目，快道会在项目 hook 处被拦** —— 遇到这种情况不要伪造
+> spec，按「hook 接线」处理，或临时用 `--no-verify --no-verify-reason '<理由>'` 并留下记录。
 
 ### 不可跳过的环节（全部，无一例外）
 
@@ -55,7 +60,7 @@
 | # | 防线 | 机制 | 拦截什么 |
 |---|------|------|----------|
 | 1 | **自律** | 改代码前必停：确认 spec in-progress → 才改代码 | 心理冲动 |
-| 2 | **硬门禁** | pre-commit hook: 业务代码 + 无**匹配的 spec** → exit 1（`blocked` 也算数；只认 `in-progress` 会逼出「为了提交先把 blocked 改回 in-progress」）| 漏掉自律 |
+| 2 | **硬门禁** | pre-commit hook: 业务代码 + 无**匹配的 spec** → exit 1（`blocked` 也算数；只认 `in-progress` 会逼出「为了提交先把 blocked 改回 in-progress」）。**docs/config/agents-md 级改动走 `--trivial-kind` 快道，见上方铁律例外**；若本 hook 由项目自管，需让它认 `Trivial-Kind:` trailer | 漏掉自律 |
 | 3 | **事后审计** | retro 必答："spec 是事前指导还是事后编造？" | 绕过门禁 |
 
 ### 事前 spec vs 事后 spec 判断标准
