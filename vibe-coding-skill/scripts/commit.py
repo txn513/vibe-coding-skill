@@ -849,6 +849,75 @@ def _verify_review_summary_substance(
     return violations
 
 
+TRIVIAL_KINDS = ("docs", "config", "agents-md")
+
+# Extension-based runtime detection. Deliberately NOT the prefix list used by
+# `_business_code_files` (src/ backend/ frontend/ …): those prefixes are one
+# project's layout, while a "trivial" commit is defined by touching no
+# executable file at all. 2026-12-03.
+_RUNTIME_EXTENSIONS = {
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java",
+    ".rb", ".php", ".c", ".cpp", ".h", ".hpp", ".swift", ".kt",
+    ".scala", ".sh", ".bash", ".sql",
+}
+
+
+def _is_test_path(path: str) -> bool:
+    """True for test files — they are not shipped, so they don't make a
+    commit "runtime" for the trivial/quick lanes."""
+    parts = path.replace("\\", "/").split("/")
+    if any(p in {"tests", "test", "__tests__", "_test"} for p in parts[:-1]):
+        return True
+    base = parts[-1]
+    return (
+        base.startswith("test_")
+        or base.endswith("_test.py")
+        or ".test." in base
+        or ".spec." in base
+    )
+
+
+def _runtime_files_by_extension(files: list[str], include_tests: bool = False) -> list[str]:
+    """Files whose EXTENSION marks them as executable code."""
+    hits = []
+    for f in files:
+        if os.path.splitext(f)[1].lower() not in _RUNTIME_EXTENSIONS:
+            continue
+        if not include_tests and _is_test_path(f):
+            continue
+        hits.append(f)
+    return hits
+
+
+def _gate_changed_files(project_root: str) -> list[str]:
+    """Files this commit will include (staged, else all dirty)."""
+    rc, out, _ = _run(["git", "diff", "--cached", "--name-only"], project_root)
+    if rc != 0 or not out.strip():
+        rc, out, _ = _run(["git", "diff", "--name-only", "HEAD"], project_root)
+    if rc != 0 or not out.strip():
+        return []
+    return [f.strip() for f in out.strip().splitlines() if f.strip()]
+
+
+def _bypass_lane_violation(
+    project_root: str, trivial_kind: str, quick: bool
+) -> tuple[str, list[str]] | None:
+    """Return (lane, runtime_files) when a bypass flag is used on runtime code.
+
+    Extracted from commit() so the decision is testable without running a full
+    commit (the gate is otherwise inline and needs git staging, verify commands
+    and a two-step review to reach).
+    """
+    hits = _runtime_files_by_extension(_gate_changed_files(project_root))
+    if not hits:
+        return None
+    if trivial_kind:
+        return ("trivial", hits)
+    if quick:
+        return ("quick", hits)
+    return None
+
+
 def _check_rule53b_runtime_bypass(project_root: str, quick: bool, no_verify: bool, no_verify_reason: str) -> None:
     """Rule 53b advisory: --quick / --no-verify should not be used for runtime code.
 
@@ -1799,6 +1868,7 @@ def commit(
     reviewed: bool = False,
     no_verify: bool = False,
     quick: bool = False,
+    trivial_kind: str = "",
     review_summary: str = "",
     no_async_gate: bool = False,
     no_spec_reason: str = "",
@@ -1882,9 +1952,46 @@ def commit(
     # this blocks, with an explicit auditable exemption (--no-spec-reason
     # → No-Spec-Reason trailer). Positioned BEFORE the diff display so a
     # doomed commit fails fast instead of after a full review round.
+    # 2026-12-03 (S1 trivial lane) — both bypass flags now carry a HARD runtime
+    # check instead of an advisory. Two measured reasons:
+    #   · 20/81 commits using `--quick` were business code (see the docstring of
+    #     _check_rule53b_runtime_bypass) — the advisory was simply ignored;
+    #   · no lane existed for genuinely trivial work, so a 5-line config change
+    #     produced 10 ACs + 571 lines of verification scripts + 9 review rounds
+    #     (RETRO-swap-overhead 2026-12-03).
+    # The test is by EXTENSION so it holds in any project layout. Test files are
+    # exempt: they are not shipped, and `--quick` was always meant to allow them.
+    # Positioned BEFORE the diff display so a doomed commit fails fast.
+    _lane_violation = _bypass_lane_violation(project_root, trivial_kind, quick)
+    if _lane_violation:
+        _lane, _hits = _lane_violation
+        _shown = _hits[:5]
+        if _lane == "trivial":
+            print(f"🔒 --trivial-kind {trivial_kind} 不能用于运行时代码：")
+            for _f in _shown:
+                print(f"   · {_f}")
+            if len(_hits) > 5:
+                print(f"   · … 还有 {len(_hits) - 5} 个")
+            print("   快道只给 docs / config / agents-md。改了可执行文件就得走 spec 流程")
+            print("   （spec → plan → 验证 → 独立评审），这是 R-D-63 的底线。")
+            print("<!-- vibe:commit_trivial_runtime_reject -->")
+            return 12
+        print("🔒 --quick 不能用于运行时代码（2026-12-03 起为硬拦，不再只是提示）：")
+        for _f in _shown:
+            print(f"   · {_f}")
+        if len(_hits) > 5:
+            print(f"   · … 还有 {len(_hits) - 5} 个")
+        print("   两条出路：① 完整流程（spec → plan → 验证 → 独立评审）；")
+        print("            ② 若确实是 docs/config/agents-md 级改动，用 --trivial-kind <kind>。")
+        print("   逃生舱：--no-verify --no-verify-reason '<理由>'（会留痕）。")
+        print("<!-- vibe:commit_quick_runtime_reject -->")
+        return 12
+
     _commit_msg_for_gate = _resolve_gate_message(project_root, commit_argv)
-    if not no_spec_reason.strip() and _no_spec_in_progress_block(
-        project_root, _commit_msg_for_gate
+    if (
+        not no_spec_reason.strip()
+        and not trivial_kind
+        and _no_spec_in_progress_block(project_root, _commit_msg_for_gate)
     ):
         # 2026-11-30: 文案要说清「到底缺什么」——
         #   · trailer 指认的 spec 存在但状态不对 → 说清是哪个 spec、什么状态
@@ -2854,6 +2961,12 @@ def commit(
         # `git log | grep No-Spec-Reason` exposes every bypass, mirroring
         # the Vibe-Commit=no-verify audit pattern.
         full_message += "\nNo-Spec-Reason: " + no_spec_reason.strip()
+    if trivial_kind:
+        # 2026-12-03: the sanctioned trivial lane is itself auditable — the kind
+        # is in the message, so `git log --grep 'Trivial-Kind:'` lists every
+        # commit that skipped the spec flow, and reviewers can spot an
+        # over-broad use (e.g. Trivial-Kind: config on a 300-line diff).
+        full_message += "\nTrivial-Kind: " + trivial_kind
 
     # Write COMMIT_EDITMSG (lets pre-commit hooks read the full message)
     commit_editmsg_path = _resolve_commit_editmsg_path(project_root)
@@ -3260,6 +3373,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     full_verify = False
     reviewed = False
     quick = False
+    trivial_kind = ""
     paths: list[str] = []
     review_summary = ""
     no_spec_reason = ""
@@ -3303,6 +3417,14 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
             continue
         if a == "--quick":
             quick = True
+            i += 1
+            continue
+        if a == "--trivial-kind":
+            i += 1
+            if i >= len(argv):
+                print("❌ --trivial-kind 需要取值: " + " | ".join(TRIVIAL_KINDS))
+                return cleaned, {"fatal": "--trivial-kind 缺少取值"}
+            trivial_kind = argv[i].strip().lower()
             i += 1
             continue
         if a == "--full-verify":
@@ -3355,6 +3477,12 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
             continue
         cleaned.append(a)
         i += 1
+    if trivial_kind and trivial_kind not in TRIVIAL_KINDS:
+        print(
+            f"❌ --trivial-kind 取值无效: {trivial_kind}"
+            f"（只接受 {' | '.join(TRIVIAL_KINDS)}）"
+        )
+        return cleaned, {"fatal": f"invalid --trivial-kind: {trivial_kind}"}
     state = {
         "no_verify": no_verify,
         "no_verify_reason": no_verify_reason,
@@ -3363,6 +3491,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
         "full_verify": full_verify,
         "reviewed": reviewed,
         "quick": quick,
+        "trivial_kind": trivial_kind,
         "paths": paths,
         "review_summary": review_summary,
         "no_spec_reason": no_spec_reason,
@@ -3389,6 +3518,7 @@ def run(argv: list[str]) -> int:
     full_verify = state["full_verify"]
     reviewed = state["reviewed"]
     quick = state["quick"]
+    trivial_kind = state.get("trivial_kind", "")
     paths = state["paths"]
     review_summary = state["review_summary"]
     no_spec_reason = state["no_spec_reason"]
@@ -3397,9 +3527,12 @@ def run(argv: list[str]) -> int:
     if not argv:
         print("Usage: vibe commit <project_root> [--staged | --paths p1,p2] "
               "[--no-verify] [--no-async-gate] [--full-verify] "
-              "[--reviewed --review-summary '<text>'] [--quick] [git commit args...]")
+              "[--reviewed --review-summary '<text>'] [--quick] "
+              "[--trivial-kind docs|config|agents-md] [git commit args...]")
         print()
         print("提示: review-summary 模板见 `vibe commit --help` (epilog 段)")
+        print("      --trivial-kind: docs/config/agents-md 级改动的快道（免 spec/plan/独立评审；")
+        print("      不免 commit 两步与 review-summary；碰可执行文件即被硬拒）")
         return 2
     if paths:
         _print_paths_logical_unit_warnings(paths)
@@ -3481,6 +3614,7 @@ def run(argv: list[str]) -> int:
         reviewed=reviewed,
         no_verify=no_verify,
         quick=quick,
+        trivial_kind=trivial_kind,
         review_summary=review_summary,
         no_async_gate=no_async_gate,
         no_spec_reason=no_spec_reason,

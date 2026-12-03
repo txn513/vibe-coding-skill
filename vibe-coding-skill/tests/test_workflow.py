@@ -10186,9 +10186,14 @@ class ReviewSummaryPerFileTests(unittest.TestCase):
         # (we can't easily capture stdout here, but the advisory is printed)
 
     def test_quick_mode_skips_per_file_check(self) -> None:
-        """--quick skips the per-file review-summary check."""
+        """--quick skips the per-file review-summary check.
+
+        2026-12-03: fixture moved from app.py to AGENTS.md — `--quick` on
+        runtime code is now hard-blocked (exit 12), and docs/governance is the
+        only legal use of the flag. See test_quick_mode_rejects_runtime_code.
+        """
         import commit
-        self._write_file("app.py", "print('hello')")
+        self._write_file("AGENTS.md", "# doc\n")
         rc = commit.commit(
             str(self.project),
             ["-m", "test"],
@@ -10198,6 +10203,20 @@ class ReviewSummaryPerFileTests(unittest.TestCase):
             no_verify=False,
         )
         self.assertEqual(rc, 0)
+
+    def test_quick_mode_rejects_runtime_code(self) -> None:
+        """2026-12-03: 25% of --quick commits were business code — now a HARD block."""
+        import commit
+        self._write_file("app.py", "print('hello')")
+        rc = commit.commit(
+            str(self.project),
+            ["-m", "test"],
+            reviewed=True,
+            review_summary="app.py: L1 added print",
+            quick=True,
+            no_verify=False,
+        )
+        self.assertEqual(rc, 12)
 
 
 class ReviewSummaryLineRefGateTests(unittest.TestCase):
@@ -10312,9 +10331,13 @@ class ReviewSummaryLineRefGateTests(unittest.TestCase):
         self.assertIn("重读了 diff 内容", out)
 
     def test_quick_mode_bypasses_line_ref_gate(self) -> None:
-        """--quick bypasses the line-ref gate (intentional escape hatch)."""
+        """--quick bypasses the line-ref gate (intentional escape hatch).
+
+        2026-12-03: fixture moved from app.py to AGENTS.md — quick on runtime
+        code is now a hard block, so the remaining legal quick path is docs.
+        """
         import commit
-        (self.project / "app.py").write_text("print('hello')\n", encoding="utf-8")
+        (self.project / "AGENTS.md").write_text("# doc\n", encoding="utf-8")
         rc = self._capture(
             commit.commit, str(self.project), ["-m", "test"],
             reviewed=True, review_summary="generic summary",

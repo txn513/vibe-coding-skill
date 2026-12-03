@@ -219,6 +219,78 @@ def _check_observe_effectiveness(evidence: str) -> None:
         print()
 
 
+# 2026-12-03 (R4): verification-script bloat brake.
+# Only shell/mjs count as "verification scripts" — .py/.js are product code and
+# counting them would fire on every normal change.
+_VERIFY_SCRIPT_EXTS = {".sh", ".bash", ".mjs"}
+_BLOAT_MIN_SCRIPT_LINES = 50
+_BLOAT_RATIO = 10
+
+
+def _verification_script_bloat(project_root: str) -> str | None:
+    """Advisory text when changed verify scripts dwarf the code change.
+
+    Ratio = lines in CHANGED verify scripts / changed lines in non-.md, non-smoke
+    files (`.agents/` excluded — governance artifacts are not the thing being
+    verified). A docs/config-only change has ~0 code lines, so any 50+ line
+    script trips it — which is the case that cost 3.5 hours.
+    """
+    import subprocess
+
+    try:
+        proc = subprocess.run(
+            ["git", "diff", "HEAD", "--numstat"],
+            cwd=project_root, capture_output=True, text=True, timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+
+    code_changed = 0
+    script_files: list[str] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) != 3:
+            continue
+        added, deleted, path = parts
+        ext = os.path.splitext(path)[1].lower()
+        # Verify scripts count wherever they live — the 2026-12-03 case had them
+        # under .agents/.local/ and the evidence dir, so excluding .agents/ here
+        # would have missed exactly the scripts that cost 3.5 hours.
+        if ext in _VERIFY_SCRIPT_EXTS:
+            script_files.append(path)
+            continue
+        # Governance artifacts and prose are not "the thing being verified".
+        if path.startswith(".agents/") or path.endswith(".md"):
+            continue
+        try:
+            code_changed += int(added) + int(deleted)
+        except ValueError:      # binary files report "-"
+            continue
+
+    if not script_files:
+        return None
+    script_lines = 0
+    for rel in script_files:
+        try:
+            with open(os.path.join(project_root, rel), encoding="utf-8") as fh:
+                script_lines += sum(1 for _ in fh)
+        except OSError:
+            continue
+    if script_lines < _BLOAT_MIN_SCRIPT_LINES:
+        return None
+    # A docs/config-only change is the case that hurts: code_changed == 0 makes
+    # the ratio infinite, so compare against 1 rather than skipping.
+    if script_lines < _BLOAT_RATIO * max(code_changed, 1):
+        return None
+    ratio = f"{script_lines // max(code_changed, 1)}x" if code_changed else "∞（本次无代码改动）"
+    return (
+        f"验证脚本相对改动过大：{len(script_files)} 个脚本共 {script_lines} 行，"
+        f"而被验证的代码改动 {code_changed} 行（{ratio}）。"
+    )
+
+
 def record_evidence(
     project_root: str,
     spec_name: str,
@@ -529,6 +601,22 @@ def record_evidence(
     # 2026-07-22: append --execute outputs to evidence description
     if execute_outputs:
         evidence += "\n\n## 自动执行输出 (\u2014\u2014execute)\n\n" + "\n\n---\n\n".join(execute_outputs)
+
+    # 2026-12-03 (R4): verification scripts must not dwarf what they verify.
+    # Measured: a 5-line config change grew 571 lines of verify scripts
+    # (verify.sh / verify_ac4.sh / verify_ac6.sh / verify_model_chain.mjs /
+    # locale_guard.sh) plus 9 review rounds, because the only way to satisfy
+    # "evidence needs a real command" for a config change was to manufacture a
+    # script — and then the scripts themselves needed verifying (RETRO-swap-
+    # overhead 2026-12-03 §2 阶段 1/3). Advisory, never blocks: a genuinely
+    # test-heavy change can legitimately exceed the ratio.
+    _bloat = _verification_script_bloat(project_root)
+    if _bloat:
+        print(f"⚠️  {_bloat}")
+        print("   一条手工命令通常就够（例：grep 目标行 / 跑一次真实请求）。")
+        print("<!-- vibe:evidence_script_bloat -->")
+        print()
+
 
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     digest = spec_digest(spec_content)
