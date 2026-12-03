@@ -98,3 +98,58 @@ class EnvironmentValueRuleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BlockingTrendHygieneTests(unittest.TestCase):
+    """Only DECIDED records belong in the trend (2026-12-03).
+
+    Material packages carry no decision. Counting them put `?` in the trend,
+    and because the trend is ordered by filename, a package written after the
+    last decision made the tail `?` — read as "unresolvable last round" and
+    silently suppressing 已收敛.
+    """
+
+    def setUp(self):
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        import os
+
+        os.makedirs(os.path.join(self.root, ".agents", "reviews"))
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, name, body):
+        from pathlib import Path
+
+        Path(self.root, ".agents", "reviews", name).write_text(
+            body, encoding="utf-8"
+        )
+
+    def test_material_packages_are_ignored(self):
+        self._write(
+            "review-20261203-090000-1.md",
+            "# material\n\n> 规格: demo\n\n## 变更内容\n\ndiff\n",
+        )
+        self._write(
+            "review-20261203-100000-1.md",
+            "# r1\n\n> 规格: demo\n\n- Blocking: 0\n\n> Decision-Record: abc\n",
+        )
+        # a package written AFTER the last decision must not become the tail
+        self._write(
+            "review-20261203-110000-9.md",
+            "# later material\n\n> 规格: demo\n\n## 变更内容\n\ndiff\n",
+        )
+        self.assertEqual(record_review._blocking_trend(self.root, "demo"), ["0"])
+
+    def test_decided_but_unparseable_still_shows_question_mark(self):
+        """REVERSE PROBE: the `?` marker must survive for real ambiguity."""
+        self._write(
+            "review-20261203-100000-1.md",
+            "# r1\n\n> 规格: demo\n\n> Decision-Record: abc\n",
+        )
+        self.assertEqual(
+            record_review._blocking_trend(self.root, "demo"), ["?"]
+        )

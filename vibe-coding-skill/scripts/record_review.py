@@ -64,6 +64,13 @@ def _blocking_trend(project_root: str, spec_name: str) -> list[str]:
         head = text[:2000]
         if f"规格: {spec_name}" not in head and f"`{spec_name}`" not in head:
             continue
+        # 2026-12-03: material packages carry no decision. Counting them injected
+        # `?` into the trend (measured: 3 orphan packages -> ['?','?','?','0']),
+        # and because the trend is ordered by filename a package written AFTER
+        # the last decision made the tail `?` — which reads as "unresolvable
+        # last round" and silently suppresses 已收敛. Only decided records count.
+        if "Decision-Record" not in text:
+            continue
         match = re.search(r"^-\s*Blocking:\s*(\S+)", text, re.MULTILINE)
         counts.append((os.path.basename(path), match.group(1) if match else "?"))
     counts.sort(key=lambda item: item[0])
