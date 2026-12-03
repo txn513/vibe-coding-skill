@@ -1987,6 +1987,18 @@ def commit(
         print("<!-- vibe:commit_quick_runtime_reject -->")
         return 12
 
+    # 2026-12-03: the trivial lane is useless in a project whose own hook does
+    # not accept the trailer. Say it BEFORE git runs the hook, so the agent gets
+    # an actionable line instead of the hook's own error.
+    if trivial_kind:
+        from common import trivial_lane_hook_mismatch
+
+        if trivial_lane_hook_mismatch(project_root):
+            print("⚠️  本项目 pre-commit hook 会拦 spec，且不认 Trivial-Kind: ——")
+            print("   这次 --trivial-kind 很可能被 hook 拒绝。要么先接 hook（让它接受该 trailer），")
+            print("   要么本项目不走快道。")
+            print("<!-- vibe:commit_trivial_hook_mismatch -->")
+
     _commit_msg_for_gate = _resolve_gate_message(project_root, commit_argv)
     if (
         not no_spec_reason.strip()

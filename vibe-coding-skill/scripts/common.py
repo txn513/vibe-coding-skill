@@ -639,6 +639,43 @@ def _walk_up_to_git_root(start: str) -> str | None:
         cur = parent
 
 
+def trivial_lane_hook_mismatch(project_root: str) -> bool:
+    """True when the project's pre-commit hook enforces a spec requirement but
+    does not recognise the `Trivial-Kind:` trailer.
+
+    2026-12-03: `vibe commit --trivial-kind` only bypasses the SKILL's spec gate.
+    A project-owned hook keeps blocking it, and the only way anyone learns is by
+    hitting it. Shared here so `doctor` can report it and `commit` can warn just
+    before it would bite (single implementation — two copies would drift).
+    """
+    import subprocess as _sp
+    from pathlib import Path as _P
+
+    try:
+        proc = _sp.run(
+            ["git", "rev-parse", "--git-path", "hooks"],
+            cwd=project_root, capture_output=True, text=True, timeout=10,
+        )
+        hooks_dir = _P(proc.stdout.strip()) if proc.returncode == 0 else None
+    except (OSError, _sp.SubprocessError):
+        hooks_dir = None
+    if hooks_dir is None:
+        hooks_dir = _P(project_root) / ".git" / "hooks"
+    if not hooks_dir.is_absolute():
+        hooks_dir = _P(project_root) / hooks_dir
+
+    hook = hooks_dir / "pre-commit"
+    if not hook.is_file():
+        return False
+    try:
+        text = hook.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if "Trivial-Kind" in text:
+        return False
+    return bool(re.search(r"spec", text, re.IGNORECASE))
+
+
 def check_skill_version_drift(skill_dir: str) -> str | None:
     """Detect if the Skill's VERSION is behind its git HEAD.
 

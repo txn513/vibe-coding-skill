@@ -1062,6 +1062,7 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
 
     _check_spec_frontmatter_uniqueness(project_root, warnings)
     _check_stale_retro_action_items(project_root, warnings)
+    _check_trivial_lane_hook_wiring(project_root, warnings)
 
     for name in _missing_auxiliaries():
         warnings.append(
@@ -1114,6 +1115,24 @@ _UNIQUE_FRONTMATTER_FIELDS = (
     "风险确认",
     "更新时间",
 )
+
+
+def _check_trivial_lane_hook_wiring(project_root: str, warnings: list[str]) -> None:
+    """Remind the project to wire the trivial lane (2026-12-03).
+
+    Without a trigger, "let the project hook accept Trivial-Kind:" is a contract
+    nobody ever executes. Decision lives in common.trivial_lane_hook_mismatch so
+    `commit` can warn at the moment the lane is used (one implementation).
+    """
+    from common import trivial_lane_hook_mismatch
+
+    if trivial_lane_hook_mismatch(project_root):
+        warnings.append(
+            "pre-commit hook enforces a spec requirement but does not recognise "
+            "the `Trivial-Kind:` trailer — `vibe commit --trivial-kind docs|"
+            "config|agents-md` will be blocked there. Wire the hook once (accept "
+            "the trailer), or skip the fast lane in this project."
+        )
 
 
 def _check_spec_frontmatter_uniqueness(project_root: Path, warnings: list[str]) -> None:
