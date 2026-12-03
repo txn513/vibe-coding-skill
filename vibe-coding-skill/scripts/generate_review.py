@@ -130,6 +130,23 @@ def _claims_since(project_root: str, base_commit: str) -> tuple[list[dict], str]
     return claims[:12], ""
 
 
+def _runtime_files_in_diff(diff: str) -> list[str]:
+    """Runtime files touched by this diff (empty for docs-only work).
+
+    Lazy import: `commit` owns the runtime-extension list, and duplicating it
+    here is how two lists drift apart (measured once already: `.mjs/.cjs/.css`
+    were missing from one of them).
+    """
+    paths = re.findall(r"^diff --git a/(\S+) b/", diff or "", re.MULTILINE)
+    if not paths:
+        return []
+    try:
+        from commit import _runtime_files_by_extension
+    except Exception:  # noqa: BLE001 - never break review generation over this
+        return []
+    return _runtime_files_by_extension(list(dict.fromkeys(paths)))
+
+
 def _prior_section(project_root: str, last: dict) -> tuple[str, str]:
     """Return (section markdown, instruction) for a re-review round.
 
@@ -239,6 +256,51 @@ def generate_review(
             # Never silently degrade to a normal round: say why.
             print("⚠️  --since-last: 没找到可用的上一轮记录（或缺 Commit），本轮按完整评审生成。")
 
+    # 2026-12-04: B-class failures (47% of one 172-min incident) were criteria
+    # that stayed green no matter what. `vibe probe` answers it mechanically, but
+    # a mechanism nobody invokes at the decision point is indistinguishable from
+    # no mechanism — so the material itself demands the verdict.
+    runtime_files = _runtime_files_in_diff(diff)
+    probed_range = "工作区改动"
+    _base = ""
+    if not runtime_files:
+        # Work may already be committed (author reviewed late). Fall back to the
+        # range the probe would use, so the nudge does not silently vanish — an
+        # absent nudge looks exactly like "nothing to probe".
+        try:
+            from mutation_probe import _base_from_evidence
+
+            _base, _ = _base_from_evidence(project_root, spec_name or "")
+        except Exception:  # noqa: BLE001
+            _base = ""
+        _base = _base or ""
+        if _base:
+            try:
+                _committed = subprocess.run(
+                    ["git", "-C", project_root, "diff", "--binary", f"{_base}..HEAD", "--"],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout
+            except (OSError, subprocess.SubprocessError):
+                _committed = ""
+            runtime_files = _runtime_files_in_diff(_committed)
+            if runtime_files:
+                probed_range = f"{_base[:8]}..HEAD（改动已提交）"
+    if runtime_files:
+        probe_section = (
+            "## 变异探针（判据是否有牙）\n\n"
+            f"本次改动触及 {len(runtime_files)} 个运行时文件（范围：{probed_range}）："
+            + "、".join(f"`{f}`" for f in runtime_files[:6])
+            + ("…" if len(runtime_files) > 6 else "")
+            + "\n\n"
+            "作者应已运行 `vibe probe <project> <spec>`，并在下方粘贴其结论"
+            "（形如 `<!-- vibe:probe: verdict=PROBE_BITE ... -->`）。\n\n"
+            "**若没有该结论：把「回滚这些改动后 verify 是否仍绿」列为第一条 blocking。**"
+            "无牙的判据与没有判据等价——它让「实现错了」和「实现对了」在 verify 里长得一模一样。\n\n"
+            "```text\n(等待作者粘贴 probe 结论)\n```\n\n"
+        )
+    else:
+        probe_section = ""
+
     gen_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     content = f"""# Code Review — {now}
 
@@ -258,7 +320,7 @@ def generate_review(
 
 {spec_content if spec_content else '(未指定规格文件)'}
 
-{delta_section}## 变更内容 (git diff，全量参考)
+{delta_section}{probe_section}## 变更内容 (git diff，全量参考)
 
 ```diff
 {diff if diff else '(无变更)'}
@@ -302,6 +364,11 @@ def generate_review(
     atomic_write(review_file, content)
 
     print(f"✅ 审查上下文已生成: {review_file}")
+    if _runtime_files_in_diff(diff):
+        print("🔬 送审前建议先跑变异探针（回滚改动，看 verify 会不会红）：")
+        vibepy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vibe.py")
+        print(f"     python3 {vibepy} probe {project_root} {spec_name or '<spec>'}")
+        print("   判不出红的判据会被直接点名——那正是「假绿」的来源。")
     print(f"📤 将该文件路径粘贴到一个新的 Codex 会话中。")
     print(f"   新的会话会加载 \"Vibe Coding Reviewer\" Skill（与本核心 Skill 同一套件），")
     print(f"   独立审查本工作并通过 scripts/review_decision.py 记录结论。")

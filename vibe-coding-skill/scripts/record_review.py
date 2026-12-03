@@ -284,6 +284,22 @@ def record_review(
     # the four metadata lines that is absent gets INSERTED; the final
     # content is then validated with the same predicate the advance gate
     # uses, and failure is loud instead of a false ✅.
+    # 2026-12-04: a `verdict=PROBE_BITE` in the material is only as good as the
+    # code it was measured against. Recording `approved` on a probe that predates
+    # the final edit seals coverage that never existed — the same failure as
+    # "申报已修但没落盘". Warn (not block): the decision stays the reviewer's.
+    if conclusion == "approved":
+        try:
+            import mutation_probe as _probe
+
+            _stale = _probe.stale_probe_reason(project_root, content)
+        except Exception:  # noqa: BLE001 - never fail a decision over the check
+            _stale = ""
+        if _stale:
+            print(f"⚠️  变异探针结论已失效：{_stale}")
+            print("   要么重跑 `vibe probe <project> <spec> --record`，要么在结论依据里写明为何可以沿用。")
+            print()
+
     appended: list[str] = []
     if not re.search(r"Reviewer:\s*[^|\n]+", content):
         appended.append(f"Reviewer: {reviewer} ")

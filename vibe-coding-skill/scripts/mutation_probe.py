@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+"""Mutation probe: does the verification actually DEPEND on the change?
+
+Why this exists (measured incident, 172 min / 13 rounds): 47% of the time went
+into B-class failures — criteria that stayed green no matter what. Three shapes
+observed:
+
+  · a fixture that already contained the expected string, so the assertion was
+    true before and after the fix (`12 行 ✓ scripts/xxx`)
+  · a bare `grep` whose exit code proved nothing
+  · a test that exercised a neighbouring function while the change lived
+    elsewhere
+
+Every one of those is provable by a single question: **revert the change, does
+the verification go red?** The author was answering that question by hand, 3-4
+times per round, because nothing automated it.
+
+`vibe probe <project> <spec>` answers it mechanically:
+
+  1. take the implementation diff `base..HEAD` (base from evidence or --base)
+  2. in a throwaway `git worktree` (the user's tree is never touched), run the
+     project's verify command to establish a GREEN baseline
+  3. for each changed runtime file: restore that file to its base version, run
+     verify, expect RED, restore
+  4. report the files whose change can be fully reverted while verification
+     stays green — those changes are not covered by anything
+
+Honest scope (R-D-190): this proves the verification depends on the change. It
+does NOT prove the assertion inside the test is strong — a test that crashes
+with ImportError when the file is reverted still "bites" structurally. Those
+are reported as `weak` rather than silently counted as covered.
+
+Reverse-diff is chosen deliberately over AST/random mutation: it needs no
+knowledge of the language, cannot invent a state the code never had, and maps
+1:1 onto the unit a reviewer argues about ("this file's change").
+"""
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, SCRIPT_DIR)
+
+from commit import _runtime_files_by_extension  # noqa: E402  single source of truth
+from common import text_digest  # noqa: E402
+from workflow_state import configured_commands, ensure_workflow  # noqa: E402
+
+VERDICT_BITE = "PROBE_BITE"
+VERDICT_TOOTHLESS = "PROBE_TOOTHLESS"
+VERDICT_BLOCKED = "PROBE_BLOCKED"
+VERDICT_WEAK = "PROBE_WEAK"
+
+# A delta this large is not "this change" — it is history since some old
+# baseline. Measured on a real project: one spec's evidence `Commit:` was 15,966
+# files behind HEAD, and probing that would judge a state nobody remembers.
+_MAX_DELTA_FILES = 200
+
+# Failure modes that make a test red without its assertions ever running. Such a
+# revert does prove the code is *referenced*, but not that any behaviour is
+# checked — the exact gap that let the incident's fixtures stay green.
+_STRUCTURAL_FAILURE_RE = re.compile(
+    r"(ModuleNotFoundError|ImportError|SyntaxError|NameError|"
+    r"AttributeError: module|IndentationError|ImportError while loading)"
+)
+
+
+def _git(args: list[str], cwd: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=timeout
+    )
+
+
+def _git_root(project_root: str) -> str | None:
+    try:
+        proc = _git(["rev-parse", "--show-toplevel"], project_root)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def _base_from_evidence(project_root: str, spec_name: str) -> tuple[str, str]:
+    """Latest recorded `> Commit:` for the spec — that is the pre-work commit."""
+    evidence_dir = os.path.join(project_root, ".agents", "evidence", spec_name)
+    if not os.path.isdir(evidence_dir):
+        return "", "没有 evidence 目录"
+    best = ""
+    for name in sorted(os.listdir(evidence_dir)):
+        if not name.endswith(".md"):
+            continue
+        try:
+            with open(os.path.join(evidence_dir, name), encoding="utf-8", errors="replace") as fh:
+                text = fh.read(4000)
+        except OSError:
+            continue
+        match = re.search(r"^>\s*Commit:\s*([0-9a-f]{7,40})", text, re.MULTILINE)
+        if match:
+            best = match.group(1)
+    return best, "" if best else "evidence 里没有 Commit 行"
+
+
+def _changed_files(git_root: str, base: str) -> list[str]:
+    """Everything that differs from `base`, COMMITTED OR NOT.
+
+    The author normally fixes, reviews, then commits — so `base..HEAD` alone
+    would report "no changes" for the most common case and the probe would be
+    useless exactly when it is needed. Untracked files are included because a
+    new module is part of the change.
+    """
+    files: list[str] = []
+    proc = _git(["diff", "--name-only", base], git_root)
+    if proc.returncode == 0:
+        files.extend(line.strip() for line in proc.stdout.splitlines() if line.strip())
+    status = _git(["status", "--porcelain"], git_root)
+    if status.returncode == 0:
+        for line in status.stdout.splitlines():
+            if line.startswith("?? "):
+                files.append(line[3:].strip())
+    return list(dict.fromkeys(files))
+
+
+def _sync_worktree(worktree: str, project_root: str) -> list[str]:
+    """Copy uncommitted work into the throwaway worktree.
+
+    Without this the baseline would be HEAD (committed code) while the author's
+    claim is about the working tree — the probe would then judge a state nobody
+    is asking about.
+    """
+    touched: list[str] = []
+    status = _git(["status", "--porcelain"], project_root)
+    if status.returncode != 0:
+        return touched
+    for line in status.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = line[3:].strip()
+        if " -> " in path:  # rename: take the destination
+            path = path.split(" -> ", 1)[1].strip().strip('"')
+        path = path.strip('"')
+        if not path or path.startswith(".agents/"):
+            continue
+        src = os.path.join(project_root, path)
+        dst = os.path.join(worktree, path)
+        if os.path.isdir(src):
+            continue
+        if os.path.exists(src):
+            os.makedirs(os.path.dirname(dst) or worktree, exist_ok=True)
+            with open(src, "rb") as fh:
+                data = fh.read()
+            with open(dst, "wb") as fh:
+                fh.write(data)
+            touched.append(path)
+        elif os.path.exists(dst):
+            os.remove(dst)
+            touched.append(path)
+    return touched
+
+
+def _probe_targets(git_root: str, files: list[str]) -> list[str]:
+    """Runtime files only: tests prove themselves, docs prove nothing.
+
+    `.agents/` is excluded because reverting a spec or an evidence file mutates
+    the very artifact being judged.
+    """
+    candidates = [
+        f for f in files
+        if not f.startswith(".agents/") and not f.startswith(".")
+    ]
+    return _runtime_files_by_extension(candidates, project_root=git_root)
+
+
+def _verify_argv(project_root: str, run: list[str] | None) -> tuple[list[str], str]:
+    if run:
+        return run, "命令行覆盖"
+    workflow, _ = ensure_workflow(project_root)
+    for phase in ("verify", "test"):
+        commands = configured_commands(workflow, phase)
+        if commands:
+            return commands[0], f"workflow.json [commands.{phase}]"
+    return [], "workflow.json 里没有 verify / test 命令"
+
+
+def _run_verify(argv: list[str], cwd: str, timeout: int) -> tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            argv, cwd=cwd, capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired:
+        return 124, f"(超时 {timeout}s)"
+    except OSError as exc:
+        return 127, f"(无法执行: {exc})"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _exists_at(git_root: str, rev: str, path: str) -> bool:
+    return _git(["cat-file", "-e", f"{rev}:{path}"], git_root).returncode == 0
+
+
+def _revert_file(worktree: str, base: str, path: str) -> None:
+    if _exists_at(worktree, base, path):
+        _git(["checkout", base, "--", path], worktree)
+    else:
+        # Added by this change: reverting means removing it.
+        target = os.path.join(worktree, path)
+        if os.path.exists(target):
+            os.remove(target)
+
+
+def _snapshot(worktree: str, paths: list[str]) -> dict[str, bytes | None]:
+    """Remember the CURRENT content of each target (none if absent).
+
+    `git checkout HEAD -- <path>` is wrong once uncommitted work has been synced
+    into the worktree: it would restore the committed version, silently changing
+    the baseline for every file probed after the first.
+    """
+    snap: dict[str, bytes | None] = {}
+    for path in paths:
+        target = os.path.join(worktree, path)
+        if os.path.exists(target):
+            with open(target, "rb") as fh:
+                snap[path] = fh.read()
+        else:
+            snap[path] = None
+    return snap
+
+
+def _restore_file(worktree: str, path: str, snap: dict[str, bytes | None]) -> None:
+    target = os.path.join(worktree, path)
+    data = snap.get(path)
+    if data is None:
+        if os.path.exists(target):
+            os.remove(target)
+        return
+    os.makedirs(os.path.dirname(target) or worktree, exist_ok=True)
+    with open(target, "wb") as fh:
+        fh.write(data)
+
+
+def _classify(exit_code: int, output: str) -> tuple[str, str]:
+    """('bite' | 'weak' | 'toothless', note)"""
+    if exit_code == 0:
+        return "toothless", "回滚后 verify 仍然通过"
+    match = _STRUCTURAL_FAILURE_RE.search(output)
+    if match:
+        return "weak", f"失败于 {match.group(1)}（结构性失败，断言未执行）"
+    return "bite", "回滚后 verify 失败"
+
+
+def _add_worktree(git_root: str, rev: str) -> str | None:
+    tmp = tempfile.mkdtemp(prefix="vibe-probe-")
+    proc = _git(["worktree", "add", "--detach", tmp, rev], git_root, timeout=300)
+    if proc.returncode != 0:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None
+    return tmp
+
+
+def _remove_worktree(git_root: str, path: str) -> None:
+    _git(["worktree", "remove", "--force", path], git_root, timeout=300)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+PLACEHOLDER = "(等待作者粘贴 probe 结论)"
+
+
+_MARKER_RE = re.compile(
+    r"<!--\s*vibe:probe: verdict=(\w+);.*?base=([0-9a-f]{7,40});\s*diff=([0-9a-f]{12})"
+)
+
+
+def _probed_diff_digest(git_root: str, base: str) -> str:
+    proc = _git(["diff", base, "--"], git_root, timeout=60)
+    return text_digest(proc.stdout or "")[:12] if proc.returncode == 0 else ""
+
+
+def stale_probe_reason(project_root: str, review_text: str) -> str:
+    """'' when the recorded verdict still describes the current code.
+
+    A `verdict=PROBE_BITE` with nothing binding it to a code state is a claim,
+    not evidence — the author can probe, then change the code, and the material
+    keeps asserting coverage it never had. Binding to (base, diff digest) makes
+    the claim checkable at the moment a reviewer seals it.
+    """
+    match = _MARKER_RE.search(review_text or "")
+    if not match:
+        return ""
+    base, recorded = match.group(2), match.group(3)
+    git_root = _git_root(project_root) or project_root
+    current = _probed_diff_digest(git_root, base)
+    if not current:
+        return f"探针记录的基线 {base[:8]} 已不可解析，无法复核"
+    if current != recorded:
+        return (
+            f"探针结论对应的是旧代码（记录 diff={recorded}，当前 diff={current}）——"
+            "代码在探针之后又改过，结论不能沿用"
+        )
+    return ""
+
+
+def _record_into_material(project_root: str, spec_name: str, payload: str) -> str:
+    """Write the verdict into the pending review material.
+
+    Pasting by hand is the same failure this probe is meant to catch: the author
+    says "probe says bite" and the artifact never changes (8 of 13 rounds in the
+    incident were exactly that). So the write is mechanical.
+    """
+    reviews = os.path.join(project_root, ".agents", "reviews")
+    if not os.path.isdir(reviews):
+        return ""
+    target = ""
+    for name in sorted(os.listdir(reviews)):
+        if not name.startswith("review-") or not name.endswith(".md"):
+            continue
+        path = os.path.join(reviews, name)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if f"规格: {spec_name}" in text[:4000] and "结论: pending" in text:
+            target = path
+    if not target:
+        return ""
+    with open(target, encoding="utf-8") as fh:
+        text = fh.read()
+    block = f"```text\n{payload}\n```"
+    if PLACEHOLDER in text:
+        text = text.replace(f"```text\n{PLACEHOLDER}\n```", block, 1)
+    else:
+        text = text.rstrip("\n") + "\n\n" + block + "\n"
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return target
+
+
+def probe(
+    project_root: str,
+    spec_name: str,
+    base: str = "",
+    run: list[str] | None = None,
+    mode: str = "files",
+    max_files: int = 8,
+    timeout: int = 600,
+    as_json: bool = False,
+    record: bool = False,
+) -> int:
+    git_root = _git_root(project_root)
+    if not git_root:
+        print("❌ 不是 git 仓库，无法建立基线版本。")
+        return 4
+
+    note = ""
+    if not base:
+        base, note = _base_from_evidence(project_root, spec_name)
+    if not base:
+        print(f"❌ 无法确定基线提交（{note or '未提供 --base'}）。")
+        print("   用 --base <sha> 指定「改动开始前」的提交；探针要靠它回滚实现。")
+        return 4
+    if _git(["cat-file", "-e", f"{base}^{{commit}}"], git_root).returncode != 0:
+        print(f"❌ 基线 {base} 不是有效提交。")
+        return 4
+    # Resolve to a sha: the marker must be resolvable later by the staleness
+    # check, and `11f8b749f~1` satisfies git but not the marker's sha field.
+    resolved = _git(["rev-parse", base], git_root).stdout.strip()
+    base = resolved or base
+
+    dirty = bool(_git(["status", "--porcelain"], git_root).stdout.strip())
+    files = _changed_files(git_root, base)
+    if not files:
+        print(f"❌ {base} 之后没有任何改动，没有可回滚的东西。")
+        return 4
+    if len(files) > _MAX_DELTA_FILES:
+        print(f"❌ 基线太旧：{base[:8]} 与当前状态差 {len(files)} 个文件。")
+        print("   这不是「本次改动」，回滚它等于回滚一段历史，判出来的结论没有意义。")
+        print("   用 --base <本次改动前的提交> 指定真正的起点。")
+        return 4
+    targets = _probe_targets(git_root, files)
+    if not targets:
+        print(f"ℹ️  {base}..HEAD 改了 {len(files)} 个文件，但没有可执行的运行时文件。")
+        print("   纯文档/配置改动没有实现可回滚 —— 这类改动不需要变异探针。")
+        return 4
+    if len(targets) > max_files and mode == "files":
+        print(f"ℹ️  运行时文件 {len(targets)} 个，只探前 {max_files} 个（--max-files 调整）。")
+        targets = targets[:max_files]
+
+    argv, source = _verify_argv(project_root, run)
+    if not argv:
+        print(f"❌ 没有可用的 verify 命令（{source}）。")
+        return 4
+
+    print(f"🔬 变异探针：{spec_name}  ({base[:8]}..当前)")
+    print(f"   verify: {' '.join(argv)}  ← {source}")
+    runs = 1 if mode == "all" else len(targets)
+    print(f"   将运行 {runs + 1} 次 verify（1 次基线 + {runs} 次变异）；单次超时 {timeout}s")
+    if dirty:
+        print("   包含未提交改动（已同步进临时 worktree，判定的是当前工作区状态）。")
+    print()
+
+    worktree = _add_worktree(git_root, "HEAD")
+    if not worktree:
+        print("❌ 无法创建临时 worktree（git worktree add 失败）。")
+        return 4
+    try:
+        _sync_worktree(worktree, project_root)
+        snapshot = _snapshot(worktree, targets)
+        base_code, base_out = _run_verify(argv, worktree, timeout)
+        if base_code != 0:
+            print(f"❌ 基线不绿（exit {base_code}）—— 改动本身就没通过 verify，探针无意义。")
+            print("   先让 verify 在 HEAD 上通过，再来问「回滚它会不会红」。")
+            for line in base_out.strip().splitlines()[-6:]:
+                print(f"     {line[:160]}")
+            return 4
+        print("   基线: verify 通过 ✓")
+
+        results: list[dict] = []
+        if mode == "all":
+            for path in targets:
+                _revert_file(worktree, base, path)
+            code, out = _run_verify(argv, worktree, timeout)
+            verdict, why = _classify(code, out)
+            for path in targets:
+                results.append({"file": path, "verdict": verdict, "note": why, "exit": code})
+            for path in targets:
+                _restore_file(worktree, path, snapshot)
+        else:
+            for index, path in enumerate(targets, 1):
+                _revert_file(worktree, base, path)
+                code, out = _run_verify(argv, worktree, timeout)
+                verdict, why = _classify(code, out)
+                results.append({"file": path, "verdict": verdict, "note": why, "exit": code})
+                _restore_file(worktree, path, snapshot)
+                icon = {"bite": "✓", "weak": "⚠️", "toothless": "✗"}[verdict]
+                print(f"   [{index}/{len(targets)}] {path:38s} {icon} {why}")
+    finally:
+        _remove_worktree(git_root, worktree)
+
+    probed_digest = _probed_diff_digest(git_root, base)
+    toothless = [r for r in results if r["verdict"] == "toothless"]
+    weak = [r for r in results if r["verdict"] == "weak"]
+    bitten = [r for r in results if r["verdict"] == "bite"]
+    if toothless:
+        verdict = VERDICT_TOOTHLESS
+    elif weak and not bitten:
+        # Everything "failed", but only structurally: no assertion ever ran.
+        # Calling that PROBE_BITE would overstate what was proved.
+        verdict = VERDICT_WEAK
+    else:
+        verdict = VERDICT_BITE
+
+    print()
+    if toothless:
+        print(f"结论: {len(toothless)} 个文件的改动回滚后判据仍然全绿 —— 这些改动没有被任何验证覆盖。")
+        print("      同一批改动不可能既「改了行为」又「verify 全过」；两者之一是假的。")
+    elif weak:
+        print(f"结论: 全部咬住，但 {len(weak)} 个是结构性失败（导入/语法），断言并未执行。")
+        print("      这证明代码被引用，不证明行为被检查 —— 值得看一眼断言本身。")
+    else:
+        print(f"结论: {len(bitten)} 个文件的改动都能让 verify 变红 —— 判据有牙。")
+    print(
+        "<!-- vibe:probe: "
+        + f"verdict={verdict}; base={base[:12]}; diff={probed_digest}; "
+        + f"toothless={','.join(r['file'] for r in toothless) or '-'}; "
+        + f"weak={','.join(r['file'] for r in weak) or '-'}; "
+        + f"bite={','.join(r['file'] for r in bitten) or '-'} -->"
+    )
+
+    if record:
+        payload = (
+            f"$ vibe probe {spec_name} --base {base[:8]}\n"
+            f"verdict={verdict}\n"
+            + "\n".join(f"{r['file']}: {r['verdict']} ({r['note']})" for r in results)
+            + f"\n\n<!-- vibe:probe: verdict={verdict}; base={base[:12]}; diff={probed_digest}; "
+            f"toothless={','.join(r['file'] for r in toothless) or '-'}; "
+            f"weak={','.join(r['file'] for r in weak) or '-'}; "
+            f"bite={','.join(r['file'] for r in bitten) or '-'} -->"
+        )
+        written = _record_into_material(project_root, spec_name, payload)
+        if written:
+            print(f"\n📝 结论已写入评审材料: {os.path.basename(written)}")
+        else:
+            print("\n⚠️  没有找到待决的评审材料（结论: pending），未写入。")
+
+    if as_json:
+        print(json.dumps(
+            {
+                "spec": spec_name,
+                "base": base,
+                "verify": argv,
+                "verdict": verdict,
+                "results": results,
+            },
+            ensure_ascii=False,
+            indent=2,
+        ))
+    return 2 if toothless else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="vibe probe",
+        description="变异探针：回滚改动，验证判据会不会变红（B 类「判据无牙」的机械检查）",
+    )
+    parser.add_argument("project_root")
+    parser.add_argument("spec_name")
+    parser.add_argument("--base", default="", help="改动开始前的提交（默认取 evidence 的 Commit）")
+    parser.add_argument("--run", default="", help="覆盖 verify 命令（单个命令行字符串）")
+    parser.add_argument("--mode", choices=("files", "all"), default="files",
+                        help="files: 逐文件回滚（默认）；all: 一次全回滚，只跑一遍")
+    parser.add_argument("--max-files", type=int, default=8)
+    parser.add_argument("--timeout", type=int, default=600, help="单次 verify 超时秒数")
+    parser.add_argument("--record", action="store_true",
+                        help="把结论写进该 spec 待决的评审材料（替换占位块）")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    import shlex
+
+    run = shlex.split(args.run) if args.run else None
+    return probe(
+        args.project_root,
+        args.spec_name,
+        base=args.base,
+        run=run,
+        mode=args.mode,
+        max_files=args.max_files,
+        timeout=args.timeout,
+        as_json=args.json,
+        record=args.record,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -695,6 +695,22 @@ def main() -> None:
                         help="单条命令超时秒数 (默认 600)")
     replay.add_argument("--json", action="store_true", help="输出机器可读 JSON")
 
+    probe = sub.add_parser(
+        "probe",
+        help="变异探针：回滚改动，验证判据会不会变红 (B 类「判据无牙」)")
+    probe.add_argument("project_root")
+    probe.add_argument("spec_name")
+    probe.add_argument("--base", default="",
+                       help="改动开始前的提交（默认取 evidence 里的 Commit）")
+    probe.add_argument("--run", default="", help="覆盖 verify 命令（单个命令行字符串）")
+    probe.add_argument("--mode", choices=("files", "all"), default="files",
+                       help="files: 逐文件回滚（默认）；all: 一次全回滚")
+    probe.add_argument("--max-files", type=int, default=8)
+    probe.add_argument("--timeout", type=int, default=600, help="单次 verify 超时秒数")
+    probe.add_argument("--record", action="store_true",
+                       help="把结论写进该 spec 待决的评审材料")
+    probe.add_argument("--json", action="store_true")
+
     decision = sub.add_parser("review-decision")
     decision.add_argument("project_root")
     decision.add_argument("spec_name")
@@ -1238,6 +1254,22 @@ def main() -> None:
 
     elif args.operation == "security-scan":
         raise SystemExit(security_scan.main(root, fix=args.fix))
+
+    elif args.operation == "probe":
+        import mutation_probe as _probe
+        rc = _probe.main([
+            args.project_root,
+            args.spec_name,
+            "--base", args.base,
+            "--mode", args.mode,
+            "--max-files", str(args.max_files),
+            "--timeout", str(args.timeout),
+            *(["--run", args.run] if args.run else []),
+            *(["--record"] if args.record else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
 
     elif args.operation == "evidence-replay":
         import evidence_replay as _replay

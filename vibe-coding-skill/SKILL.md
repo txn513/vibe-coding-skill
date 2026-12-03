@@ -657,6 +657,21 @@ project).
     project-specific. A `passed` evidence whose commands now fail is drift:
     the proof no longer holds. Sibling subcommand (not `vibe evidence
     --replay`) because the evidence recorder has four required positionals.
+    46b-2. **A criterion that cannot go red proves nothing (B 类)**: `vibe
+    probe <project> <spec> [--base <sha>]` reverts each changed runtime file in
+    a throwaway `git worktree` (the working tree is never touched, uncommitted
+    work included via a content sync), runs the project's verify command, and
+    expects RED. Green after a revert = that change is covered by nothing —
+    the fixture-that-always-passes shape. Verdicts: PROBE_BITE (rc 0) /
+    PROBE_TOOTHLESS (rc 2) / PROBE_WEAK (all failures structural: ImportError,
+    SyntaxError — code is referenced, behaviour is not asserted) / rc 4 when it
+    refuses to judge (red baseline, no runtime delta, or a baseline so old that
+    "reverting" means reverting months of work). `--record` writes the verdict
+    into the pending review material; `record_review` re-checks that verdict
+    against the current diff before accepting `approved`, so a probe cannot be
+    run once and silently outlive the code it measured. The review material
+    itself asks for the verdict and makes "回滚后 verify 是否仍绿" the first
+    blocking item when it is missing.
     46c. **Digest cascade kills the re-record ceremony (C3)**: `vibe
     digest-cascade <root> <spec>` refreshes stale `规格摘要:` values in
     downstream plan/evidence/review to the current spec digest, appending
