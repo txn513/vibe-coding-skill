@@ -6,10 +6,13 @@ H4: the rule corpus grows monotonically and agents are told to re-read
 it every turn — but only a fraction is machine-enforced. This tool
 classifies `.agents/rules/*.md` files into:
 
-  gate-bindable  — the skill's scripts reference one of the rule IDs in
-                   the file, or the file carries an `ENFORCE:` hook
-                   marker, or the file ships with the skill itself
-                   (templates/rules/). These stay front-and-centre.
+  gate-bindable  — the skill's scripts OR the project's own scripts
+                   reference one of the rule IDs in the file, or the file
+                   carries an `ENFORCE:` hook marker, or the file ships with
+                   the skill itself (templates/rules/). These stay
+                   front-and-centre. (2026-12-03: project scripts were missing;
+                   a rule enforced by the project's own check_*.py was being
+                   demoted to references/.)
   experience hint — nothing references it mechanically. These move to
                    `.agents/rules/references/` (on --apply) with an
                    INDEX.md, retrievable on demand instead of paid for
@@ -42,8 +45,18 @@ _ENFORCE_RE = re.compile(r"ENFORCE:\s*id=")
 _REFERENCES_DIR = "references"
 
 
-def _script_rule_ids() -> set[str]:
-    """All rule IDs referenced anywhere in the skill's scripts."""
+def _script_rule_ids(project_root: str | None = None) -> set[str]:
+    """Rule IDs referenced by executable code: the skill's scripts AND the
+    project's own scripts.
+
+    2026-12-03: project scripts were not scanned, so a project rule enforced by
+    the project's own gate (`check_*.py`, `*.sh`) looked unreferenced and was
+    offered for demotion to rules/references/. Measured on one project: 3 of 12
+    "experience hint" files were cited by project scripts — including
+    `workflow-enforcement.md`, the file holding the "no spec, no code" rule.
+    Scanning 233 scripts costs ~96 ms and only ever keeps MORE files in the hot
+    set (over-keep is the safe direction; a wrong move is not).
+    """
     ids: set[str] = set()
     for py in SCRIPT_DIR.glob("*.py"):
         try:
@@ -51,6 +64,18 @@ def _script_rule_ids() -> set[str]:
         except OSError:
             continue
         ids.update(_ID_RE.findall(text))
+    if project_root:
+        scripts_dir = Path(project_root) / "scripts"
+        if scripts_dir.is_dir():
+            for pattern in ("**/*.py", "**/*.sh"):
+                for src in scripts_dir.glob(pattern):
+                    if not src.is_file():
+                        continue
+                    try:
+                        text = src.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        continue
+                    ids.update(_ID_RE.findall(text))
     return ids
 
 
@@ -61,7 +86,7 @@ def inventory(project_root: str) -> dict:
     if not rules_dir.is_dir():
         raise FileNotFoundError(f"规则目录不存在: {rules_dir}")
 
-    script_ids = _script_rule_ids()
+    script_ids = _script_rule_ids(project_root)
     skill_files = {p.name for p in SKILL_RULES.glob("*.md")} if SKILL_RULES.is_dir() else set()
 
     keep, hints, mixed = [], [], []
@@ -157,7 +182,10 @@ def main(argv: list[str] | None = None) -> int:
             f"📚 规则分诊: 保留 {len(inv['keep'])} / 混合 {len(inv['mixed'])} / "
             f"经验提示 {len(inv['hints'])} 个文件"
         )
-        print(f"   规则 ID: 发现 {inv['ids_found']} 个，skill 脚本引用 {inv['ids_referenced']} 个")
+        print(
+            f"   规则 ID: 发现 {inv['ids_found']} 个，"
+            f"脚本引用 {inv['ids_referenced']} 个（skill + 项目 scripts/）"
+        )
         for e in inv["keep"]:
             print(f"   ✅ {e['file']} ({e['reason']})")
         for e in inv["mixed"]:
