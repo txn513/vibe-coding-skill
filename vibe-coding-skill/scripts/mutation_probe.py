@@ -175,14 +175,32 @@ def _probe_targets(git_root: str, files: list[str]) -> list[str]:
     return _runtime_files_by_extension(candidates, project_root=git_root)
 
 
-def _verify_argv(project_root: str, run: list[str] | None) -> tuple[list[str], str]:
+# A verify command that is nothing but an interpreter reads stdin, exits 0 and
+# proves nothing. Observed in rehearsal: a mis-shaped `["python3", "-m", ...]`
+# (four separate commands) resolved to the bare `["python3"]`, the probe called
+# the baseline green, called the mutation green, and reported PROBE_TOOTHLESS
+# with full confidence. A wrong answer stated confidently is worse than no
+# answer, so this is a refusal, not a warning.
+_BARE_INTERPRETERS = {"python", "python3", "node", "sh", "bash", "zsh", "ruby", "perl"}
+
+
+def _looks_bare_interpreter(argv: list[str]) -> bool:
+    return len(argv) == 1 and os.path.basename(argv[0]) in _BARE_INTERPRETERS
+
+
+def _verify_commands(project_root: str, run: list[str] | None) -> tuple[list[list[str]], str]:
+    """ALL configured verify commands, not just the first.
+
+    `commands.verify` is a list of commands; a project is green only when every
+    one passes, so probing one of them proves less than the project claims.
+    """
     if run:
-        return run, "命令行覆盖"
+        return [run], "命令行覆盖"
     workflow, _ = ensure_workflow(project_root)
     for phase in ("verify", "test"):
         commands = configured_commands(workflow, phase)
         if commands:
-            return commands[0], f"workflow.json [commands.{phase}]"
+            return commands, f"workflow.json [commands.{phase}]"
     return [], "workflow.json 里没有 verify / test 命令"
 
 
@@ -196,6 +214,15 @@ def _run_verify(argv: list[str], cwd: str, timeout: int) -> tuple[int, str]:
     except OSError as exc:
         return 127, f"(无法执行: {exc})"
     return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+def _run_all(commands: list[list[str]], cwd: str, timeout: int) -> tuple[int, str]:
+    """Red if ANY command fails; stop at the first failure to save the run."""
+    for argv in commands:
+        code, out = _run_verify(argv, cwd, timeout)
+        if code != 0:
+            return code, out
+    return 0, ""
 
 
 def _exists_at(git_root: str, rev: str, path: str) -> bool:
@@ -389,15 +416,26 @@ def probe(
         print(f"ℹ️  运行时文件 {len(targets)} 个，只探前 {max_files} 个（--max-files 调整）。")
         targets = targets[:max_files]
 
-    argv, source = _verify_argv(project_root, run)
-    if not argv:
+    commands, source = _verify_commands(project_root, run)
+    if not commands:
         print(f"❌ 没有可用的 verify 命令（{source}）。")
+        return 4
+    bare = [c for c in commands if _looks_bare_interpreter(c)]
+    if bare:
+        print(f"❌ verify 命令被解析成了裸解释器：`{' '.join(bare[0])}`")
+        print("   它只会读 stdin 然后 exit 0 —— 拿它当判据，任何结论都是假的。")
+        print("   检查 workflow.json：一条命令要写成 `[\"python3\", \"-m\", \"pytest\"]` 这样的 argv 列表，")
+        print("   多条命令则是 `[[...], [...]]`；`[\"python3\", \"-m\", ...]` 会被当成 4 条独立命令。")
         return 4
 
     print(f"🔬 变异探针：{spec_name}  ({base[:8]}..当前)")
-    print(f"   verify: {' '.join(argv)}  ← {source}")
+    for argv in commands:
+        print(f"   verify: {' '.join(argv)}  ← {source}")
     runs = 1 if mode == "all" else len(targets)
-    print(f"   将运行 {runs + 1} 次 verify（1 次基线 + {runs} 次变异）；单次超时 {timeout}s")
+    print(
+        f"   将运行 {runs + 1} 组 verify（1 组基线 + {runs} 组变异；"
+        f"每组 {len(commands)} 条命令）；单次超时 {timeout}s"
+    )
     if dirty:
         print("   包含未提交改动（已同步进临时 worktree，判定的是当前工作区状态）。")
     print()
@@ -409,20 +447,21 @@ def probe(
     try:
         _sync_worktree(worktree, project_root)
         snapshot = _snapshot(worktree, targets)
-        base_code, base_out = _run_verify(argv, worktree, timeout)
-        if base_code != 0:
-            print(f"❌ 基线不绿（exit {base_code}）—— 改动本身就没通过 verify，探针无意义。")
-            print("   先让 verify 在 HEAD 上通过，再来问「回滚它会不会红」。")
-            for line in base_out.strip().splitlines()[-6:]:
-                print(f"     {line[:160]}")
-            return 4
-        print("   基线: verify 通过 ✓")
+        for index, argv in enumerate(commands, 1):
+            base_code, base_out = _run_verify(argv, worktree, timeout)
+            if base_code != 0:
+                print(f"❌ 基线不绿（第 {index} 条命令 exit {base_code}）—— 改动本身就没通过 verify，探针无意义。")
+                print("   先让 verify 在 HEAD 上通过，再来问「回滚它会不会红」。")
+                for line in base_out.strip().splitlines()[-6:]:
+                    print(f"     {line[:160]}")
+                return 4
+        print(f"   基线: {len(commands)} 条 verify 命令全部通过 ✓")
 
         results: list[dict] = []
         if mode == "all":
             for path in targets:
                 _revert_file(worktree, base, path)
-            code, out = _run_verify(argv, worktree, timeout)
+            code, out = _run_all(commands, worktree, timeout)
             verdict, why = _classify(code, out)
             for path in targets:
                 results.append({"file": path, "verdict": verdict, "note": why, "exit": code})
@@ -431,7 +470,7 @@ def probe(
         else:
             for index, path in enumerate(targets, 1):
                 _revert_file(worktree, base, path)
-                code, out = _run_verify(argv, worktree, timeout)
+                code, out = _run_all(commands, worktree, timeout)
                 verdict, why = _classify(code, out)
                 results.append({"file": path, "verdict": verdict, "note": why, "exit": code})
                 _restore_file(worktree, path, snapshot)

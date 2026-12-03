@@ -11,6 +11,7 @@ criteria that are toothless.
 """
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -328,3 +329,54 @@ class GuardTests(_Repo):
         marker = [l for l in buf.getvalue().splitlines() if "vibe:probe:" in l][0]
         base_field = marker.split("base=")[1].split(";")[0]
         self.assertRegex(base_field, r"^[0-9a-f]{12}$")
+
+
+class VerifyCommandShapeTests(_Repo):
+    """The probe must run what the project actually claims as verify.
+
+    Found in an end-to-end rehearsal: `verify` written as a flat argv list
+    (`["python3", "-m", "pytest"]`) is FOUR separate commands, so `commands[0]`
+    was the bare `["python3"]` — it read stdin, exited 0, and the probe reported
+    PROBE_TOOTHLESS with full confidence. Confidently wrong is worse than silent.
+    """
+
+    def _config(self, verify):
+        path = Path(self.root) / ".agents" / "workflow.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.setdefault("commands", {})["verify"] = verify
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    def _probe_config(self) -> tuple[int, str]:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = mutation_probe.probe(
+                self.root, "feat-x", base=self.base, timeout=120
+            )
+        return rc, buf.getvalue()
+
+    def test_every_configured_command_runs_not_just_the_first(self):
+        self._commit_fix()
+        self._config([
+            [sys.executable, "-c", "pass"],
+            [sys.executable, "-c", "import mod; assert mod.add(2, 3) == 5"],
+        ])
+        rc, out = self._probe_config()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("2 条 verify 命令全部通过", out)
+        self.assertIn("verdict=PROBE_BITE", out)
+
+    def test_red_baseline_in_any_command_refuses(self):
+        self._commit_fix()
+        self._config([[sys.executable, "-c", "pass"], [sys.executable, "-c", "raise SystemExit(3)"]])
+        rc, out = self._probe_config()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("第 2 条命令 exit 3", out)
+
+    def test_bare_interpreter_config_is_refused(self):
+        """REVERSE PROBE: without the guard this returns PROBE_TOOTHLESS."""
+        self._commit_fix()
+        self._config([sys.executable])
+        rc, out = self._probe_config()
+        self.assertEqual(rc, 4, out)
+        self.assertIn("裸解释器", out)
+        self.assertIn("任何结论都是假的", out)
