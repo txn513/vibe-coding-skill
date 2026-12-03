@@ -301,6 +301,48 @@ def generate_review(
     else:
         probe_section = ""
 
+    # 2026-12-04: D-class (16% of one incident) was "a wrong approach patched
+    # three times, then deleted". The reviewer cannot see it in a diff and the
+    # builder cannot see it from inside the patch; the one mechanical trace is
+    # rework — lines added earlier in this spec and deleted later.
+    churn_section = ""
+    try:
+        import churn_scan
+
+        _churn = churn_scan.scan(project_root, spec_name or "")
+    except Exception:  # noqa: BLE001 - never break review generation over this
+        _churn = {"verdict": "CHURN_UNKNOWN"}
+    # Literal, not the module attribute: the import above may have failed.
+    if _churn.get("verdict") == "CHURN_HIGH":
+        top_files = sorted(
+            ((k, v) for k, v in (_churn.get("per_file") or {}).items() if v),
+            key=lambda kv: -kv[1],
+        )[:3]
+        churn_section = (
+            "## 返工信号（是不是在给错的做法打补丁）\n\n"
+            f"自 `{_churn['base'][:8]}` 以来，运行时文件新增 {_churn['added']} 行，"
+            f"其中 **{_churn['rework']} 行是「本 spec 内先加后删」**"
+            f"（占 {_churn['ratio'] * 100:.0f}%）。\n"
+            + ("".join(f"· `{path}` 返工 {count} 行\n" for path, count in top_files))
+            + (
+                f"\n单次删除最多的提交：`{_churn['commits'][0]['sha']}` "
+                f"一次删掉自己先前写的 {_churn['commits'][0]['rework']} 行"
+                f"（{_churn['commits'][0]['subject'][:60]}）。\n"
+                if _churn.get("commits")
+                else ""
+            )
+            + (
+                "".join(
+                    f"· 补丁链：`{path}` 本 spec 内被修了 {len(commits)} 次\n"
+                    for path, commits in list(_churn.get("patch_chain", {}).items())[:3]
+                )
+            )
+            + "\n若**本轮**又要加第 N+1 条规则 / 特例才能让判定成立，先停："
+            "规则越来越多，通常说明输入不足以判定意图。\n"
+            "那种情况下正确动作是改判据边界（例如三分法 + 无法判定就报红），"
+            "而不是继续加规则——实测这类「推倒重来」的决定晚一轮就多花 2~4 轮。\n\n"
+        )
+
     gen_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     content = f"""# Code Review — {now}
 
@@ -320,7 +362,7 @@ def generate_review(
 
 {spec_content if spec_content else '(未指定规格文件)'}
 
-{delta_section}{probe_section}## 变更内容 (git diff，全量参考)
+{delta_section}{probe_section}{churn_section}## 变更内容 (git diff，全量参考)
 
 ```diff
 {diff if diff else '(无变更)'}
@@ -364,6 +406,12 @@ def generate_review(
     atomic_write(review_file, content)
 
     print(f"✅ 审查上下文已生成: {review_file}")
+    if _churn.get("verdict") == "CHURN_HIGH":
+        print(
+            f"♻️  本 spec 已有 {_churn['rework']} 行返工"
+            f"（占新增 {_churn['ratio'] * 100:.0f}%）：若这轮又要加规则才能判定，"
+            "先考虑改做法而不是继续打补丁。"
+        )
     if _runtime_files_in_diff(diff):
         print("🔬 送审前建议先跑变异探针（回滚改动，看 verify 会不会红）：")
         vibepy = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vibe.py")

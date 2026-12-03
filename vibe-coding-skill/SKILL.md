@@ -672,6 +672,20 @@ project).
     run once and silently outlive the code it measured. The review material
     itself asks for the verdict and makes "回滚后 verify 是否仍绿" the first
     blocking item when it is missing.
+    46b-3. **Rework is the only mechanical trace of a wrong approach (D 类)**:
+    `vibe churn <project> <spec> [--base]` walks `git log -U0 -p --reverse` over
+    runtime files and counts lines that were added INSIDE this spec and deleted
+    later. CHURN_HIGH (rc 2) when rework ≥20 lines and ≥30% of additions, or when
+    a single commit deletes ≥40 lines it had written earlier, or when one file
+    is repaired by ≥3 fix-ish commits inside the same spec (the "add one more
+    rule" shape, which leaves rework at 0 — measured: "为修 r1/r2 的『猜哪行算
+    接线』不断加规则"). 16% of one
+    measured incident was exactly that — a wrong approach patched three times,
+    then deleted — and choosing "change the approach" one round earlier would
+    have saved 2-4 rounds. The number is not a grade: legitimate refactors
+    delete their own scaffolding. It exists to be attached to the decision
+    question (「这轮是不是在给错的做法打补丁？」) in the review material, where
+    the answer is still cheap.
     46c. **Digest cascade kills the re-record ceremony (C3)**: `vibe
     digest-cascade <root> <spec>` refreshes stale `规格摘要:` values in
     downstream plan/evidence/review to the current spec digest, appending

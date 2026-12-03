@@ -695,6 +695,14 @@ def main() -> None:
                         help="单条命令超时秒数 (默认 600)")
     replay.add_argument("--json", action="store_true", help="输出机器可读 JSON")
 
+    churn = sub.add_parser(
+        "churn",
+        help="返工扫描：本 spec 有多少行是「写完又删掉」的 (D 类「做法本身错」的信号)")
+    churn.add_argument("project_root")
+    churn.add_argument("spec_name")
+    churn.add_argument("--base", default="", help="改动起点（默认取 evidence 的 Commit）")
+    churn.add_argument("--json", action="store_true")
+
     probe = sub.add_parser(
         "probe",
         help="变异探针：回滚改动，验证判据会不会变红 (B 类「判据无牙」)")
@@ -1254,6 +1262,17 @@ def main() -> None:
 
     elif args.operation == "security-scan":
         raise SystemExit(security_scan.main(root, fix=args.fix))
+
+    elif args.operation == "churn":
+        import churn_scan as _churn
+        rc = _churn.main([
+            args.project_root,
+            args.spec_name,
+            *(["--base", args.base] if args.base else []),
+            *(["--json"] if args.json else []),
+        ])
+        if rc:
+            raise SystemExit(rc)
 
     elif args.operation == "probe":
         import mutation_probe as _probe
