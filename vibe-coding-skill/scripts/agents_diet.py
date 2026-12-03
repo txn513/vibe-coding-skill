@@ -114,9 +114,21 @@ def scan(project_root: str) -> dict:
     customized: list[dict] = []
     kept: list[str] = []
 
+    # 2026-12-03: never diet a skill-managed section. Today the iron-law block is
+    # safe only because its heading happens to be absent from MOVED_HEADINGS —
+    # accidental, not designed. If it were added there (or its prose copied into
+    # the governance reference), diet would delete it, `doctor` would report the
+    # block missing, and `upgrade-agents` would put it back: a churn loop with no
+    # owner. The marker is the contract; check it, don't infer it from headings.
+    managed_idx = {i for i, line in enumerate(lines) if "vibe:managed:" in line}
+
     for heading, start, end in spans:
         body = [line for line in lines[start + 1 : end]]
         size = sum(len(line) for line in body)
+        # range start-1: the start marker sits on the line before the heading.
+        if any(i in managed_idx for i in range(max(start - 1, 0), end)):
+            kept.append(heading)
+            continue
         if heading not in MOVED_HEADINGS:
             kept.append(heading)
             continue
