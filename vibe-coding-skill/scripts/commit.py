@@ -1254,6 +1254,55 @@ _RULE53E_DEFAULTS = [
 ]
 
 
+_AC_TOKEN_RE = re.compile(r"\bAC\s?\d+")
+_AC_CHECKBOX_RE = re.compile(r"^\s*-\s*\[[ xX]\]\s*\S")
+_SPEC_PATH_RE = re.compile(r"^\.agents/specs/([^/]+)\.md$")
+
+
+def _specs_with_ac_changes(full_diff: str) -> list[str]:
+    r"""Spec names whose diff touches an acceptance criterion.
+
+    2026-12-04: measured on 233 spec-touching commits — 139 (59%) changed only
+    prose/formatting, yet every one invalidated the evidence and review digests
+    (both hash the whole spec). So this must fire on AC lines ONLY: warning on
+    every spec edit would send 59% of them through a pointless re-verify.
+
+    Detection strips the diff marker before matching: a REMOVED checkbox line
+    arrives as `-- [ ] …` (the file's own `-` plus the diff's `-`), which a
+    naive `^[+-]\s*-` pattern misses.
+    """
+    names: set[str] = set()
+    current: str | None = None
+    for line in full_diff.splitlines():
+        if line.startswith("diff --git "):
+            header = line.split(" a/", 1)[-1].split(" b/", 1)[0]
+            match = _SPEC_PATH_RE.match(header)
+            current = match.group(1) if match else None
+            continue
+        if not current or not line or line[0] not in "+-":
+            continue
+        if line.startswith(("+++", "---")):
+            continue
+        payload = line[1:]
+        if _AC_TOKEN_RE.search(payload) or _AC_CHECKBOX_RE.match(payload):
+            names.add(current)
+    return sorted(names)
+
+
+def _warn_spec_ac_changes(project_root: str, full_diff: str) -> None:
+    """Say what changing an AC will cost, at the step where it is still cheap."""
+    names = _specs_with_ac_changes(full_diff)
+    if not names:
+        return
+    print()
+    print("⚠️  本次改动了验收标准（AC 行）：" + "、".join(names))
+    print("   evidence 与 review 都绑定 `规格摘要`（整份 spec 的哈希），改了 AC 它们就失效：")
+    print("   · 提交本身可以通过（这里只查 review-summary）")
+    print("   · 但推进到 review 时会要求按当前规格重跑 verify，并重做评审")
+    print("   若这是有意改判据：提交后先 `vibe verify` 补证据，再推进；只改措辞请避免动 AC 行。")
+    print("<!-- vibe:commit_spec_ac_changed: " + ",".join(names) + " -->")
+    print()
+
 def _check_rule53e_path_advisories(project_root: str) -> None:
     """Rule 53e: trigger context-sensitive advisories based on staged file paths.
 
@@ -2240,6 +2289,7 @@ def commit(
     _diff_folded = False
     if full_diff and full_diff != "(no tracked changes)":
         _diff_folded = _print_diff_for_review(full_diff, show_all=print_full_diff)
+    _warn_spec_ac_changes(project_root, full_diff or "")
     # Rule 53e: path-based context-sensitive advisories
     _check_rule53e_path_advisories(project_root)
     # Rule 53 review declaration gate: Agent must confirm it
