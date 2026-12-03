@@ -290,8 +290,26 @@ _OWN_BODY = [
 ]
 
 
+# 🔴 2026-12-03 评审 r3 blocking#1：**不能**把 `else` / `fi` / `if command -v python3 …` 当成
+#   「本段固定行」—— 它们是**通用 shell 行**，用户自己的钩子里也有；全文件删除会删坏用户的钩子 ✗
+#   → 只有「本段**独有**行」（含 `_MDL_SK` 或我们特有的文案）才允许在段外单独删
+_GUARD_UNIQUE = [
+    '  _MDL_SK="$(git rev-parse --show-toplevel 2>/dev/null)/scripts/markdown_ledger_diagrams.py"',
+    '    echo "⚠️  台账门禁脚本缺失 → 跳过（不阻断提交）" >&2',
+    '  echo "⚠️  没有 python3 → 台账门禁跳过（不阻断提交）" >&2',
+    "unset _MDL_SK",
+]
+
+
 def _own_lines() -> set:
+    """本段**全部**行（用于「段内/未闭合段」的判定 —— 含通用 shell 行）"""
     return {ln.strip() for ln in [BEGIN, END] + _GUARD_HEAD + _GUARD_TAIL
+            + ["    " + b for b in _OWN_BODY]}
+
+
+def _unique_own_lines() -> set:
+    """本段**独有**行（段外出现也只可能是本 skill 的残留 → 可安全删除）"""
+    return {ln.strip() for ln in [BEGIN, END] + _GUARD_UNIQUE
             + ["    " + b for b in _OWN_BODY]}
 # install.sh 写的段用的是另一套标记 → 见过就**不重复接**（否则 diagrams/markers 会跑两遍）
 _ALIEN_MARKER = "# >>> ledger-diagrams"
@@ -507,35 +525,34 @@ def cmd_uninstall(root: pathlib.Path) -> int:
         raw = p.read_bytes().decode("utf-8", errors="surrogateescape")
         nl = "\r\n" if "\r\n" in raw else "\n"
         txt = raw.replace("\r\n", "\n")
-        own = _own_lines()
+        own = _own_lines()          # 本段全部行（含通用 shell 行）
+        uniq = _unique_own_lines()  # 本段独有行（含 _MDL_SK / 我们特有的文案 / 标记 / body）
         stripped = {ln.strip() for ln in txt.split("\n")}
         has_marker = (BEGIN.strip() in stripped) or (END.strip() in stripped)
-        # 「本段」的识别：有标记 **或** 出现 ≥3 行本 skill 固定行（半标记残留也能认出来）
-        n_own = len(own & stripped)
-        if not has_marker and n_own < 3:
+        if not has_marker and len(uniq & stripped) < 2:
             print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
             continue
-        keep, skip = [], False
+        # 🔴 2026-12-03 评审 r2/r3：手删半个标记（只剩 BEGIN 或只剩 END）时必须**两种极性都清干净**，
+        #   且**不能**碰用户自己的行 —— 段永远是**连续**的一段，所以按「连续的本段行块」处理：
+        #   · 一块 ≥3 行 **且** 含至少 1 行**本段独有**行 → 是本段 → 丢掉
+        #   · 否则（例如用户自己的 if/else/fi 恰好 3 行）→ 原样保留 ✓
+        out, buf = [], []
+
+        def _flush() -> None:
+            nonlocal buf
+            if buf:
+                if not (len(buf) >= 3 and any(ln.strip() in uniq for ln in buf)):
+                    out.extend(buf)
+                buf = []
+
         for ln in txt.split("\n"):
-            st = ln.strip()
-            if st == BEGIN.strip():
-                skip = True           # 未闭合也按「从 BEGIN 到文件末尾都是残留」处理
-                continue
-            if st == END.strip():
-                skip = False
-                continue
-            if skip:
-                # 未闭合的 BEGIN（用户手删了 END）→ 只吃到「不属于本段」的第一行为止，
-                #   之后的行还给用户（否则会把用户自己的代码一起删掉 ✗ 评审 r2 blocking#1）
-                if st in own:
-                    continue
-                skip = False
-            # 半标记残留（用户手删了 BEGIN 或 END）→ 逐行删**我们自己生成的固定行**，
-            #   🔴 只删精确匹配的固定行 → **不会**碰用户自己写的行 ✗（评审 r2 blocking#1）
-            if st in own:
-                continue
-            keep.append(ln)
-        rest = "\n".join(keep).strip()
+            if ln.strip() in own:
+                buf.append(ln)
+            else:
+                _flush()
+                out.append(ln)
+        _flush()
+        rest = "\n".join(out).strip()
         # 只剩 shebang / 空白 **且确实见过本段** → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
         if has_marker and (not rest or rest == "#!/usr/bin/env bash"):
             p.unlink()
