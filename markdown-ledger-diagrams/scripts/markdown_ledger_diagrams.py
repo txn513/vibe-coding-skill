@@ -36,7 +36,12 @@ CFG_REL = ".agents/markdown-ledger.json"
 DEFAULTS = {
     "ledger": [".agents/notes/*-DECISIONS.md"],
     "diagrams": [],
-    "code_paths": ["backend/app/", "frontend/"],
+    # 🔴 2026-12-03 评审 r6 blocking#1：默认值原是**某个项目专属**的目录
+    #   （["backend/app/", "frontend/"]）→ 装到别的项目后，这些目录不存在
+    #   → sync 判定「任何文件都不算改代码」→ **声明制门禁静默失效** ✗（且无提示 ✗）
+    #   → 改成**通用候选集**（覆盖绝大多数项目的源码目录形态）✓
+    #   → 并且 doctor 会校验「至少一个前缀在磁盘上真的存在」（否则报 ✗ 并提示手填）✓
+    "code_paths": ["src/", "lib/", "app/", "backend/", "frontend/", "server/", "packages/"],
     "checks_file": ".agents/policy-checks.json",
     "baseline": ".agents/baseline/markdown_ledger_baseline.txt",
     "row_re": r"^\|\s*\d+\s*\|",
@@ -110,6 +115,13 @@ def mermaid_block(src: pathlib.Path, want: int) -> str | None:
 def cmd_sync(root: pathlib.Path, cfg: dict, msg_file: str | None) -> int:
     changed = [x for x in subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=root,
                                          capture_output=True, text=True).stdout.split("\n") if x.strip()]
+    # 🔴 评审 r6 blocking#1：**无论拦截还是放行**都打印实际生效的 code_paths
+    #   → 用户能看出「它认的源码目录是哪些」→ 配置错了能立刻发现（不再静默 ✓）
+    _existing = [p_ for p_ in cfg["code_paths"] if (root / p_).exists()]
+    print(f"[cfg] 生效的 code_paths: {cfg['code_paths']}（本仓存在: {_existing or '一个都没有 ✗'}）")
+    if cfg["code_paths"] and not _existing:
+        print("⚠️  警告：生效的 code_paths 在本仓**一个都不存在** → 声明制会永远放行 ✗"
+              "（请手填你的源码目录，如 src/）", file=sys.stderr)
     if not any(any(f.startswith(p) or fnmatch.fnmatch(f, p) for p in cfg["code_paths"]) for f in changed):
         print("OK ledger-sync: 本次无代码目录改动 → 放行 ✓")
         return 0
@@ -365,7 +377,14 @@ def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
     maps = cfg["diagrams"]
     missing = [m["file"] for m in maps if not (root / m["file"]).is_file()] if maps else []
     chk(not missing, f"⑤ 图源映射（{len(maps)} 条 ✓）", f"缺产物: {missing[:2]}" if missing else "")
-    chk(bool(cfg["code_paths"]), "⑥ code_paths 非空（否则声明制永远放行 ✗）", "在配置里填你的源码目录 ✓ 如 src/ ✓")
+    _cp = cfg["code_paths"]
+    _cp_exist = [p_ for p_ in _cp if (root / p_).exists()]
+    chk(bool(_cp), "⑥ code_paths 非空（否则声明制永远放行 ✗）", "在配置里填你的源码目录 ✓ 如 src/ ✓")
+    # 🔴 评审 r6 blocking#1：只查「非空」是**假绿** —— 默认值指向**别的项目**的目录时也非空，
+    #   但在本仓一个都不存在 → sync 永远放行 → 声明制**静默失效** ✗
+    chk(bool(_cp_exist),
+        f"⑥ code_paths 至少一个前缀在本仓存在（生效: {_cp_exist or '一个都没有 ✗'}）",
+        f"当前 code_paths={_cp} 在本仓都不存在 → 声明制会永远放行 ✗ → 请手填你的源码目录（如 src/）✓")
     print("\n" + ("✓ 全部就绪 ✓ → 现在跑 markers --coverage / diagrams 做真检查 ✓" if not fails
                   else f"✗ {len(fails)} 项待办 → 跑 init 可一键补齐 ✓（只读体检 ✓ 本命令不写文件 ✗）"))
     return 0 if not fails else 1

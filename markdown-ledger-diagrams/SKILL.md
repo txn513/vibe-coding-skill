@@ -9,31 +9,69 @@ description: 只给「Markdown 决策台账 + mermaid 图源写在台账里」�
 
 ## 0.0.0 安装（源码只有一份 ✓ 各宿主用符号链接 ✓）
 
-源码位置（管理员工作区，`vibe-coding-skill` 的兄弟目录 ✓）：
+**2026-12-03 起：本 skill 已迁入 gate-kit**（`gate-kit/pi-packages/ledger-diagrams/`）——
+台账治理统一由 gate-kit 管理（业主决定：vibe-coding 管流程，gate-kit 管通用门禁）。
+
+源码位置（gate-kit 仓内 ✓ 受版本控制 ✓ 不再是会话目录 ✓）：
 
 ```
-/Users/lance/Documents/Codex/2026-06-12-vibe-coding-10-vibe-coding-agent-2/markdown-ledger-diagrams
+<gate-kit 仓根>/pi-packages/ledger-diagrams/skills/markdown-ledger-diagrams
 ```
 
 ```bash
-SRC="$HOME/Documents/Codex/2026-06-12-vibe-coding-10-vibe-coding-agent-2/markdown-ledger-diagrams"
+GK="<gate-kit 仓根>/pi-packages/ledger-diagrams/skills/markdown-ledger-diagrams"
 for d in "$HOME/.codex/skills" "$HOME/.pi/agent/skills" "$HOME/.trae-cn/skills"; do
   mkdir -p "$d"
-  ln -sfn "$SRC" "$d/markdown-ledger-diagrams"
+  ln -sfn "$GK" "$d/markdown-ledger-diagrams"
 done
 ```
 
 > **别用 `cp -R` 装** ✗ —— 复制出来的那份会跟源码**漂移** ✗（本项目踩过：项目内一份 + `~/.trae-cn` 一份 ✗）。
 > 符号链接 = 改一次源码，所有宿主立刻生效 ✓；卸载 = 删链接（不动源码 ✓）。
-> 本 skill **故意不叫** `vibe-coding-*` ✗ —— 它不依赖 vibe 的任何 gate ✓（装了 vibe 的项目只是**追加**两行钩子 ✓）。
+> 本 skill **故意不叫** `vibe-coding-*` ✗ —— 它不依赖 vibe 的任何 gate ✓。
+
+### 🔴 装到项目里（不是装成宿主 skill）
+
+**两件事是两回事**：
+- 上面是「让 Agent **能加载这个 skill**」（宿主级 symlink ✓）
+- 下面是「让**项目**受台账门禁管」（项目级 ✓）
+
+```bash
+bash <gate-kit 仓根>/pi-packages/ledger-diagrams/install.sh <你的项目根> [--with-pi]
+```
+
+它会：
+1. 把 CLI 装到 `<项目>/scripts/markdown_ledger_diagrams.py`；
+2. **commit-msg 侧**：写**子钩子** `<hooks>/commit-msg.ledger`
+   —— 🔴 **不碰** `commit-msg` 本体（gate-kit 的 dispatcher **独占**它；
+   抢同一个文件 → 后跑的覆盖先跑的 → 两边的门禁**静默失效**）；
+   dispatcher 已经预留了 `commit-msg.ledger` 这个子钩子位 → 各管各的文件；
+3. **pre-commit 侧**：**追加到 `pre-commit` 本体**（不是子钩子！）
+   —— 因为 dispatcher **只管 commit-msg 一侧**（实测全仓零消费者）→
+   若也写 `pre-commit.ledger`，那两条判据**永远不会被执行**（空接线 ✗）；
+   追加位置是**可执行体的开头**（shebang 之后、任何早退守卫之前）——
+   插到末尾会被守卫（如「没有 gk 就 exit 0」）挡住，同样是空接线；
+4. `--with-pi` 时把扩展装到 `<项目>/.pi/extensions/`（**仅项目级** ✓）。
+
+> 子钩子由 dispatcher 调用；若项目没有 dispatcher，`commit-msg.ledger` 不会自动跑
+> （可用 `bash <项目>/.git/hooks/commit-msg.ledger <msgfile>` 手工跑）。
+> `pre-commit` 本体段则是**每次 pre-commit 都会执行**的 ✓。
+
+### 🔴 别用 `init` 装钩子
+
+`init` 会**整写** `.git/hooks/commit-msg`（并写死绝对路径）——
+与 gate-kit dispatcher **抢同一个文件** → 后跑的覆盖先跑的 → 门禁静默失效。
+`init` 仍可用于生成配置与基线（`init --dry-run` 先看它要做什么），
+但**钩子部分请用上面的 `install.sh`**。
 
 ## 0.0 新项目第一步（别人装这个 skill 时 ✓）
 
 ```bash
 cd <你的项目根>
 SK="<本 skill 的安装目录>/scripts/markdown_ledger_diagrams.py"   # 见下方「怎么找 SK」
-python3 "$SK" init     # 装钩子+配置+基线 ✓ 幂等/备份/不覆盖 ✗
-python3 "$SK" doctor   # 体检 5 项 ✓ 只读 ✗
+# 🔴 钩子请用 gate-kit 的 install.sh（见上）—— init 会整写 commit-msg ✗
+python3 "$SK" init --dry-run   # 只看它要做什么 ✓ 不写任何文件
+python3 "$SK" doctor           # 体检 5 项 ✓ 只读 ✗
 ```
 
 **怎么找 SK**（skill 目录按宿主不同，装成符号链接时都指向同一份源码 ✓）：
@@ -88,13 +126,16 @@ python3 "$SK" doctor   # 体检 5 项 ✓ 只读 ✗
 
 ## 2. 三道门禁（挂到**宿主项目**钩子上 ✓ 本 skill **不接管**钩子 ✗）
 
-> 不想手抄 → 直接跑 `init` ✓（它会**追加**到你已有的钩子里 ✗ 不覆盖 ✓，并且**插在最后一个 `exit` 之前** ✓ —— 末尾若是 `exit 0`，追加到后面就是死代码 ✗）。
+> 不想手抄 → 跑 gate-kit 的 `install.sh` ✓（它把台账判据接到**可执行体开头** ——
+> shebang 之后、任何早退守卫之前 → 既可达 ✓ 又不破坏宿主的守卫语义 ✓；
+> 段**自带前提检查**：没有 python3 / 脚本缺失 → 跳过并放行 ✓ 不阻断提交）。
+> ⚠️ **别用 `init` 装钩子** —— `init` 会整写 `commit-msg`（见上）。
 
 ```bash
 SK="<本 skill 的安装目录>/scripts/markdown_ledger_diagrams.py"   # 见 §0.0「怎么找 SK」
-# ① 声明制 → commit-msg 末尾追加
+# ① 声明制 → commit-msg.ledger（子钩子，由 gate-kit dispatcher 调用）
 python3 "$SK" sync "$1" || exit 1
-# ② 标记覆盖率（ratchet 只许降 ✗）→ pre-commit 末尾追加
+# ② 标记覆盖率（ratchet 只许降 ✗）→ pre-commit 本体（插在可执行体开头）
 python3 "$SK" markers --coverage || exit 1
 # ③ 图源 ↔ .mmd 逐字（改图必改源 ✗）→ 改台账/图 的提交前跑一次
 python3 "$SK" diagrams || exit 1
@@ -102,7 +143,7 @@ python3 "$SK" diagrams || exit 1
 python3 "$SK" markers
 ```
 
-自带 `--selftest`（**10 例**反向探针 ✓ 含「不存在的块 → None ✓」「空理由不算 ✓」「普通段落不算政策行 ✓」）与 `--help`。
+自带 `--selftest`（**15 例**反向探针 ✓ 含「不存在的块 → None ✓」「空理由不算 ✓」「普通段落不算政策行 ✓」）与 `--help`。
 
 ## 3. 配置（5 个旋钮 ✓ 默认值 = `.agents/notes/*-DECISIONS.md + docs/diagrams/**` 约定 ✓）
 
@@ -115,7 +156,10 @@ python3 "$SK" markers
     { "source": ".agents/notes/bookmark-lifecycle-DECISIONS.md", "block": 2,
       "file": "docs/diagrams/bookmark-lifecycle/01-lifecycle-v2.mmd" }
   ],
-  "code_paths":  ["backend/app/", "frontend/"],   // 「改代码」的范围 ✓
+  "code_paths":  ["src/", "backend/app/", "frontend/"],   // 「改代码」的范围 ✓
+  //   ⚠️ **必须换成你自己项目的源码目录** ✓
+  //     默认候选集只是**启发式起点** ✓ → 猜错时 doctor ⑥ 会报 ✗ + sync 会警告 ✓
+  //     （目录都不存在 → 声明制会永远放行 ✗ → 门禁静默失效 ✗）
   "checks_file": ".agents/policy-checks.json",    // ✅ 的判据清单（row=该行唯一子串 ✓）
   "baseline":    ".agents/baseline/markdown_ledger_baseline.txt"
 }
