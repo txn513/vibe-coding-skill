@@ -8,7 +8,8 @@ import re
 from collections import defaultdict
 
 
-def manage_specs(project_root: str, show_conflicts: bool = False, show_priority: bool = False) -> None:
+def manage_specs(project_root: str, show_conflicts: bool = False, show_priority: bool = False,
+                 show_all: bool = False) -> None:
     specs_dir = os.path.join(project_root, ".agents", "specs")
     if not os.path.exists(specs_dir):
         print("📭 暂无功能规格。")
@@ -44,7 +45,7 @@ def manage_specs(project_root: str, show_conflicts: bool = False, show_priority:
 
     # Default: list all
     if not show_conflicts and not show_priority:
-        _list_specs(specs)
+        _list_specs(specs, show_all=show_all)
         return
 
     # Conflict detection
@@ -58,8 +59,36 @@ def manage_specs(project_root: str, show_conflicts: bool = False, show_priority:
         return
 
 
-def _list_specs(specs: list) -> None:
-    print(f"\n📂 功能规格 ({len(specs)}):\n")
+# Statuses that still need a decision. Everything else is history.
+_ACTIVE_STATUSES = {"spec-ready", "in-progress", "review", "blocked"}
+
+
+def _list_specs(specs: list, show_all: bool = False) -> None:
+    """List specs. Terminal ones fold to a count unless `show_all`.
+
+    2026-12-03: measured 1,590 specs -> 9,543 lines / 473 KB (≈120K tokens) of
+    `状态/新增/修改/不动` for work that finished months ago. Like the doctor
+    warning flood, this is stdout the agent pays for on every `vibe specs`.
+    Active work is still shown in full, because that is what a caller acts on.
+    """
+    if not show_all:
+        active = [s for s in specs if s["status"] in _ACTIVE_STATUSES]
+        folded = [s for s in specs if s["status"] not in _ACTIVE_STATUSES]
+        # Statuses in the wild carry decorations (`done（🔴`, `~~done~~`). Fold
+        # unknown spellings into one bucket instead of echoing them — both for
+        # readability and because a stray spelling is itself worth seeing.
+        known = {"draft", "spec-ready", "in-progress", "review", "done",
+                 "blocked", "cancelled", "superseded"}
+        counts: dict[str, int] = {}
+        for s in folded:
+            key = s["status"] if s["status"] in known else "status 未规范"
+            counts[key] = counts.get(key, 0) + 1
+        summary = "、".join(f"{k} {v}" for k, v in sorted(counts.items()))
+        print(f"\n📂 功能规格 ({len(specs)})：进行中 {len(active)}，历史 {len(folded)}"
+              f"（{summary}）\n")
+        specs = active
+    else:
+        print(f"\n📂 功能规格 ({len(specs)}):\n")
     status_icons = {
         "draft": "📝", "spec-ready": "✅", "in-progress": "🔨",
         "review": "👀", "done": "🎉", "blocked": "🚫"
@@ -75,6 +104,8 @@ def _list_specs(specs: list) -> None:
         print(f"      修改: {mod_str}")
         print(f"      不动: {no_touch}")
         print()
+    if not show_all:
+        print(f"💡 只显示非终态 spec；`--all` 看全部（历史已折叠为计数）。")
     print(f"💡 使用 --conflicts 检测文件冲突，--priority 查看优先级建议。")
 
 

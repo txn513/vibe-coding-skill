@@ -334,6 +334,7 @@ def main() -> None:
             command.add_argument("--full", action="store_true",
                                  help="强制完整输出（spec >100 个时默认自动折叠）")
 
+
     # resume — registered independently so it does NOT inherit the
     # next-only escape hatches (--skip-self-analyze / --skip-upgrade-signals).
     # resume is strictly read-only and must not expose those flags.
@@ -376,6 +377,10 @@ def main() -> None:
     specs.add_argument("project_root")
     specs.add_argument("--conflicts", action="store_true")
     specs.add_argument("--priority", action="store_true")
+    # 2026-12-03: default folds terminal specs to a count. Measured 1,590 specs
+    # -> 9,543 lines / 473 KB (≈120K tokens) per call.
+    specs.add_argument("--all", action="store_true",
+                       help="列出全部 spec（默认只列非终态，历史折叠为计数）")
 
     boundary = sub.add_parser("boundary")
     boundary.add_argument("project_root")
@@ -1010,7 +1015,8 @@ def main() -> None:
         migrate_project.migrate_project(root, args.apply)
     elif args.operation == "specs":
         manage_specs.manage_specs(
-            root, show_conflicts=args.conflicts, show_priority=args.priority
+            root, show_conflicts=args.conflicts, show_priority=args.priority,
+            show_all=getattr(args, "all", False),
         )
     elif args.operation == "doctor":
         result = doctor_project.doctor(root, verbose=getattr(args, "all", False))
