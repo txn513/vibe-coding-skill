@@ -97,6 +97,38 @@ class RuntimeDetectionTests(unittest.TestCase):
             commit._runtime_files_by_extension(files), ["src/app.py"]
         )
 
+    def test_gate_config_counts_as_runtime(self) -> None:
+        """A "config" change that weakens CI is not trivial."""
+        for path in (".github/workflows/ci.yml", ".gitlab-ci.yml", "Jenkinsfile"):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    commit._runtime_files_by_extension([path]), [path]
+                )
+
+    def test_extensionless_shebang_script_is_runtime(self) -> None:
+        """A wrapper script without an extension would pass as docs otherwise."""
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root, "bin", "tool")
+            target.parent.mkdir(parents=True)
+            target.write_text("#!/bin/sh\necho hi\n", encoding="utf-8")
+            hits = commit._runtime_files_by_extension(
+                ["bin/tool"], project_root=root
+            )
+            self.assertEqual(hits, ["bin/tool"])
+
+    def test_extensionless_binary_without_signal_is_ignored(self) -> None:
+        """No extension, no shebang, no exec bit: treated as data (safe default
+        is over-blocking, but a blob that looks like nothing must not break
+        legitimate asset commits)."""
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root, "assets", "logo")
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"\x89PNG\r\n")
+            self.assertEqual(
+                commit._runtime_files_by_extension(["assets/logo"], project_root=root),
+                [],
+            )
+
     def test_is_test_path_variants(self) -> None:
         for path in ("tests/a.py", "backend/tests/a.py", "test_a.py",
                      "a_test.py", "x.spec.js", "x.test.ts"):
@@ -179,3 +211,41 @@ class ScriptBloatBrakeTests(_Repo):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TrivialLaneUsageTests(_Repo):
+    """The trailer must be readable back, or over-use is invisible."""
+
+    def _commit_with(self, subject: str, trailer: str) -> None:
+        path = Path(self.root, "doc.md")
+        path.write_text(subject + "\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", f"{subject}\n\n{trailer}")
+
+    def test_quiet_below_threshold(self) -> None:
+        import doctor_project
+
+        self._commit_with("docs: one", "Trivial-Kind: docs")
+        warnings = []
+        doctor_project._check_trivial_lane_usage(self.root, warnings)
+        self.assertEqual(warnings, [])
+
+    def test_warns_on_a_pattern(self) -> None:
+        import doctor_project
+
+        for i in range(3):
+            self._commit_with(f"docs: {i}", "Trivial-Kind: config")
+        warnings = []
+        doctor_project._check_trivial_lane_usage(self.root, warnings)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("trivial 快道", warnings[0])
+        self.assertIn("3", warnings[0])
+
+    def test_ignores_commits_without_trailer(self) -> None:
+        import doctor_project
+
+        for i in range(3):
+            self._commit_with(f"feat: {i}", "Vibe-Commit: yes")
+        warnings = []
+        doctor_project._check_trivial_lane_usage(self.root, warnings)
+        self.assertEqual(warnings, [])

@@ -877,15 +877,63 @@ def _is_test_path(path: str) -> bool:
     )
 
 
-def _runtime_files_by_extension(files: list[str], include_tests: bool = False) -> list[str]:
-    """Files whose EXTENSION marks them as executable code."""
+# Paths whose content decides what RUNS, even though they look like config.
+# A "config" trivial commit that weakens CI is the same class of change as
+# editing the gate itself, so the trivial lane must not touch them.
+_GATE_CONFIG_PATHS = (
+    ".github/workflows/",
+    ".circleci/",
+    ".gitlab-ci.yml",
+    "Jenkinsfile",
+    "azure-pipelines.yml",
+)
+
+
+def _extensionless_is_executable(project_root: str, rel_path: str) -> bool:
+    """True for a file with no extension that is executable in substance.
+
+    Two signals, both cheap and portable: a `#!` shebang (works on Windows) or
+    the POSIX execute bit (only trusted off Windows — `os.access(X_OK)` is true
+    for almost any existing file there, which would block every trivial commit).
+    """
+    if os.path.splitext(rel_path)[1]:
+        return False
+    full = os.path.join(project_root, rel_path)
+    try:
+        with open(full, "rb") as handle:
+            if handle.read(2) == b"#!":
+                return True
+    except OSError:
+        return False
+    if os.name != "nt" and os.access(full, os.X_OK):
+        return True
+    return False
+
+
+def _runtime_files_by_extension(
+    files: list[str], include_tests: bool = False, project_root: str = ""
+) -> list[str]:
+    """Files whose EXTENSION (or shape) marks them as executable.
+
+    Three tests, in this order:
+      1. runtime extension (.py/.js/.sh/…) — the portable axis;
+      2. a GATE-CONFIG path (.github/workflows/…) — config, but it decides what
+         runs, so "trivial" must not cover it;
+      3. an extension-less file with a shebang or the exec bit — a compiled tool
+         or a wrapper script has no extension and would otherwise pass as docs.
+    """
     hits = []
     for f in files:
-        if os.path.splitext(f)[1].lower() not in _RUNTIME_EXTENSIONS:
-            continue
         if not include_tests and _is_test_path(f):
             continue
-        hits.append(f)
+        if any(f.startswith(p) or f == p for p in _GATE_CONFIG_PATHS):
+            hits.append(f)
+            continue
+        if os.path.splitext(f)[1].lower() in _RUNTIME_EXTENSIONS:
+            hits.append(f)
+            continue
+        if project_root and _extensionless_is_executable(project_root, f):
+            hits.append(f)
     return hits
 
 
@@ -908,7 +956,9 @@ def _bypass_lane_violation(
     commit (the gate is otherwise inline and needs git staging, verify commands
     and a two-step review to reach).
     """
-    hits = _runtime_files_by_extension(_gate_changed_files(project_root))
+    hits = _runtime_files_by_extension(
+        _gate_changed_files(project_root), project_root=project_root
+    )
     if not hits:
         return None
     if trivial_kind:

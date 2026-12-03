@@ -1065,6 +1065,7 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
     _check_trivial_lane_hook_wiring(project_root, warnings)
     _check_commit_msg_hook(project_root, warnings)
     _check_agents_managed_blocks(project_root, warnings)
+    _check_trivial_lane_usage(project_root, warnings)
 
     for name in _missing_auxiliaries():
         warnings.append(
@@ -1117,6 +1118,34 @@ _UNIQUE_FRONTMATTER_FIELDS = (
     "风险确认",
     "更新时间",
 )
+
+
+def _check_trivial_lane_usage(project_root: str, warnings: list[str]) -> None:
+    """Surface repeated use of the trivial lane (2026-12-03).
+
+    The `Trivial-Kind:` trailer is written on every fast-lane commit, but
+    nothing read it: over-use (an agent using "docs/config" to skip specs) was
+    invisible unless someone ran `git log --grep` by hand. Counting a RECENT
+    WINDOW, not all history, and only reporting a pattern (>=3 in 30) so a
+    single legitimate docs commit stays silent.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "log", "-n", "30", "--grep=Trivial-Kind:", "--format=%h %s"],
+            cwd=project_root, capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return
+    if proc.returncode != 0:
+        return
+    rows = [line for line in proc.stdout.splitlines() if line.strip()]
+    if len(rows) < 3:
+        return
+    warnings.append(
+        f"最近 30 个提交里有 {len(rows)} 个走了 trivial 快道（Trivial-Kind:）——"
+        f"确认这些改动确实不碰可执行文件：{'；'.join(rows[:3])}"
+        "（列表用 `git log --grep='Trivial-Kind:'` 完整查看）"
+    )
 
 
 def _check_agents_managed_blocks(project_root: str, warnings: list[str]) -> None:
