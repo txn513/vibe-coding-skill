@@ -57,20 +57,23 @@ bash <gate-kit 仓根>/pi-packages/ledger-diagrams/install.sh <你的项目根> 
 > （可用 `bash <项目>/.git/hooks/commit-msg.ledger <msgfile>` 手工跑）。
 > `pre-commit` 本体段则是**每次 pre-commit 都会执行**的 ✓。
 
-### 🔴 别用 `init` 装钩子
+### `init` 装钩子安全吗？（2026-12-03 起 ✓ 安全）
 
-`init` 会**整写** `.git/hooks/commit-msg`（并写死绝对路径）——
-与 gate-kit dispatcher **抢同一个文件** → 后跑的覆盖先跑的 → 门禁静默失效。
-`init` 仍可用于生成配置与基线（`init --dry-run` 先看它要做什么），
-但**钩子部分请用上面的 `install.sh`**。
+`init` **只写 `commit-msg.ledger`**（子钩子位，dispatcher 已预留）——
+**不碰** `commit-msg` 本体 ✓，也不再往钩子里写绝对路径（改运行时解析 ✓）。
+所以 `init` 与 `install.sh` **两种装法可以混用**，不会互相顶掉。
+
+> ⚠️ 只有一点要注意：`init` **不会**自动装 dispatcher。
+> 若项目还没有 gate-kit dispatcher，`init` 会提示「`commit-msg.ledger` 不会自动被调用」——
+> 那一步走 gate-kit 的 `install.sh`。
 
 ## 0.0 新项目第一步（别人装这个 skill 时 ✓）
 
 ```bash
 cd <你的项目根>
 SK="<本 skill 的安装目录>/scripts/markdown_ledger_diagrams.py"   # 见下方「怎么找 SK」
-# 🔴 钩子请用 gate-kit 的 install.sh（见上）—— init 会整写 commit-msg ✗
 python3 "$SK" init --dry-run   # 只看它要做什么 ✓ 不写任何文件
+# init 只写 commit-msg.ledger（不碰 commit-msg ✓ 不写绝对路径 ✓）→ 与 install.sh 可混用 ✓
 python3 "$SK" doctor           # 体检 5 项 ✓ 只读 ✗
 ```
 
@@ -129,7 +132,7 @@ python3 "$SK" doctor           # 体检 5 项 ✓ 只读 ✗
 > 不想手抄 → 跑 gate-kit 的 `install.sh` ✓（它把台账判据接到**可执行体开头** ——
 > shebang 之后、任何早退守卫之前 → 既可达 ✓ 又不破坏宿主的守卫语义 ✓；
 > 段**自带前提检查**：没有 python3 / 脚本缺失 → 跳过并放行 ✓ 不阻断提交）。
-> ⚠️ **别用 `init` 装钩子** —— `init` 会整写 `commit-msg`（见上）。
+> `init` 也可以装钩子（只写 `commit-msg.ledger` ✓ 不碰 `commit-msg` ✓ 不写绝对路径 ✓）。
 
 ```bash
 SK="<本 skill 的安装目录>/scripts/markdown_ledger_diagrams.py"   # 见 §0.0「怎么找 SK」

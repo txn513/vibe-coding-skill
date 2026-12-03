@@ -261,18 +261,47 @@ def hook_dir(root: pathlib.Path) -> pathlib.Path:
     return root / ".git" / "hooks"
 
 
+# 🔴 段的**前提守卫**（2026-12-03，`feat-ledger-diagrams-package` 评审 r3/r4 的结论）：
+#   段插在**可执行体开头**（宿主自己的早退守卫之前）→ 必须**自带前提检查** ✗
+#   否则会绕过宿主「没有 python3 就放行」的守卫语义 → 没装 python3 的机器上每次提交被挡死 ✗
+_GUARD_HEAD = [
+    "if command -v python3 >/dev/null 2>&1; then",
+    # **运行时解析**（绝不烘绝对路径）：改目录 / 换机器 / 换 symlink 都不断链 ✓
+    '  _MDL_SK="$(git rev-parse --show-toplevel 2>/dev/null)/scripts/markdown_ledger_diagrams.py"',
+    '  if [ -f "$_MDL_SK" ]; then',
+]
+_GUARD_TAIL = [
+    "  else",
+    '    echo "⚠️  台账门禁脚本缺失 → 跳过（不阻断提交）" >&2',
+    "  fi",
+    "else",
+    '  echo "⚠️  没有 python3 → 台账门禁跳过（不阻断提交）" >&2',
+    "fi",
+]
+# install.sh 写的段用的是另一套标记 → 见过就**不重复接**（否则 diagrams/markers 会跑两遍）
+_ALIEN_MARKER = "# >>> ledger-diagrams"
+
+
 def _install_hook(path: pathlib.Path, body: list[str], dry: bool) -> str:
-    """幂等 ✓ 备份 ✓ **插在最后一个 exit 之前**（本项目 pre-commit 末行是 `exit 0` ✗ 追加到末尾=永不执行 ✗）"""
-    block = [BEGIN] + body + [END]
+    """幂等 ✓ 备份 ✓ 段插在**可执行体开头**（shebang 之后、任何早退守卫之前 ✓）"""
+    block = [BEGIN] + _GUARD_HEAD + ["    " + ln for ln in body] + _GUARD_TAIL + [END]
     if path.is_file():
         txt = path.read_text(encoding="utf-8", errors="ignore")
-        if "markdown_ledger_diagrams.py" in txt:
-            return f"· {path.name}: 已含本 skill 调用 ✓ 跳过（幂等 ✓）"
+        stripped = {ln.strip() for ln in txt.split("\n")}
+        # 幂等键 = 段标记**成对**存在（裸文件名会被「注释里提到」误判 ✗）
+        if BEGIN.strip() in stripped and END.strip() in stripped:
+            return f"· {path.name}: 已含本段 ✓ 跳过（幂等 ✓）"
+        # install.sh 已经接过了 → 不重复接（否则判据跑两遍）
+        if _ALIEN_MARKER in stripped:
+            return f"· {path.name}: 已由 install.sh 接好（`{_ALIEN_MARKER}` 段）✓ 跳过（不重复接 ✓）"
         lines = txt.rstrip("\n").split("\n")
-        last_exit = max((i for i, ln in enumerate(lines) if re.match(r"\s*exit\b", ln)), default=None)
-        at = last_exit if last_exit is not None else len(lines)
-        new = lines[:at] + [""] + block + [""] + lines[at:]
-        how = f"插在第 {at + 1} 行（最后一个 exit 之前 ✓）"
+        # 🔴 落点 = **可执行体开头**：shebang 之后、跳过注释与空行、任何早退守卫之前
+        #   「末尾」/「最后一个 exit 之前」都会被宿主的早退守卫挡住 → 段永不执行 ✗
+        at = 1 if lines and lines[0].startswith("#!") else 0
+        while at < len(lines) and (not lines[at].strip() or lines[at].strip().startswith("#")):
+            at += 1
+        new = lines[:at] + block + [""] + lines[at:]
+        how = f"插在第 {at + 1} 行（可执行体开头 ✓）"
         if not dry:
             path.with_suffix(path.suffix + ".bak").write_text(txt, encoding="utf-8")
             path.write_text("\n".join(new) + "\n", encoding="utf-8")
@@ -292,10 +321,17 @@ def cmd_init(root: pathlib.Path, cfg: dict, dry: bool) -> int:
     hd = hook_dir(root)
     sk = pathlib.Path(__file__).resolve()
     print(f"[init] 钩子目录 = {hd}{'（core.hooksPath ✓）' if hd != root / '.git' / 'hooks' else ''}")
-    print(" " + _install_hook(hd / "commit-msg", [f'python3 "{sk}" sync "$1" || exit 1'], dry))
+    # 🔴 **commit-msg 侧只写子钩子**（G-9）：`commit-msg` 本体归 gate-kit dispatcher 独占
+    #   → 抢同一个文件 = 后跑的覆盖先跑的 = 三方门禁静默失效 ✗
+    print(" " + _install_hook(hd / "commit-msg.ledger", ['python3 "$_MDL_SK" sync "$1" || exit 1'], dry))
+    _disp = hd / "commit-msg"
+    _has_disp = _disp.is_file() and "gate-kit: dispatcher" in _disp.read_text(encoding="utf-8", errors="ignore")
+    if not _has_disp:
+        print("   ⚠️  本项目没有 gate-kit dispatcher → `commit-msg.ledger` 不会自动被调用")
+        print("      （可手工跑 `bash .git/hooks/commit-msg.ledger <msgfile>`；或先跑 gate-kit 的 install.sh）")
     print(" " + _install_hook(hd / "pre-commit",
-                             [f'python3 "{sk}" diagrams || exit 1',
-                              f'python3 "{sk}" markers --coverage || exit 1'], dry))
+                             ['python3 "$_MDL_SK" diagrams || exit 1',
+                              'python3 "$_MDL_SK" markers --coverage || exit 1'], dry))
     # ── pi 扩展：**只装项目级** ✓ 绝不写 ~/.pi/agent/extensions/ ✗（2026-10-19 用户明确 ✗）──
     ext_src = sk.parent.parent / "pi-extension"
     ext_dir = root / ".pi" / "extensions"
@@ -366,7 +402,7 @@ def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
         print("✗ 不是 git 仓库 → 声明制无法使用 ✗")
         return 1
     chk((root / CFG_REL).is_file(), f"① 配置 {CFG_REL} 存在", "跑 init ✓ 或手建（可零配置 ✓）")
-    for name, needles in (("commit-msg", "sync"), ("pre-commit", "markers")):
+    for name, needles in (("commit-msg.ledger", "sync"), ("pre-commit", "markers")):
         p = hd / name
         has = p.is_file() and "markdown_ledger_diagrams.py" in p.read_text(encoding="utf-8", errors="ignore") \
             and needles in p.read_text(encoding="utf-8", errors="ignore")
@@ -392,7 +428,8 @@ def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
 
 def cmd_uninstall(root: pathlib.Path) -> int:
     hd = hook_dir(root)
-    for name in ("commit-msg", "pre-commit"):
+    # 🔴 只删自己写的子钩子（G-9）—— `commit-msg` 本体是 dispatcher / vibe 的 ✗
+    for name in ("commit-msg.ledger", "pre-commit"):
         p = hd / name
         if not p.is_file():
             continue
@@ -407,7 +444,13 @@ def cmd_uninstall(root: pathlib.Path) -> int:
                 continue
             if not skip:
                 keep.append(ln)
-        p.write_text("\n".join(keep).rstrip("\n") + "\n", encoding="utf-8")
+        rest = "\n".join(keep).strip()
+        # 只剩 shebang / 空白 → 这个文件本来就是本 skill 建的（如 commit-msg.ledger）→ 整个删掉 ✓
+        if not rest or rest == "#!/usr/bin/env bash":
+            p.unlink()
+            print(f"✓ {name}: 只含本 skill 段 → 整个文件已删 ✓")
+            continue
+        p.write_text(rest + "\n", encoding="utf-8")
         print(f"✓ {name}: 已移除本 skill 段落 ✓（其余部分未动 ✓）")
     print("· 若要彻底删除：再删 skill 目录 + " + CFG_REL + " ✓")
     return 0
