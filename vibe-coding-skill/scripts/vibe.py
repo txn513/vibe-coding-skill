@@ -310,6 +310,11 @@ def main() -> None:
             command.add_argument("--apply", action="store_true")
         if name == "doctor":
             command.add_argument("--smoke", action="store_true")
+            # 2026-12-03: output is capped at 5 warnings by default (measured:
+            # 1,845 lines / 276 KB on a mature project, re-printed on every
+            # next/status). --all restores the full list.
+            command.add_argument("--all", action="store_true",
+                                 help="打印全部 warning（默认只显示前 5 条 + 计数）")
         # P1+ (2026-07-11): escape hatch for self_analyze auto-fire
         # in `vibe next` — when test environments or batch jobs need to
         # bypass the analyzer (eg, freeze retros to compare scan output,
@@ -325,6 +330,9 @@ def main() -> None:
         if name in ("status", "next"):
             command.add_argument("--brief", action="store_true",
                                  help="压缩输出：done 折叠计数、提示折叠为 top-5 告警 + 总数")
+        if name == "status":
+            command.add_argument("--full", action="store_true",
+                                 help="强制完整输出（spec >100 个时默认自动折叠）")
 
     # resume — registered independently so it does NOT inherit the
     # next-only escape hatches (--skip-self-analyze / --skip-upgrade-signals).
@@ -963,6 +971,19 @@ def main() -> None:
 
     root = os.path.abspath(getattr(args, "project_root", os.getcwd()))
     if args.operation == "status":
+        # 2026-12-03: a mature project carries 1,590 specs, and the full listing
+        # is 118 KB / 803 lines (≈30K tokens) of names nobody reads end to end —
+        # the single largest thing an agent pays for on `vibe status`. The brief
+        # renderer already existed (8.5 KB, −93%); the problem was that nothing
+        # told the caller to use it. Auto-fold above the threshold, say so, and
+        # keep --full as the escape hatch.
+        _fold, _count = project_status.should_autofold_status(root, args)
+        if _fold:
+            args.brief = True
+            print(
+                f"ℹ️  本项目有 {_count} 个 spec，已自动折叠为 brief 输出"
+                f"（体积 −93%）；`vibe status --full` 看完整清单。"
+            )
         project_status.project_status(root, args=args)
     elif args.operation == "next":
         project_status.project_next(root, args=args)
@@ -992,7 +1013,7 @@ def main() -> None:
             root, show_conflicts=args.conflicts, show_priority=args.priority
         )
     elif args.operation == "doctor":
-        result = doctor_project.doctor(root)
+        result = doctor_project.doctor(root, verbose=getattr(args, "all", False))
         if getattr(args, 'smoke', False):
             smoke_result = doctor_project._smoke_commands(root)
             result["smoke"] = smoke_result

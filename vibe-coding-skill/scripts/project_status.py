@@ -40,6 +40,27 @@ PLAN_PROGRESS_WARNING_THRESHOLD = 80
 
 from retro_gap_scan import scan_stale_action_items
 
+_STATUS_AUTOFOLD_THRESHOLD = 100
+
+
+def should_autofold_status(project_root: str, args=None) -> tuple[bool, int]:
+    """Decide whether `vibe status` should fold to brief output on its own.
+
+    2026-12-03: measured on a project with 1,605 specs — the full render is
+    118 KB / 803 lines (≈30K tokens) of spec names, while the brief renderer
+    (already shipped) is 8.5 KB. The renderer was never the problem; nothing
+    told the caller to use it. Auto-fold above the threshold, announce it, keep
+    `--full` as the escape hatch.
+    """
+    import glob as _glob
+    import os as _os
+
+    if getattr(args, "brief", False) or getattr(args, "full", False):
+        return False, 0
+    specs = _glob.glob(_os.path.join(project_root, ".agents", "specs", "*.md"))
+    return len(specs) > _STATUS_AUTOFOLD_THRESHOLD, len(specs)
+
+
 def project_status(project_root: str, args=None) -> None:
     """Render `vibe status` output.
 

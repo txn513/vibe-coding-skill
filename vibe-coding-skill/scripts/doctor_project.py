@@ -49,6 +49,12 @@ import archive_status
 KNOWN_AUXILIARIES = ("vibe-coding-reviewer", "vibe-coding-debugger")
 
 
+# 2026-12-03: doctor printed EVERY warning. Measured on a mature project:
+# `vibe next` = 281 KB, of which 276 KB (98%) was 1,845 raw `Warning:` lines —
+# and `next`/`status`/`advance` all auto-fire doctor, so every session start
+# paid ~70-100K tokens for a list nobody reads top-to-bottom. Capped by default;
+# `vibe doctor --all` still prints everything.
+_DOCTOR_PRINT_LIMIT = 5
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(SCRIPT_DIR)
 
@@ -792,7 +798,7 @@ def _audit_docs(project_root: str, warnings: list[str]) -> None:
         )
 
 
-def doctor(project_root: str, budget_s: float | None = None) -> dict:
+def doctor(project_root: str, budget_s: float | None = None, verbose: bool = False) -> dict:
     """Run all doctor audits.
 
     2026-11-16 (DOCTOR-SCOPED-ADVISORY): `budget_s` bounds the advisory audit
@@ -1084,8 +1090,15 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
             print(f"- {issue}")
     else:
         print("No workflow integrity issues found.")
-    for warning in warnings:
+    for warning in (warnings if verbose else warnings[:_DOCTOR_PRINT_LIMIT]):
         print(f"Warning: {warning}")
+    if not verbose and len(warnings) > _DOCTOR_PRINT_LIMIT:
+        hidden = len(warnings) - _DOCTOR_PRINT_LIMIT
+        kb = sum(len(w) for w in warnings) / 1024
+        print(
+            f"Warning: … 还有 {hidden} 条未显示（共 {len(warnings)} 条 / {kb:.0f} KB）。"
+            f"`vibe doctor --all` 看全部；这些都已在上面分类摘要里按类计数。"
+        )
     # Rule 50: machine-readable doctor health.
     health = "issues" if issues else "clean"
     # Rule 56: adjacent-location protection summary
