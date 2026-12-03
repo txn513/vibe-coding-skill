@@ -2253,6 +2253,15 @@ def recommend_next(project_root: str, specs: list[dict] | None = None) -> dict:
                 "action": "先记录 discovery / intent",
                 "reason": "如果目标仍然模糊，先把问题和范围写清楚更稳。",
             },
+            # 2026-12-03 (RETRO-swap-overhead): this分支 used to point at exactly
+            # one direction — "create a spec" — which is how a 5-line config change
+            # became 10 ACs + 571 lines of verify scripts + 9 review rounds. The
+            # trivial lane existed but no decision point ever mentioned it.
+            note=(
+                "如果本次只改 docs / config / agents-md（不碰任何可执行文件），"
+                "**不需要** spec：直接 `vibe commit --trivial-kind <docs|config|agents-md>`"
+                "（同一套流程走短，commit 两步与 review-summary 照走）。"
+            ),
         )
 
     priority = {
@@ -2670,6 +2679,7 @@ def _recommendation(
     alternative: dict | None = None,
     model: dict | None = None,
     action_command: str = "",
+    note: str = "",
 ) -> dict:
     model = model or _model_effort_for_action(
         action, reason, checks or [], blocker, spec
@@ -2684,6 +2694,7 @@ def _recommendation(
         "alternative": alternative or {},
         "model": model,
         "action_command": action_command,
+        "note": note,
     }
 
 
@@ -2844,6 +2855,8 @@ def _print_recommendation(recommendation: dict) -> None:
             f"   备选: {alternative['action']}{alternative_target}；"
             f"{alternative.get('reason', '')}"
         )
+    if recommendation.get("note"):
+        print(f"   注意: {recommendation['note']}")
     model = recommendation.get("model") or {}
     if model.get("tier"):
         print(f"   模型建议: {model['tier']}")

@@ -9034,7 +9034,10 @@ class UncommittedWorkHintTests(unittest.TestCase):
             project_status.project_status(str(self.project))
         out = buf.getvalue()
         self.assertNotIn("vibe:uncommitted_work", out)
-        self.assertNotIn("vibe commit", out)
+        # 2026-12-03: the old second assertion was `assertNotIn("vibe commit",
+        # out)` — too broad now that the idle recommendation legitimately
+        # mentions `vibe commit --trivial-kind`. The marker above is the signal
+        # this test is about; asserting on a command name was only a proxy.
 
     def test_status_emits_hint_when_dirty(self) -> None:
         """status must emit hint + marker when worktree is dirty."""
