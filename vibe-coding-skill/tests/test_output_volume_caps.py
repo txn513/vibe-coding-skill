@@ -105,5 +105,23 @@ class StatusAutofoldTests(unittest.TestCase):
         self.assertFalse(fold)
 
 
+class ArchiveStaleFlagTests(unittest.TestCase):
+    """Flag-on-the-wrong-parser bit twice (specs, archive-stale): assert argparse
+    actually accepts it on the command that runs."""
+
+    def test_all_flag_is_accepted(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as root:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(root, "generic", force=True)
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "vibe.py"), "archive-stale", root, "--all"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr[-300:])
+            self.assertNotIn("unrecognized arguments", proc.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -552,6 +552,8 @@ def main() -> None:
                                help="实际移动文件到 .agents/archive/<时间戳>/，默认 dry-run")
     archive_stale.add_argument("--json", action="store_true",
                                help="输出机器可读 JSON")
+    archive_stale.add_argument("--all", action="store_true",
+                               help="列出全部陈旧文件（默认只列最早 10 个 + 计数）")
 
     gc_cmd = sub.add_parser(
         "gc-archive", help="把 .agents/archive 冷目录打包成单个 tarball (A3)")
@@ -1155,10 +1157,16 @@ def main() -> None:
         if not findings:
             print("✅ 没有发现陈旧文件 (.agents/archive 不会被扫描)")
             return
+        # 2026-12-03: measured 548 lines / 39 KB on a mature project — same
+        # class as the doctor flood. The list is the answer, just not at that
+        # size; show the oldest few and count the rest.
+        shown = findings if getattr(args, "all", False) else findings[:10]
         print(f"📦 发现 {len(findings)} 个陈旧文件:")
-        for finding in findings:
+        for finding in shown:
             print(f"   - [{finding['kind']}] {finding['path']}  ({finding['age_days']}d / 阈值 {finding['threshold_days']}d)")
             print(f"       {finding['reason']}")
+        if len(shown) < len(findings):
+            print(f"   … 还有 {len(findings) - len(shown)} 个（`--all` 查看全部）")
         if not args.apply:
             print("\nℹ️  这是 dry-run。要执行归档，运行: vibe archive-stale <project_root> --apply")
             return
