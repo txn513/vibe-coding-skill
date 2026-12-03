@@ -380,3 +380,20 @@ class VerifyCommandShapeTests(_Repo):
         self.assertEqual(rc, 4, out)
         self.assertIn("裸解释器", out)
         self.assertIn("任何结论都是假的", out)
+
+    def test_versioned_interpreter_names_count_as_bare(self):
+        """`python3.11` / `node18` 也是裸解释器。
+
+        真实项目里 `/usr/bin/python3.11` 比 `python3` 更常见；只认无版本号的
+        名字，在那些机器上会把 `["python3.11"]` 当正常命令跑掉 —— exit 0、
+        什么都没验，然后报 TOOTHLESS。这个用例在 2026-12-04 用 homebrew
+        python3.10 跑全量时暴露（原来的名字集合不含带版本号的）。
+        """
+        for name in ("python3.11", "python3.10", "python", "node18", "ruby3.2", "/usr/bin/python3.11"):
+            with self.subTest(name=name):
+                self.assertTrue(mutation_probe._looks_bare_interpreter([name]))
+        # 真正的命令不能被误判
+        for argv in (["pytest"], ["python3", "-m", "pytest"], ["node", "check.js"], ["python3-config"]):
+            with self.subTest(argv=argv):
+                self.assertFalse(mutation_probe._looks_bare_interpreter(argv))
+

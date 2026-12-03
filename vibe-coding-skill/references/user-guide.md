@@ -154,7 +154,7 @@ vibe ui-redesign-contract <spec> --source-type opendesign --source-artifacts des
 | `reviewer 怎么验证调用点没漏` | reviewer 必须独立 grep 并展示原始输出，不能只信 builder 报告 |
 
 行动项的合法终止态 (Rule 60):
-- `[ ]` 停留超过项目最近的 2 个 retro cycle → `vibe retro --audit-stale` 会标记为 stale
+- `[ ]` 停留超过项目最近的 2 个 retro cycle → `python scripts/retro_gap_scan.py <project> --audit-stale` 会标记为 stale
 - `[active: <rule-id>]` → 已沉淀成规则
 - `[deferred: <reason>]` → 显式延后（理由不能是 "等等再说"）
 - `[superseded: <id>]` → 被后续工作替代
@@ -193,7 +193,7 @@ vibe ui-redesign-contract <spec> --source-type opendesign --source-artifacts des
 Rule 62 的门禁结构:
 - **spec-ready gate（强）**: validate_spec Rule 59 warning 阻止 draft → spec-ready
 - **commit verify gate（可选）**: 项目配 `commands.call_site_check` 时启用，未配不强制
-- **retro gate（advisory）**: `vibe retro --check-call-site-coverage` 列出 retro gap，不阻断流程
+- **retro gate（advisory）**: `python scripts/retro_gap_scan.py <project> --check-call-site-coverage` 列出 retro gap，不阻断流程
 - **commit review gate（文本约束）**: 保持 Rule 59 "reviewer 必须独立 grep" 的 MUST 要求；不做机械化 parse（review content 不可靠解析）
 
 ---

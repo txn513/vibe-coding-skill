@@ -80,11 +80,11 @@ class EnforceRegexSemanticsTests(unittest.TestCase):
          "vibe advance . s review", False),
 
         # ── R10 / R30: verify-passed evidence gates ───────────────────────
-        ("R10", "block_incomplete_bug_evidence", "same-line verify passed -> match",
+        ("R10", "check_bug_evidence", "same-line verify passed -> match",
          "vibe evidence . s verify passed 'x'", True),
-        ("R10", "block_incomplete_bug_evidence", "wrapped verify passed -> match",
+        ("R10", "check_bug_evidence", "wrapped verify passed -> match",
          "vibe evidence . s verify \\\n  passed 'x'", True),
-        ("R10", "block_incomplete_bug_evidence", "reproduction evidence -> no match",
+        ("R10", "check_bug_evidence", "reproduction evidence -> no match",
          "vibe evidence . s reproduction passed 'x'", False),
         ("R30", "check_per_ac", "wrapped verify passed -> match",
          "vibe evidence . s verify \\\n  passed 'x'", True),
@@ -106,6 +106,14 @@ class EnforceRegexSemanticsTests(unittest.TestCase):
          "vibe evidence . s verify-config passed 'x'", False),
         ("Skill-R-D-72", "check_degradation_coverage", "'verifyx' is not verify -> no match",
          "vibe evidence . s verifyx passed 'x'", False),
+
+        # ── R47: amend 后必须 bump Prompt version ─────────────────────────
+        # 原 match 写的是 `vibe amend-spec` —— 这个子命令从不存在（真名是 `amend`），
+        # 所以这条门禁永远不会触发。
+        ("R47", "check_prompt_version", "real amend -> match",
+         "vibe amend . s 'desc'", True),
+        ("R47", "check_prompt_version", "unrelated command -> no match",
+         "vibe advance . s review", False),
     ]
 
     def test_semantics(self):

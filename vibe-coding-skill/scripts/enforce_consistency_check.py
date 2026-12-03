@@ -14,6 +14,22 @@ import os
 import re
 from pathlib import Path
 
+# 只在「逗号 + 另一个 key=」处切分。ENFORCE 的 match/message 里本来就可能带逗号
+# （例：message 写成「a, b 都缺」），按 "," 裸切会把后半句当成新字段。
+_PAIR_SPLIT = re.compile(r",\s*(?=[A-Za-z_][\w.-]*\s*=)")
+_ENFORCE_RE = re.compile(r"<!--\s*ENFORCE:\s*([^>]+?)\s*-->")
+
+
+def _parse_pairs(raw: str) -> dict[str, str]:
+    rule: dict[str, str] = {}
+    for p in _PAIR_SPLIT.split(raw.strip()):
+        p = p.strip()
+        if "=" not in p:
+            continue
+        k, v = p.split("=", 1)
+        rule[k.strip()] = v.strip()
+    return rule
+
 
 def _find_skill_md() -> Path:
     """Locate SKILL.md relative to this script."""
@@ -28,22 +44,95 @@ def parse_enforce_rules(skill_md: Path) -> list[dict]:
         return []
     content = skill_md.read_text(encoding="utf-8")
     rules = []
-    # Match <!-- ENFORCE: key=val, key2=val2, ... -->
-    pattern = re.compile(r"<!--\s*ENFORCE:\s*([^>]+)\s*-->")
-    for m in pattern.finditer(content):
-        raw = m[1].strip()
-        pairs = [p.strip() for p in raw.split(",") if "=" in p]
-        rule = {}
-        for p in pairs:
-            eq = p.index("=")
-            rule[p[:eq].strip()] = p[eq + 1 :].strip()
+    for m in _ENFORCE_RE.finditer(content):
+        rule = _parse_pairs(m[1])
         if rule.get("id") and rule.get("hook"):
+            rule["_line"] = content[: m.start()].count("\n") + 1
             rules.append(rule)
     return rules
 
 
+# ── 动作级一致性：声明了门禁，扩展里真有那条分支吗 ──────────────
+#
+# 扩展的分发是硬编码的 if 链：`if (id === "R53b" && rule.action === "block_runtime_bypass")`。
+# 它读的是注释里的 action **逐字**。所以 SKILL.md 把 action 写成
+# `block_without_verify`、而代码里写的是 `verify_commands` 时，分支永不进入 ——
+# 没有报错、没有日志、没有警告，门禁就这样静默失效（2026-12-04 查出 6 条）。
+# 这与「声明已修复但没落盘」是同一类病：**声明与执行是两份真相**。
+_ENFORCER_REL = ("pi-extension", "vibe-enforcer.ts")
+_HANDLER_PAIR = re.compile(
+    r'id\s*===\s*"([^"]+)"\s*&&\s*rule\.action\s*===\s*"([^"]+)"'
+)
+_ACTION_ONLY = re.compile(r'rule\.action\s*===\s*"([^"]+)"')
+
+
+def _enforcer_handlers(enforcer: Path) -> tuple[set[tuple[str, str]], set[str]]:
+    """返回 (id, action) 对，以及不绑定 id 的全局 action（如 inject_prompt）。"""
+    if not enforcer.exists():
+        return set(), set()
+    src = enforcer.read_text(encoding="utf-8", errors="replace")
+    matches = list(_HANDLER_PAIR.finditer(src))
+    pairs = {(m[1], m[2]) for m in matches}
+    spans = [m.span() for m in matches]
+    globals_: set[str] = set()
+    for m in _ACTION_ONLY.finditer(src):
+        if any(a <= m.start() < b for a, b in spans):
+            continue
+        globals_.add(m[1])
+    return pairs, globals_
+
+
+# 已声明但扩展没有分支的条数上限（ratchet：只许降，不许升）。
+# 这些是历史欠账：要真正生效需要在 vibe-enforcer.ts 里写分支并测；
+# 别为了让数字好看去删 ENFORCE 注释 —— 那等于把「没检查」伪装成「检查了」。
+ACTION_PARITY_BASELINE = 19
+
+# 这 3 条的 action **故意不改**成扩展里那个名字 —— 改了就得到一个假门禁：
+#   R22 : 分支只是 notify，且 match=vibe\s+next 会在每次 next 上无条件喊“gate 不满足”；
+#         真实判定在 `vibe next` 自己的 blockers 输出里。
+#   R62 : check_call_sites 只回报“配置了 N 条检查”，永远 ok；真正挡人的是
+#         commit.py 的 commands.call_site_check（exit 8）。改成它 = 假绿。
+#   R28b: 同 id 的分支实现的是另一条规则（mock-only network 提示）；改名会让
+#         advance→done 时弹出无关的 mock 提醒。
+_DRIFT_EXPLAINED = {
+    "R22": "分支是每次 next 都喊的 notify，不是真检查；判定在 next 的 blockers",
+    "R62": "扩展侧是永远 ok 的桩；真门禁是 commit.py 的 call_site_check",
+    "R28b": "同 id 分支实现的是 mock-only network 那条，语义不同",
+}
+
+
+def check_action_parity(skill_md: Path | None = None,
+                        enforcer_path: Path | None = None) -> dict[str, list[str]]:
+    """declared action vs handled action（drift），以及完全没处理器的（missing）。"""
+    skill_md = skill_md or _find_skill_md()
+    enforcer = enforcer_path or skill_md.parent.joinpath(*_ENFORCER_REL)
+    pairs, globals_ = _enforcer_handlers(Path(enforcer))
+    by_id: dict[str, set[str]] = {}
+    for rid, act in pairs:
+        by_id.setdefault(rid, set()).add(act)
+
+    drift: list[str] = []
+    missing: list[str] = []
+    for rule in parse_enforce_rules(skill_md):
+        rid = rule["id"]
+        act = rule.get("action", "")
+        if (rid, act) in pairs or act in globals_:
+            continue
+        where = f"SKILL.md:{rule.get('_line', '?')} {rid}"
+        if rid in by_id:
+            note = _DRIFT_EXPLAINED.get(rid, "")
+            drift.append(
+                f"{where}: 声明 action={act}，扩展只处理 {sorted(by_id[rid])}"
+                + (f"（已知且故意：{note}）" if note else "")
+            )
+        else:
+            missing.append(
+                f"{where}: action={act} 无处理分支（hook={rule['hook']}）"
+            )
+    return {"drift": drift, "missing": missing}
+
+
 # ENFORCE rules that are Pi Extension only (no CLI equivalent by design).
-# If a rule is NOT in this list, we expect some CLI gate implementation.
 _PURE_EXTENSION_RULES = {
     # R1: agent_end gate check — purely Agent lifecycle, no CLI equivalent
     "R1",
@@ -159,7 +248,20 @@ def check_cli_implementations(skill_md: Path, project_root: str | None = None) -
 
 
 if __name__ == "__main__":
+    import sys
+
     skill_md = _find_skill_md()
+    if "--actions" in sys.argv:
+        parity = check_action_parity(skill_md)
+        print(f"ENFORCE 动作级: drift={len(parity['drift'])} "
+              f"missing={len(parity['missing'])} "
+              f"(baseline={ACTION_PARITY_BASELINE})")
+        for w in parity["drift"]:
+            print(f"  ❌ drift   {w}")
+        for w in parity["missing"]:
+            print(f"  ⚠️  missing {w}")
+        raise SystemExit(1 if parity["drift"] else 0)
+
     results = check_cli_implementations(skill_md)
     if results:
         print(f"ENFORCE consistency: {len(results)} warning(s)")

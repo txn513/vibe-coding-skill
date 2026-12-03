@@ -181,11 +181,24 @@ def _probe_targets(git_root: str, files: list[str]) -> list[str]:
 # the baseline green, called the mutation green, and reported PROBE_TOOTHLESS
 # with full confidence. A wrong answer stated confidently is worse than no
 # answer, so this is a refusal, not a warning.
+# 裸解释器 = 一条命令只有一个解释器可执行文件，它读 stdin、什么都不证明。
+# 必须包含**带版本号**的名字：`/usr/bin/python3.11` 在真实项目里比 `python3` 更常见，
+# 而 `"verify": ["python3.11", "-m", "pytest"]` 被当成 4 条独立命令后，第一条
+# 正是它 —— 漏判就会拿一个 exit 0 的空命令当判据，然后自信地报 TOOTHLESS
+# （2026-12-04 本机 homebrew python3.10 下实测复现）。
+_BARE_INTERPRETER_RE = re.compile(
+    r"^(?:python|py|node|nodejs|ruby|perl)\d*(?:\.\d+)*$"
+    r"|^(?:sh|bash|zsh|fish|dash|ksh)$",
+    re.IGNORECASE,
+)
+# 保留成名字面量，方便别的模块做提示文案时引用。
 _BARE_INTERPRETERS = {"python", "python3", "node", "sh", "bash", "zsh", "ruby", "perl"}
 
 
 def _looks_bare_interpreter(argv: list[str]) -> bool:
-    return len(argv) == 1 and os.path.basename(argv[0]) in _BARE_INTERPRETERS
+    return len(argv) == 1 and bool(
+        _BARE_INTERPRETER_RE.match(os.path.basename(argv[0]))
+    )
 
 
 def _verify_commands(project_root: str, run: list[str] | None) -> tuple[list[list[str]], str]:

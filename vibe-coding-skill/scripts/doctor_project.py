@@ -1116,10 +1116,27 @@ def doctor(project_root: str, budget_s: float | None = None, verbose: bool = Fal
     # 2026-10-28: this block was duplicated verbatim (P6 of
     # SKILL-PROPOSAL-20261028-VIBE-CLI-LATENCY) — ran twice per doctor
     # call and doubled any parity findings. Kept a single copy.
-    from enforce_consistency_check import check_cli_implementations, _find_skill_md
+    from enforce_consistency_check import (
+        check_cli_implementations,
+        check_action_parity,
+        ACTION_PARITY_BASELINE,
+        _find_skill_md,
+    )
     skill_md = _find_skill_md()
     for w in check_cli_implementations(skill_md):
         warnings.append(f"ENFORCE parity: {w}")
+
+    # 动作级：声明了 action，但 vibe-enforcer.ts 里没有那条分支 = 静默失效。
+    # 只报一行（明细按需跑 --actions），否则 19 条会把 doctor 的 5 行预算吃光，
+    # 而这个数字本身也不该靠“看不见”来维持。
+    parity = check_action_parity(skill_md)
+    broken = len(parity["missing"]) + len(parity["drift"])
+    if broken > ACTION_PARITY_BASELINE:
+        warnings.append(
+            f"ENFORCE 门禁自检: {broken} 条声明在扩展里没有对应分支"
+            f"（基线 {ACTION_PARITY_BASELINE}，门禁静默失效）；"
+            f"明细: python scripts/enforce_consistency_check.py --actions"
+        )
 
     return {"workflow": workflow, "issues": issues, "warnings": warnings}
 
