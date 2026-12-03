@@ -281,6 +281,18 @@ _GUARD_TAIL = [
 ]
 # 非 shell 钩子（`#!/usr/bin/env python3` 等）→ 注入 bash 段会让它**直接语法错** → 装完再也提交不了 ✗
 _SHELLS = ("sh", "bash", "dash", "ksh", "zsh")
+# 本 skill 生成过的**固定行**（用于 uninstall 识别「半标记残留」——
+#   用户手删了 BEGIN 或 END 时，只靠标记行会判错极性 ✗ 2026-12-03 评审 r2 blocking#1）
+_OWN_BODY = [
+    'python3 "$_MDL_SK" sync "$1" || exit 1',
+    'python3 "$_MDL_SK" diagrams || exit 1',
+    'python3 "$_MDL_SK" markers --coverage || exit 1',
+]
+
+
+def _own_lines() -> set:
+    return {ln.strip() for ln in [BEGIN, END] + _GUARD_HEAD + _GUARD_TAIL
+            + ["    " + b for b in _OWN_BODY]}
 # install.sh 写的段用的是另一套标记 → 见过就**不重复接**（否则 diagrams/markers 会跑两遍）
 _ALIEN_MARKER = "# >>> ledger-diagrams"
 
@@ -355,8 +367,17 @@ def cmd_init(root: pathlib.Path, cfg: dict, dry: bool) -> int:
     #   → 项目里必须有这份脚本，否则钩子只会打「脚本缺失 → 跳过」= **门禁空转** ✗（与 install.sh 同口径：都装一份）
     _dst = root / "scripts" / "markdown_ledger_diagrams.py"
     if _dst.resolve() != sk:
+        _sd = root / "scripts"
+        if _sd.exists() and not _sd.is_dir():
+            print(f"✗ {_sd} 是普通文件（不是目录）→ 无法放置 CLI ✗ 请先处理它", file=sys.stderr)
+            return 1
         if not dry:
-            _dst.parent.mkdir(parents=True, exist_ok=True)
+            _sd.mkdir(parents=True, exist_ok=True)
+            if _dst.is_file() and _dst.read_bytes() != sk.read_bytes():
+                # 🔴 目标已存在且内容不同 → **先备份**（与 install.sh 同口径，不静默覆盖用户改动）
+                _bak = _dst.with_suffix(_dst.suffix + ".bak")
+                _bak.write_bytes(_dst.read_bytes())
+                print(f"   ⚠️  已备份原 scripts/markdown_ledger_diagrams.py → {_bak.name}")
             _dst.write_bytes(sk.read_bytes())
             _dst.chmod(0o755)
         print(f"✓ scripts/markdown_ledger_diagrams.py: 已复制一份到本项目 ✓（钩子靠它定位 ✓）")
@@ -486,23 +507,37 @@ def cmd_uninstall(root: pathlib.Path) -> int:
         raw = p.read_bytes().decode("utf-8", errors="surrogateescape")
         nl = "\r\n" if "\r\n" in raw else "\n"
         txt = raw.replace("\r\n", "\n")
-        if BEGIN not in txt:
+        own = _own_lines()
+        stripped = {ln.strip() for ln in txt.split("\n")}
+        has_marker = (BEGIN.strip() in stripped) or (END.strip() in stripped)
+        # 「本段」的识别：有标记 **或** 出现 ≥3 行本 skill 固定行（半标记残留也能认出来）
+        n_own = len(own & stripped)
+        if not has_marker and n_own < 3:
             print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
             continue
-        keep, skip, seen_begin = [], False, True
+        keep, skip = [], False
         for ln in txt.split("\n"):
-            if ln.strip() == BEGIN.strip():
-                skip = True          # 未闭合也按「从 BEGIN 到文件末尾都是残留」处理 → 不会留活段
+            st = ln.strip()
+            if st == BEGIN.strip():
+                skip = True           # 未闭合也按「从 BEGIN 到文件末尾都是残留」处理
                 continue
-            if ln.strip() == END.strip():
+            if st == END.strip():
                 skip = False
                 continue
-            if not skip:
-                keep.append(ln)
+            if skip:
+                # 未闭合的 BEGIN（用户手删了 END）→ 只吃到「不属于本段」的第一行为止，
+                #   之后的行还给用户（否则会把用户自己的代码一起删掉 ✗ 评审 r2 blocking#1）
+                if st in own:
+                    continue
+                skip = False
+            # 半标记残留（用户手删了 BEGIN 或 END）→ 逐行删**我们自己生成的固定行**，
+            #   🔴 只删精确匹配的固定行 → **不会**碰用户自己写的行 ✗（评审 r2 blocking#1）
+            if st in own:
+                continue
+            keep.append(ln)
         rest = "\n".join(keep).strip()
-        # 只剩 shebang / 空白 **且本段确实存在过** → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
-        #   （`seen_begin` 已保证「没装过就不删」——否则会删掉用户自己的、恰好只有 shebang 的钩子 ✗）
-        if seen_begin and (not rest or rest == "#!/usr/bin/env bash"):
+        # 只剩 shebang / 空白 **且确实见过本段** → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
+        if has_marker and (not rest or rest == "#!/usr/bin/env bash"):
             p.unlink()
             print(f"✓ {name}: 只含本 skill 段 → 整个文件已删 ✓")
             continue
