@@ -85,8 +85,9 @@ python3 "$SK" doctor           # 体检 5 项 ✓ 只读 ✗
 | Pi | `$HOME/.pi/agent/skills/markdown-ledger-diagrams` |
 | Trae / 其它 | `$HOME/.trae-cn/skills/markdown-ledger-diagrams` |
 
-`init` 写进钩子的是**脚本自身解析出的绝对路径**（`Path(__file__).resolve()` ✓），
-所以你换宿主 / 换安装位置都不需要改钩子 ✗ —— 重跑一次 `init` 即可 ✓。
+`init` 写进钩子的是**运行时解析**（`$(git rev-parse --show-toplevel)/scripts/markdown_ledger_diagrams.py`）——
+**不是绝对路径** ✓，所以项目改名 / 包搬目录 / 换机器都**不会断链** ✓。
+`init` 会顺手把 CLI 复制一份到 `<项目>/scripts/`（钩子靠它定位 ✓）。
 
 装完就只能做两件事 ✓：**写台账**（§L ✓）和 **标标记**（§M ✓）。
 

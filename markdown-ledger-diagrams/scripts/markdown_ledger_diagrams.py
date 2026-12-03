@@ -277,24 +277,53 @@ _GUARD_TAIL = [
     "else",
     '  echo "⚠️  没有 python3 → 台账门禁跳过（不阻断提交）" >&2',
     "fi",
+    "unset _MDL_SK",   # 不污染宿主的全局命名空间
 ]
+# 非 shell 钩子（`#!/usr/bin/env python3` 等）→ 注入 bash 段会让它**直接语法错** → 装完再也提交不了 ✗
+_SHELLS = ("sh", "bash", "dash", "ksh", "zsh")
 # install.sh 写的段用的是另一套标记 → 见过就**不重复接**（否则 diagrams/markers 会跑两遍）
 _ALIEN_MARKER = "# >>> ledger-diagrams"
 
 
+def _interp_of(shebang: str) -> str:
+    """从 shebang 里取**解释器名**（`#!/usr/bin/env -S bash -e` → `bash`）"""
+    rest = shebang.strip()
+    if rest.startswith("#!"):
+        rest = rest[2:]
+    toks = rest.split()
+    if not toks:
+        return ""
+    interp = toks[0]
+    if interp.rsplit("/", 1)[-1] == "env":
+        toks = toks[1:]
+        while toks and toks[0].startswith("-"):   # env 的 -S / -i 等
+            toks = toks[1:]
+        interp = toks[0] if toks else ""
+    return interp.rsplit("/", 1)[-1]
+
+
 def _install_hook(path: pathlib.Path, body: list[str], dry: bool) -> str:
-    """幂等 ✓ 备份 ✓ 段插在**可执行体开头**（shebang 之后、任何早退守卫之前 ✓）"""
+    """幂等 ✓ 备份 ✓ 段插在**可执行体开头**（shebang 之后、任何早退守卫之前 ✓）
+    🔴 返回串以 `✗` 开头 = **拒绝注入**（调用方据此返回非 0）"""
     block = [BEGIN] + _GUARD_HEAD + ["    " + ln for ln in body] + _GUARD_TAIL + [END]
     if path.is_file():
-        txt = path.read_text(encoding="utf-8", errors="ignore")
-        stripped = {ln.strip() for ln in txt.split("\n")}
+        # 🔴 字节读 + surrogateescape 写回：不改用户的非 UTF-8 字节、不把 CRLF 归一化成 LF
+        raw = path.read_bytes().decode("utf-8", errors="surrogateescape")
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        txt = raw.replace("\r\n", "\n")
         # 幂等键 = 段标记**成对**存在（裸文件名会被「注释里提到」误判 ✗）
-        if BEGIN.strip() in stripped and END.strip() in stripped:
+        if BEGIN in txt and END in txt:
             return f"· {path.name}: 已含本段 ✓ 跳过（幂等 ✓）"
-        # install.sh 已经接过了 → 不重复接（否则判据跑两遍）
-        if _ALIEN_MARKER in stripped:
+        # install.sh 已经接过了 → 不重复接（子串判断：它的标记行后面还带说明文字 ✗ 整行相等会恒不命中）
+        if _ALIEN_MARKER in txt:
             return f"· {path.name}: 已由 install.sh 接好（`{_ALIEN_MARKER}` 段）✓ 跳过（不重复接 ✓）"
         lines = txt.rstrip("\n").split("\n")
+        # 非 shell 钩子 → 注入 bash 段会让它**直接语法错**（装完再也提交不了 ✗）→ 拒绝
+        if lines and lines[0].startswith("#!"):
+            _ip = _interp_of(lines[0])
+            if _ip not in _SHELLS:
+                return (f"✗ {path.name}: 不是 shell 钩子（shebang: {lines[0].strip()}）→ **拒绝注入**"
+                        f"（该文件未改动 ✓ 请手工接线）")
         # 🔴 落点 = **可执行体开头**：shebang 之后、跳过注释与空行、任何早退守卫之前
         #   「末尾」/「最后一个 exit 之前」都会被宿主的早退守卫挡住 → 段永不执行 ✗
         at = 1 if lines and lines[0].startswith("#!") else 0
@@ -303,10 +332,11 @@ def _install_hook(path: pathlib.Path, body: list[str], dry: bool) -> str:
         new = lines[:at] + block + [""] + lines[at:]
         how = f"插在第 {at + 1} 行（可执行体开头 ✓）"
         if not dry:
-            path.with_suffix(path.suffix + ".bak").write_text(txt, encoding="utf-8")
-            path.write_text("\n".join(new) + "\n", encoding="utf-8")
-            path.chmod(0o755)
-        return f"✓ {path.name}: 追加 ✓ {how}（已备份 .bak ✓ chmod +x ✓）"
+            path.with_suffix(path.suffix + ".bak").write_bytes(raw.encode("utf-8", errors="surrogateescape"))
+            path.write_bytes(nl.join(new).encode("utf-8", errors="surrogateescape") + nl.encode())
+            # 🔴 只保证可执行，**不放宽**用户故意设的权限（install.sh 同口径）
+            path.chmod(path.stat().st_mode | 0o100)
+        return f"✓ {path.name}: 追加 ✓ {how}（已备份 .bak ✓ 可执行位 ✓）"
     if not dry:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("#!/usr/bin/env bash\n" + "\n".join(block) + "\n", encoding="utf-8")
@@ -321,17 +351,33 @@ def cmd_init(root: pathlib.Path, cfg: dict, dry: bool) -> int:
     hd = hook_dir(root)
     sk = pathlib.Path(__file__).resolve()
     print(f"[init] 钩子目录 = {hd}{'（core.hooksPath ✓）' if hd != root / '.git' / 'hooks' else ''}")
+    # 🔴 钩子体用的是**运行时解析** `$(git rev-parse --show-toplevel)/scripts/markdown_ledger_diagrams.py`
+    #   → 项目里必须有这份脚本，否则钩子只会打「脚本缺失 → 跳过」= **门禁空转** ✗（与 install.sh 同口径：都装一份）
+    _dst = root / "scripts" / "markdown_ledger_diagrams.py"
+    if _dst.resolve() != sk:
+        if not dry:
+            _dst.parent.mkdir(parents=True, exist_ok=True)
+            _dst.write_bytes(sk.read_bytes())
+            _dst.chmod(0o755)
+        print(f"✓ scripts/markdown_ledger_diagrams.py: 已复制一份到本项目 ✓（钩子靠它定位 ✓）")
+    else:
+        print("· scripts/markdown_ledger_diagrams.py: 就是本脚本 ✓ 跳过")
     # 🔴 **commit-msg 侧只写子钩子**（G-9）：`commit-msg` 本体归 gate-kit dispatcher 独占
     #   → 抢同一个文件 = 后跑的覆盖先跑的 = 三方门禁静默失效 ✗
-    print(" " + _install_hook(hd / "commit-msg.ledger", ['python3 "$_MDL_SK" sync "$1" || exit 1'], dry))
+    _bad = 0
+    _out = _install_hook(hd / "commit-msg.ledger", ['python3 "$_MDL_SK" sync "$1" || exit 1'], dry)
+    print(" " + _out)
+    _bad += 1 if _out.startswith("✗") else 0
     _disp = hd / "commit-msg"
     _has_disp = _disp.is_file() and "gate-kit: dispatcher" in _disp.read_text(encoding="utf-8", errors="ignore")
     if not _has_disp:
         print("   ⚠️  本项目没有 gate-kit dispatcher → `commit-msg.ledger` 不会自动被调用")
         print("      （可手工跑 `bash .git/hooks/commit-msg.ledger <msgfile>`；或先跑 gate-kit 的 install.sh）")
-    print(" " + _install_hook(hd / "pre-commit",
-                             ['python3 "$_MDL_SK" diagrams || exit 1',
-                              'python3 "$_MDL_SK" markers --coverage || exit 1'], dry))
+    _out = _install_hook(hd / "pre-commit",
+                         ['python3 "$_MDL_SK" diagrams || exit 1',
+                          'python3 "$_MDL_SK" markers --coverage || exit 1'], dry)
+    print(" " + _out)
+    _bad += 1 if _out.startswith("✗") else 0
     # ── pi 扩展：**只装项目级** ✓ 绝不写 ~/.pi/agent/extensions/ ✗（2026-10-19 用户明确 ✗）──
     ext_src = sk.parent.parent / "pi-extension"
     ext_dir = root / ".pi" / "extensions"
@@ -386,6 +432,9 @@ def cmd_init(root: pathlib.Path, cfg: dict, dry: bool) -> int:
     print("\n── 下一步 ──")
     print("  ① 写台账（SKILL.md §L 有模板 ✓）② 每条政策行带 ✅/⏳/❓ ✓ ③ 跑 doctor 验 ✓")
     print("  ⚠️ 台账里 **0 条政策行** = 永远绿 ✗（门禁只保护你写下的政策 ✓ 不替你想政策 ✗）")
+    if _bad:
+        print(f"\n✗ {_bad} 个钩子**拒绝注入**（见上）→ 那些位置请手工接线 ✓", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -406,7 +455,8 @@ def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
         p = hd / name
         has = p.is_file() and "markdown_ledger_diagrams.py" in p.read_text(encoding="utf-8", errors="ignore") \
             and needles in p.read_text(encoding="utf-8", errors="ignore")
-        chk(has, f"{'②' if name == 'commit-msg' else '③'} {name} 调本 skill", f"跑 init ✓（或手工追加到 {p}）")
+        _num = "②" if name == "commit-msg.ledger" else "③"
+        chk(has, f"{_num} {name} 调本 skill", f"跑 init ✓（或手工追加到 {p}）")
         if p.is_file():
             chk(bool(p.stat().st_mode & 0o111), f"   {name} 可执行位", "chmod +x ✗（漏了=静默不跑 ✗）")
     chk((root / cfg["baseline"]).is_file(), "④ ratchet 基线存在", "跑一次 markers --coverage 自动建 ✓")
@@ -433,11 +483,16 @@ def cmd_uninstall(root: pathlib.Path) -> int:
         p = hd / name
         if not p.is_file():
             continue
-        txt = p.read_text(encoding="utf-8", errors="ignore")
-        keep, skip = [], False
+        raw = p.read_bytes().decode("utf-8", errors="surrogateescape")
+        nl = "\r\n" if "\r\n" in raw else "\n"
+        txt = raw.replace("\r\n", "\n")
+        if BEGIN not in txt:
+            print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
+            continue
+        keep, skip, seen_begin = [], False, True
         for ln in txt.split("\n"):
             if ln.strip() == BEGIN.strip():
-                skip = True
+                skip = True          # 未闭合也按「从 BEGIN 到文件末尾都是残留」处理 → 不会留活段
                 continue
             if ln.strip() == END.strip():
                 skip = False
@@ -445,12 +500,13 @@ def cmd_uninstall(root: pathlib.Path) -> int:
             if not skip:
                 keep.append(ln)
         rest = "\n".join(keep).strip()
-        # 只剩 shebang / 空白 → 这个文件本来就是本 skill 建的（如 commit-msg.ledger）→ 整个删掉 ✓
-        if not rest or rest == "#!/usr/bin/env bash":
+        # 只剩 shebang / 空白 **且本段确实存在过** → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
+        #   （`seen_begin` 已保证「没装过就不删」——否则会删掉用户自己的、恰好只有 shebang 的钩子 ✗）
+        if seen_begin and (not rest or rest == "#!/usr/bin/env bash"):
             p.unlink()
             print(f"✓ {name}: 只含本 skill 段 → 整个文件已删 ✓")
             continue
-        p.write_text(rest + "\n", encoding="utf-8")
+        p.write_bytes((rest + nl).encode("utf-8", errors="surrogateescape") if rest else b"")
         print(f"✓ {name}: 已移除本 skill 段落 ✓（其余部分未动 ✓）")
     print("· 若要彻底删除：再删 skill 目录 + " + CFG_REL + " ✓")
     return 0
