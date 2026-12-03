@@ -397,3 +397,79 @@ class VerifyCommandShapeTests(_Repo):
             with self.subTest(argv=argv):
                 self.assertFalse(mutation_probe._looks_bare_interpreter(argv))
 
+
+
+class RefactorExemptionTests(_Repo):
+    """行为不变的重构不该被判成「判据无牙」。
+
+    实测（2026-12-04）：把 `calc_total` 改名成 `compute_total`（3 文件、零行为
+    变化），探针给出 PROBE_TOOTHLESS 并断言「同一批改动不可能既改了行为又
+    verify 全过」—— 这句话对重构是假的。它会把作者逼去写一个"钉住改名"的
+    测试，或者跟工具吵一轮。
+
+    同一套体系里 churn 已经写明「legitimate refactors delete their own
+    scaffolding」，探针却没给同样的宽容 —— 这个类锁住这份宽容的边界：
+    **只按 spec 自述的 `> 类型: refactor` 生效**，同一份 diff 用 feature 声明
+    仍然照常判 TOOTHLESS。
+    """
+
+    VACUOUS = [sys.executable, "-c", "assert True"]
+
+    def _probe_as(self, spec_name: str, verify: list[str]) -> tuple[int, str]:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = mutation_probe.probe(
+                self.root, spec_name, base=self.base, run=verify, timeout=120
+            )
+        return rc, buf.getvalue()
+
+    def _write_refactor_spec(self, name: str = "refac-y") -> str:
+        path = Path(self.root) / ".agents" / "specs" / f"{name}.md"
+        path.write_text(
+            f"# {name}\n\n> 状态: in-progress\n> 类型: refactor\n\n"
+            "## 验收标准\n\n- [ ] AC1 行为不变（现有测试全绿）\n",
+            encoding="utf-8",
+        )
+        return name
+
+    def test_refactor_spec_skips_mutations_and_says_why(self):
+        self._commit_fix()
+        rc, out = self._probe_as(self._write_refactor_spec(), self.VACUOUS)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("verdict=PROBE_NA_REFACTOR", out)
+        self.assertIn("未做变异回滚", out)
+        self.assertIn("省下 1 组 verify", out)
+        # 不能悄悄跳过：必须说清是「预期」而不是「有牙」
+        self.assertNotIn("判据有牙", out)
+
+    def test_same_diff_under_feature_type_is_still_toothless(self):
+        """豁免只认声明，不认代码形状 —— 同一份 diff 换个类型就该恢复严格。"""
+        self._commit_fix()
+        self._write_refactor_spec()
+        strict_rc, strict_out = self._probe_as("feat-x", self.VACUOUS)
+        self.assertEqual(strict_rc, 2, strict_out)
+        self.assertIn("verdict=PROBE_TOOTHLESS", strict_out)
+
+    def test_missing_spec_falls_back_to_strict(self):
+        self._commit_fix()
+        rc, out = self._probe_as("no-such-spec", self.VACUOUS)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("verdict=PROBE_TOOTHLESS", out)
+
+    def test_na_marker_keeps_base_and_diff_for_staleness_check(self):
+        self._commit_fix()
+        rc, out = self._probe_as(self._write_refactor_spec(), self.VACUOUS)
+        self.assertEqual(rc, 0, out)
+        marker = [l for l in out.splitlines() if "vibe:probe:" in l][0]
+        self.assertIn(f"base={self.base[:12]}", marker)
+        self.assertRegex(marker, r"diff=[0-9a-f]{6,}")
+
+    def test_refactor_touching_tests_gets_an_assertion_warning(self):
+        self._commit_fix()
+        self._write("test_mod.py", "from mod import add\n\ndef test_add():\n    assert add(2, 3) == 5\n")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "test", "--no-verify")
+        rc, out = self._probe_as(self._write_refactor_spec(), self.VACUOUS)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("测试文件", out)
+        self.assertIn("断言没有被放宽", out)

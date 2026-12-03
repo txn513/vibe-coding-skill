@@ -48,14 +48,15 @@ import tempfile
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
 
-from commit import _runtime_files_by_extension  # noqa: E402  single source of truth
-from common import text_digest  # noqa: E402
+from commit import _runtime_files_by_extension, _is_test_path  # noqa: E402  single source of truth
+from common import text_digest, parse_spec_type  # noqa: E402
 from workflow_state import configured_commands, ensure_workflow  # noqa: E402
 
 VERDICT_BITE = "PROBE_BITE"
 VERDICT_TOOTHLESS = "PROBE_TOOTHLESS"
 VERDICT_BLOCKED = "PROBE_BLOCKED"
 VERDICT_WEAK = "PROBE_WEAK"
+VERDICT_NA_REFACTOR = "PROBE_NA_REFACTOR"
 
 # A delta this large is not "this change" — it is history since some old
 # baseline. Measured on a real project: one spec's evidence `Commit:` was 15,966
@@ -199,6 +200,29 @@ def _looks_bare_interpreter(argv: list[str]) -> bool:
     return len(argv) == 1 and bool(
         _BARE_INTERPRETER_RE.match(os.path.basename(argv[0]))
     )
+
+
+def _is_behavior_preserving_refactor(
+    project_root: str, spec_name: str, files: list[str]
+) -> bool:
+    """spec 自述为 refactor 时，回滚后 verify 仍绿是**预期**，不该判成「判据无牙」。
+
+    没有这条出口，探针会逼作者为一次改名写一个"钉住改名"的测试 —— 零收益；
+    而同一套体系里 churn 已经明确豁免重构（"legitimate refactors delete their
+    own scaffolding", SKILL 46b-3），探针却不给同样的宽容。
+
+    代价与边界（故意写清楚，别当成零成本）：
+      · 只认 spec 的 `> 类型: refactor`，那是作者的自述；把它当挡箭牌改行为，
+        与「声称已修复但没落盘」同类，属于声明造假，由评审的声明→hunk 映射去抓。
+      · 跳过会留下 `verdict=PROBE_NA_REFACTOR` 标记（可审计、可统计滥用）。
+      · diff 触及测试文件时，额外打一行提醒：断言可能被放宽，探针不再替你判。
+    """
+    spec_path = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
+    try:
+        with open(spec_path, encoding="utf-8") as handle:
+            return parse_spec_type(handle.read()) == "refactor"
+    except OSError:
+        return False
 
 
 def _verify_commands(project_root: str, run: list[str] | None) -> tuple[list[list[str]], str]:
@@ -441,14 +465,24 @@ def probe(
         print("   多条命令则是 `[[...], [...]]`；`[\"python3\", \"-m\", ...]` 会被当成 4 条独立命令。")
         return 4
 
+    na_refactor = _is_behavior_preserving_refactor(project_root, spec_name, files)
     print(f"🔬 变异探针：{spec_name}  ({base[:8]}..当前)")
     for argv in commands:
         print(f"   verify: {' '.join(argv)}  ← {source}")
     runs = 1 if mode == "all" else len(targets)
-    print(
-        f"   将运行 {runs + 1} 组 verify（1 组基线 + {runs} 组变异；"
-        f"每组 {len(commands)} 条命令）；单次超时 {timeout}s"
-    )
+    if na_refactor:
+        touched_tests = [f for f in files if _is_test_path(f)]
+        print("   类型=refactor → 行为不变：只跑基线，不做变异回滚。")
+        if touched_tests:
+            print(
+                f"   ⚠️  diff 触及 {len(touched_tests)} 个测试文件：评审时确认断言没有被放宽"
+                "—— 这一步探针不再替你判。"
+            )
+    else:
+        print(
+            f"   将运行 {runs + 1} 组 verify（1 组基线 + {runs} 组变异；"
+            f"每组 {len(commands)} 条命令）；单次超时 {timeout}s"
+        )
     if dirty:
         print("   包含未提交改动（已同步进临时 worktree，判定的是当前工作区状态）。")
     print()
@@ -469,6 +503,43 @@ def probe(
                     print(f"     {line[:160]}")
                 return 4
         print(f"   基线: {len(commands)} 条 verify 命令全部通过 ✓")
+
+        if na_refactor:
+            na_digest = _probed_diff_digest(git_root, base)
+            print()
+            print("结论: 行为不变的重构 —— 回滚后仍然全绿是**预期**，不是「判据无牙」。")
+            print(f"      未做变异回滚（省下 {len(targets)} 组 verify）。")
+            print("      若这条改动其实改了行为，把 spec 的 `> 类型:` 改回 feature/bug 再跑。")
+            na_marker = (
+                f"<!-- vibe:probe: verdict={VERDICT_NA_REFACTOR}; base={base[:12]}; "
+                f"diff={na_digest}; toothless=-; weak=-; bite=- -->"
+            )
+            print(na_marker)
+            if record:
+                payload = (
+                    f"$ vibe probe {spec_name} --base {base[:8]}\n"
+                    f"verdict={VERDICT_NA_REFACTOR}\n"
+                    "行为不变的重构：回滚后仍绿是预期，不构成「判据无牙」。\n\n"
+                    + na_marker
+                )
+                written = _record_into_material(project_root, spec_name, payload)
+                if written:
+                    print(f"\n📝 结论已写入评审材料: {os.path.basename(written)}")
+                else:
+                    print("\n⚠️  没有找到待决的评审材料（结论: pending），未写入。")
+            if as_json:
+                print(json.dumps(
+                    {
+                        "spec": spec_name,
+                        "base": base,
+                        "verdict": VERDICT_NA_REFACTOR,
+                        "skipped_mutations": len(targets),
+                        "results": [],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ))
+            return 0
 
         results: list[dict] = []
         if mode == "all":

@@ -673,9 +673,17 @@ project).
     expects RED. Green after a revert = that change is covered by nothing —
     the fixture-that-always-passes shape. Verdicts: PROBE_BITE (rc 0) /
     PROBE_TOOTHLESS (rc 2) / PROBE_WEAK (all failures structural: ImportError,
-    SyntaxError — code is referenced, behaviour is not asserted) / rc 4 when it
-    refuses to judge (red baseline, no runtime delta, or a baseline so old that
-    "reverting" means reverting months of work). `--record` writes the verdict
+    SyntaxError — code is referenced, behaviour is not asserted) /
+    PROBE_NA_REFACTOR (rc 0: the spec declares `> 类型: refactor`, so
+    behaviour is unchanged BY DEFINITION and staying green after a revert is
+    the expected result, not a missing assertion — only the baseline runs) /
+    rc 4 when it refuses to judge (red baseline, no runtime delta, or a
+    baseline so old that "reverting" means reverting months of work). The
+    exemption is keyed on the DECLARED type, never on the diff shape: a real
+    behaviour change mislabeled as refactor is a false declaration (same class
+    as 「已修复」with no matching hunk) and is the review's job; every skip
+    leaves a `verdict=PROBE_NA_REFACTOR` marker, so the bypass is countable.
+    `--record` writes the verdict
     into the pending review material; `record_review` re-checks that verdict
     against the current diff before accepting `approved`, so a probe cannot be
     run once and silently outlive the code it measured. The review material
@@ -1610,7 +1618,11 @@ fields fed a dead function; caught by code review r2 B2 / r3 B1, not by tests).
 
 When an Acceptance Criterion contains a numeric claim (e.g., "13 处", "5 个调用点"), the spec-ready or verify phase MUST include a grep/count command that reproduces the number. Agents must not estimate counts from memory.
 
-**Detection**: Advisory at spec-ready; projects may opt into hard gates via validate_spec.py.
+**Detection**: Advisory only — there is NO opt-in hard gate. (2026-12-04: this
+line previously claimed projects could "opt into hard gates via validate_spec.py";
+`validate_spec.py` has no such option and never had, so the sentence promised a
+switch that did not exist. Counts still must come from a command, but nothing
+blocks without one.)
 
 Source: 2026-07-23 NC2 candidate (AC "13 处" was actually 11).
 
