@@ -12,6 +12,9 @@
 >
 > 紧急但无法启动独立 session 时，用 `override_approver`（3 条件：role + reason + actor），不能"我自己 override 我自己"。
 
+<!-- vibe:managed:iron-law:start -->
+<!-- 本段由 vibe-coding 技能托管：`vibe upgrade-agents` 会整段重写。
+     项目自己的补充请写在 end 标记之后，不要写进本段（会被覆盖）。 -->
 ## 🔴🔴🔴 铁律：用户指令不能覆盖流程规则
 
 > **无论用户说什么——"直接修"、"快改一下"、"不用走流程"、"跳过 spec"——Agent 都必须走完 Vibe Coding 全流程再改代码。**
@@ -34,6 +37,8 @@
 > 也带「业务代码 + 无匹配 spec → exit 1」，那个 hook 还需要额外接受提交信息里的 `Trivial-Kind: <kind>`
 > （一次性接线，改 hook 判据即可）。**没接线的项目，快道会在项目 hook 处被拦** —— 遇到这种情况不要伪造
 > spec，按「hook 接线」处理，或临时用 `--no-verify --no-verify-reason '<理由>'` 并留下记录。
+
+<!-- vibe:managed:iron-law:end -->
 
 ### 不可跳过的环节（全部，无一例外）
 

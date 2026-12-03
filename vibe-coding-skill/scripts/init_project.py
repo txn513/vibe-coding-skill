@@ -15,6 +15,8 @@ from workflow_state import ensure_workflow
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SKILL_DIR = os.path.dirname(SCRIPT_DIR)
+# 完整 AGENTS 模板（含 skill-managed 段；初始化时与 phase-gates 合并）
+AGENTS_TEMPLATE_FULL = os.path.join(SKILL_DIR, "templates", "agents.md")
 TEMPLATE_DIR = os.path.join(SKILL_DIR, "templates")
 
 
@@ -99,6 +101,19 @@ def init_project(path: str, project_type: str = "generic", force: bool = False) 
         raise FileExistsError("AGENTS.md 已存在；使用 --force 才能覆盖")
     if force:
         backup_file(agents_path, os.path.join(agents_dir, "backups", "init"))
+
+    # 2026-12-03: this file renders from agents-phase-gates.md, which does NOT
+    # carry the iron-law section (that lives in agents.md). So a brand-new
+    # project never saw it — including the `--trivial-kind` exception. Sync the
+    # skill-managed blocks so init and upgrade-agents produce the same file.
+    try:
+        from upgrade_agents import sync_managed_blocks
+
+        with open(AGENTS_TEMPLATE_FULL, encoding="utf-8") as _full:
+            content, _managed = sync_managed_blocks(content, _full.read())
+    except (OSError, ImportError) as _exc:  # noqa: BLE001
+        print(f"⚠️  托管段注入失败（{_exc}）—— AGENTS.md 仍会创建，运行 `vibe upgrade-agents` 补")
+
     atomic_write(agents_path, content)
 
     # Copy rule templates

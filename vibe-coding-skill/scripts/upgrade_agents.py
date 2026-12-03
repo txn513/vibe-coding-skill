@@ -198,6 +198,75 @@ def _inject_mandatory_section(existing_text: str, template_text: str) -> tuple[s
 
 
 
+_MANAGED_RE = re.compile(
+    r"<!-- vibe:managed:([\w-]+):start -->\n.*?\n<!-- vibe:managed:\1:end -->",
+    re.DOTALL,
+)
+
+
+def _managed_insert_point(text: str) -> int:
+    """Where to insert a missing managed block.
+
+    Order of preference: after YAML front matter, else after the leading H1
+    title, else the top. Inserting before the project's own title reads wrong
+    ("铁律" above the project name) and, for a file starting with `---`, would
+    break the front matter entirely.
+    """
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end != -1:
+            next_line = text.find("\n", end + 4)
+            return len(text) if next_line == -1 else next_line + 1
+    if text.startswith("# "):
+        next_line = text.find("\n", 2)
+        if next_line != -1:
+            return next_line + 1
+    return 0
+
+
+def sync_managed_blocks(existing_text: str, template_text: str) -> tuple[str, list[str]]:
+    """Rewrite each `<!-- vibe:managed:<id>:... -->` block to match the template.
+
+    2026-12-03: the iron-law section only exists in templates/agents.md, while
+    this upgrader renders from agents-phase-gates.md — so a rule added to the
+    template reached NEW projects and never existing ones. Same class as the
+    rules-index bug fixed 2026-11-26, and it uses the same answer: the section
+    is marked as skill-managed and regenerated in place.
+
+    Safety rules (each has a test):
+      · replace only when BOTH markers are present exactly once, in order —
+        a half-deleted block would otherwise swallow the rest of the file;
+      · never touch anything outside the markers (string splice, so untouched
+        bytes stay byte-identical — no line-ending churn);
+      · missing block is INSERTED (after front matter), never merged by guess;
+      · idempotent: a second run reports no change.
+    """
+    changes: list[str] = []
+    for match in _MANAGED_RE.finditer(template_text):
+        block_id = match.group(1)
+        block = match.group(0)
+        start_tag = f"<!-- vibe:managed:{block_id}:start -->"
+        end_tag = f"<!-- vibe:managed:{block_id}:end -->"
+        starts = existing_text.count(start_tag)
+        ends = existing_text.count(end_tag)
+        if starts == 1 and ends == 1:
+            span_start = existing_text.index(start_tag)
+            span_end = existing_text.index(end_tag, span_start) + len(end_tag)
+            if existing_text[span_start:span_end] == block:
+                continue                # already current — idempotent
+            existing_text = existing_text[:span_start] + block + existing_text[span_end:]
+            changes.append(f"托管段: {block_id}（按模板重写）")
+        elif starts or ends:
+            # Half-present markers: refuse to guess. Rewriting here would delete
+            # everything between a stray start tag and end-of-file.
+            changes.append(f"托管段: {block_id} 标记不完整（start={starts} end={ends}），已跳过")
+        else:
+            at = _managed_insert_point(existing_text)
+            existing_text = existing_text[:at] + block + "\n\n" + existing_text[at:]
+            changes.append(f"托管段: {block_id}（缺失，已插入）")
+    return existing_text, changes
+
+
 def upgrade_agents(project_root: str, dry_run: bool = False) -> int:
     """Upgrade AGENTS.md from template. Returns exit code."""
     agents_path = os.path.join(project_root, "AGENTS.md")
@@ -265,6 +334,22 @@ def upgrade_agents(project_root: str, dry_run: bool = False) -> int:
     # Retrofit: inject AGENT-MANDATORY Session Recovery section if missing (2026-07-14)
     merged, mandatory_changes = _inject_mandatory_section(merged, template)
     changes += mandatory_changes
+
+    # 2026-12-03: skill-managed blocks (e.g. the iron-law section) live in
+    # templates/agents.md, which this function does NOT render from. Rewriting
+    # them by marker is what lets a rule reach EXISTING projects at all.
+    agents_template_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "templates", "agents.md",
+    )
+    if os.path.exists(agents_template_path):
+        try:
+            with open(agents_template_path, encoding="utf-8") as _tf:
+                agents_template = _tf.read()
+            merged, managed_changes = sync_managed_blocks(merged, agents_template)
+            changes += managed_changes
+        except OSError as _exc:
+            changes.append(f"警告: 托管段同步失败（{_exc}）")
 
     if merged.strip() == existing.strip():
         print("✅ AGENTS.md 已是最新，无需更新")

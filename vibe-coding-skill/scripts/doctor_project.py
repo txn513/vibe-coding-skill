@@ -1064,6 +1064,7 @@ def doctor(project_root: str, budget_s: float | None = None) -> dict:
     _check_stale_retro_action_items(project_root, warnings)
     _check_trivial_lane_hook_wiring(project_root, warnings)
     _check_commit_msg_hook(project_root, warnings)
+    _check_agents_managed_blocks(project_root, warnings)
 
     for name in _missing_auxiliaries():
         warnings.append(
@@ -1116,6 +1117,52 @@ _UNIQUE_FRONTMATTER_FIELDS = (
     "风险确认",
     "更新时间",
 )
+
+
+def _check_agents_managed_blocks(project_root: str, warnings: list[str]) -> None:
+    """Report skill-managed AGENTS.md blocks that are missing or out of date.
+
+    2026-12-03: a rule added to templates/agents.md reached only NEW projects —
+    `vibe upgrade-agents` renders from agents-phase-gates.md and never touched
+    the iron-law section. Marking the block as managed makes it rewritable, but
+    only when someone runs the upgrader; this is that reminder.
+    """
+    agents = Path(project_root) / "AGENTS.md"
+    template_path = Path(SKILL_DIR) / "templates" / "agents.md"
+    if not agents.is_file() or not template_path.is_file():
+        return
+    if not (Path(project_root) / ".agents" / "specs").is_dir():
+        return                          # project doesn't use the spec flow
+    try:
+        existing = agents.read_text(encoding="utf-8")
+        template = template_path.read_text(encoding="utf-8")
+    except OSError:
+        return
+    import re as _re
+
+    pattern = _re.compile(
+        r"<!-- vibe:managed:([\w-]+):start -->\n.*?\n<!-- vibe:managed:\1:end -->",
+        _re.DOTALL,
+    )
+    stale: list[str] = []
+    for match in pattern.finditer(template):
+        block_id = match.group(1)
+        start_tag = f"<!-- vibe:managed:{block_id}:start -->"
+        end_tag = f"<!-- vibe:managed:{block_id}:end -->"
+        if start_tag not in existing or end_tag not in existing:
+            stale.append(f"{block_id}（缺失）")
+            continue
+        s = existing.index(start_tag)
+        e = existing.index(end_tag, s) + len(end_tag)
+        if existing[s:e] != match.group(0):
+            stale.append(f"{block_id}（内容落后）")
+    if stale:
+        warnings.append(
+            "AGENTS.md 托管段落后于当前 Skill："
+            + ", ".join(stale)
+            + " —— 运行 `vibe upgrade-agents <project_root>` 同步"
+            "（只重写标记内内容，块外不动）。"
+        )
 
 
 def _check_commit_msg_hook(project_root: str, warnings: list[str]) -> None:

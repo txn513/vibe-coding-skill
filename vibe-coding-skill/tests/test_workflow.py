@@ -17058,6 +17058,16 @@ class UpgradeAgentsTests(unittest.TestCase):
                 "{{RULES_INDEX}}", gen_rules_index.build_index(_skill_md)
             )
 
+        # 2026-12-03: "current" now includes the skill-managed blocks, so the
+        # fixture must carry them — otherwise the file legitimately needs an
+        # update and "no churn" would assert the wrong thing.
+        full_template = (
+            Path(__file__).resolve().parent.parent / "templates" / "agents.md"
+        ).read_text(encoding="utf-8")
+        existing, _managed = upgrade_agents.sync_managed_blocks(
+            existing, full_template
+        )
+
         with tempfile.TemporaryDirectory() as tmp:
             agents_path = Path(tmp) / "AGENTS.md"
             agents_path.write_text(existing, encoding="utf-8")
