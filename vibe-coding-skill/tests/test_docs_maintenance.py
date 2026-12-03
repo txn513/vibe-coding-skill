@@ -257,15 +257,41 @@ class SpecStateGateGuidanceTests(unittest.TestCase):
     """
 
     def test_template_no_longer_keys_commit_gate_on_in_progress_only(self) -> None:
-        template = (SKILL_DIR / "templates" / "agents.md").read_text(encoding="utf-8")
-        self.assertNotIn("业务代码 + 无 in-progress spec", template)
+        # 2026-12-03: 三道防线 moved from templates/agents.md to
+        # references/agents-governance.md (`vibe governance`). The guidance still
+        # ships — it just isn't inlined into every AGENTS.md any more. Assert on
+        # the shipped text wherever it lives, so moving it again can't silently
+        # drop the lesson.
+        shipped = (
+            (SKILL_DIR / "references" / "agents-governance.md").read_text(encoding="utf-8")
+            + (SKILL_DIR / "templates" / "agents.md").read_text(encoding="utf-8")
+        )
+        self.assertNotIn("业务代码 + 无 in-progress spec", shipped)
         # The 三道防线 row must tell projects that `blocked` counts.
         gate_row = [
-            line for line in template.splitlines()
+            line for line in shipped.splitlines()
             if "pre-commit hook" in line and "业务代码" in line
         ]
         self.assertTrue(gate_row, "三道防线 pre-commit 行不见了")
         self.assertIn("blocked", gate_row[0])
+
+    def test_inlined_governance_stays_out_of_agents_template(self) -> None:
+        """The diet is a contract, not a one-off edit.
+
+        If someone pastes 阶段级约束 / 测试有效性 back into the template, every
+        project pays for it again on the next `vibe upgrade-agents` and the
+        175K-char AGENTS.md comes right back. Guard the boundary instead of
+        re-measuring it later.
+        """
+        template = (SKILL_DIR / "templates" / "agents.md").read_text(encoding="utf-8")
+        phase_gates = (SKILL_DIR / "templates" / "agents-phase-gates.md").read_text(encoding="utf-8")
+        for name, text in (("agents.md", template), ("agents-phase-gates.md", phase_gates)):
+            with self.subTest(template=name):
+                self.assertNotIn("## 阶段级约束", text)
+                self.assertNotIn("## 测试有效性", text)
+                self.assertNotIn("## 不可使用的逃逸路径", text)
+                # …and the entry point it points at must actually exist.
+                self.assertIn("vibe governance", text)
 
     def test_skill_md_distinguishes_write_gate_from_commit_gate(self) -> None:
         skill = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8")

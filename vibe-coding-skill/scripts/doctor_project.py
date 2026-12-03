@@ -375,17 +375,21 @@ def _audit_agents_outdated(project_root: str, warnings: list[str]) -> None:
     except OSError:
         return
 
-    # Heuristic: check for the presence of key new sections
-    if "## 阶段级约束" not in content:
+    # Heuristic: check for the presence of key new sections.
+    # 2026-12-03: the governance prose (阶段级约束 / 测试有效性 / 三道防线 / …)
+    # moved out of AGENTS.md into references/agents-governance.md, reachable via
+    # `vibe governance`. The markers therefore changed: an AGENTS.md that still
+    # inlines those sections is the OLD shape, not the new one.
+    if "## 规则在哪" not in content:
         warnings.append(
-            "AGENTS.md 模板已过期 (2026-07-12): 缺少 '阶段级约束' 章节。"
-            "建议: 运行 `vibe upgrade-agents <project> --dry-run` 预览合并（保留用户内容） "
-            "手动更新 AGENTS.md，或重新初始化项目。"
+            "AGENTS.md 模板已过期 (2026-12-03): 治理正文已搬到 references/agents-governance.md，"
+            "AGENTS.md 只留入口 + 规则索引。运行 `vibe agents-diet <project>` 预览可删章节"
+            "（只删模板原文，你改过的一律保留），确认后加 `--apply`。"
         )
-    elif "禁止直接使用 `git commit`" not in content:
+    elif "vibe governance" not in content:
         warnings.append(
-            "AGENTS.md 模板已过期: 缺少 '禁止直接使用 git commit' 约束。"
-            "建议: 手动添加或更新 AGENTS.md。"
+            "AGENTS.md 模板已过期: 「规则在哪」段没有指向 `vibe governance`，"
+            "Agent 会找不到搬走的治理正文。建议对照 templates/agents-phase-gates.md 更新。"
         )
 
 

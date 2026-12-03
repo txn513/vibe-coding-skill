@@ -745,6 +745,20 @@ def main() -> None:
     )
     rules_summary.add_argument("project_root", nargs="?", default=".", help="Project root")
 
+    agents_diet_cmd = sub.add_parser(
+        "agents-diet",
+        help="List AGENTS.md sections that are verbatim template boilerplate (now in `vibe governance`)",
+    )
+    agents_diet_cmd.add_argument("project_root", nargs="?", default=".", help="Project root")
+    agents_diet_cmd.add_argument("--apply", action="store_true", help="Back up, then remove the removable sections")
+    agents_diet_cmd.add_argument("--json", action="store_true", help="Machine-readable output")
+
+    governance_cmd = sub.add_parser(
+        "governance",
+        help="Print the governance text AGENTS.md no longer inlines (stage constraints, test validity, …)",
+    )
+    governance_cmd.add_argument("keyword", nargs="?", default="", help="Only print sections matching this keyword")
+
     version_bump_cmd = sub.add_parser(
         "version-bump",
         help="Skill self-maintenance: write VERSION = <HEAD>-<feat-slug> and land a chore commit. "
@@ -1345,6 +1359,18 @@ def main() -> None:
     elif args.operation == "install-precommit-hook":
         import install_precommit_hook
         raise SystemExit(install_precommit_hook.install_hook(args.project_root))
+    elif args.operation == "agents-diet":
+        import agents_diet as _diet
+        raise SystemExit(_diet.main([
+            args.project_root,
+            *(["--apply"] if args.apply else []),
+            *(["--json"] if args.json else []),
+        ]))
+    elif args.operation == "governance":
+        import agents_diet as _diet
+        raise SystemExit(
+            _diet.print_governance([args.keyword] if args.keyword else [])
+        )
     elif args.operation == "version-bump":
         raise SystemExit(version_bump.bump())
     elif args.operation == "verify":

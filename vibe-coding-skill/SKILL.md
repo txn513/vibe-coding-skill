@@ -727,6 +727,28 @@ project).
     must judge invalid and a genuine run must stay valid. Full
     protocol (split criteria, worktree baselines, metered-resource
     dispatch): `references/long-test-batch-protocol.md`.
+    46j. **AGENTS.md is an entry point, not a rulebook (D3)**:
+    governance prose that is identical in every project (阶段级约束 /
+    测试有效性 / 逃逸路径 / 三道防线 / 项目级建议) lives in
+    `references/agents-governance.md` and is read ON DEMAND via `vibe
+    governance [keyword]`. The templates keep only: identity, how to
+    run, where the rules live, three non-mechanizable judgements — plus
+    the managed iron-law block. Reason: no gate can prove the agent read
+    a 3,000-line file; inlining the same text that `SKILL.md` and the
+    checks already carry buys nothing and buries the rule that mattered.
+    Existing projects do NOT change automatically (`upgrade-agents` only
+    adds missing sections, never deletes) — `vibe agents-diet <root>`
+    reports which sections are verbatim boilerplate; `--apply` removes
+    ONLY those (every line must be findable in the governance file) and
+    backs up first. Any section with one edited line is reported as
+    customized and left untouched: deleting a partially-customized
+    section needs a human merge, not a flag. Measured on a mature
+    project: 6.8% of its AGENTS.md sits under moved headings, 0.1%
+    qualifies as verbatim — the remaining 93% is the project's own
+    R-D rules, which this tool must not guess about. Two guards:
+    template size is asserted in `tests/test_agents_diet.py`, and
+    `doctor` now flags the OLD shape (still inlining 阶段级约束) instead
+    of the new one.
 46. **Stage-stall is observable, not blocking**: When a spec stays in the same
     stage longer than its risk SLA (default: low 72h, medium 24h, high 8h),
     `status` and `next` print a low-priority advisory listing the spec, current
