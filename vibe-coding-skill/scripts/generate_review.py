@@ -246,8 +246,11 @@ def generate_review(
     # exactly what is NOT inlined.
     delta_section = ""
     delta_instruction = _plan_reference(project_root, spec_name)
+    # Cheap (scans the reviews dir) and needed by BOTH the delta section and the
+    # range fallbacks below: the previous round's `Commit:` is the only baseline
+    # available when the work is already committed and no evidence was recorded.
+    last = _last_decision(project_root, spec_name) if spec_name else None
     if since_last:
-        last = _last_decision(project_root, spec_name)
         if last:
             _section, _instruction = _prior_section(project_root, last)
             delta_section = _section
@@ -263,6 +266,7 @@ def generate_review(
     runtime_files = _runtime_files_in_diff(diff)
     probed_range = "工作区改动"
     _base = ""
+    _absence = ""
     if not runtime_files:
         # Work may already be committed (author reviewed late). Fall back to the
         # range the probe would use, so the nudge does not silently vanish — an
@@ -273,7 +277,7 @@ def generate_review(
             _base, _ = _base_from_evidence(project_root, spec_name or "")
         except Exception:  # noqa: BLE001
             _base = ""
-        _base = _base or ""
+        _base = _base or (last or {}).get("commit", "")
         if _base:
             try:
                 _committed = subprocess.run(
@@ -285,6 +289,13 @@ def generate_review(
             runtime_files = _runtime_files_in_diff(_committed)
             if runtime_files:
                 probed_range = f"{_base[:8]}..HEAD（改动已提交）"
+            else:
+                # A baseline with nothing after it is a DIFFERENT fact from
+                # "no baseline" — say which one it is.
+                _absence = f"自 {_base[:8]} 以来没有新的运行时改动"
+        else:
+            _absence = "工作区无改动，且找不到基线（无 evidence 的 Commit、也无上一轮评审记录）"
+
     if runtime_files:
         probe_section = (
             "## 变异探针（判据是否有牙）\n\n"
@@ -300,6 +311,10 @@ def generate_review(
         )
     else:
         probe_section = ""
+        if spec_name and _absence:
+            print(f"⚠️  未包含「变异探针」节：{_absence}。")
+            if "找不到基线" in _absence:
+                print("   要评审已提交的改动，先录 evidence，或单独跑 `vibe probe --base <sha>`。")
 
     # 2026-12-04: D-class (16% of one incident) was "a wrong approach patched
     # three times, then deleted". The reviewer cannot see it in a diff and the
@@ -309,7 +324,7 @@ def generate_review(
     try:
         import churn_scan
 
-        _churn = churn_scan.scan(project_root, spec_name or "")
+        _churn = churn_scan.scan(project_root, spec_name or "", base=_base)
     except Exception:  # noqa: BLE001 - never break review generation over this
         _churn = {"verdict": "CHURN_UNKNOWN"}
     # Literal, not the module attribute: the import above may have failed.

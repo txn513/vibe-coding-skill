@@ -412,6 +412,16 @@ def main() -> None:
                                  help="Reviewer session transcript path (B4)")
             command.add_argument("--token-summary", default="",
                                  help="Token usage summary (B4, self-reported)")
+            # 2026-12-04: this flag existed in generate_review.main() only, so
+            # `vibe review --since-last` died with "unrecognized arguments" and
+            # the whole incremental-review path was unreachable from the CLI.
+            # Every test called the function directly, which is exactly the
+            # "verified the function, not the entry point" mistake.
+            command.add_argument(
+                "--since-last",
+                action="store_true",
+                help="增量复审：带上上一轮 blocking + 作者声明映射，只审本轮 diff",
+            )
         if name == "plan":
             command.add_argument(
                 "--force",
@@ -1096,6 +1106,7 @@ def main() -> None:
             root, args.spec_name, args.reviewer,
             session_file=getattr(args, "session_file", ""),
             token_summary=getattr(args, "token_summary", ""),
+            since_last=getattr(args, "since_last", False),
         )
     elif args.operation in {"ui-contract", "ui-redesign-contract"}:
         result = create_ui_contract.create_ui_contract(

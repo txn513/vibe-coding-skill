@@ -657,6 +657,15 @@ project).
     project-specific. A `passed` evidence whose commands now fail is drift:
     the proof no longer holds. Sibling subcommand (not `vibe evidence
     --replay`) because the evidence recorder has four required positionals.
+    46b-1. **Re-review carries memory and a narrower mandate**: `vibe review
+    <project> <spec> --since-last` builds the next round from the previous
+    decision: it reprints that round's blocking findings, lists every
+    「已修复/已删除/已刷新」claim made since then as a checkbox that must map to a
+    hunk (an unmappable claim IS blocking — 8 of 13 rounds in one measured
+    incident were exactly that), and narrows the mandate to「核验上一轮的每条
+    blocking + 审查本次 diff」, explicitly telling the reviewer not to reopen
+    design trade-offs the plan review already settled. Without a usable prior
+    record it says so and falls back to a full round — never silently.
     46b-2. **A criterion that cannot go red proves nothing (B 类)**: `vibe
     probe <project> <spec> [--base <sha>]` reverts each changed runtime file in
     a throwaway `git worktree` (the working tree is never touched, uncommitted

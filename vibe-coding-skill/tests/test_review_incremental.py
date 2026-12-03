@@ -213,3 +213,83 @@ class ClaimMappingTests(unittest.TestCase):
         self._commit("chore: 顺手改了注释")
         text = self._re_review()
         self.assertIn("未从提交信息里识别到", text)
+
+
+class CliReachabilityTests(unittest.TestCase):
+    """The feature must be reachable from `vibe review`, not just the function.
+
+    2026-12-04: `--since-last` was added to generate_review.main() only, so the
+    CLI died with "unrecognized arguments: --since-last" — the incremental
+    review shipped, was tested, and was unusable. Every test called the function
+    directly, which is the same "verified the function, not the entry point"
+    mistake as the earlier `--all` flags.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = self._tmp.name
+        with redirect_stdout(io.StringIO()):
+            init_project.init_project(self.root, "generic", force=True)
+        (Path(self.root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: in-progress\n\n## 目标\n\n- X\n", encoding="utf-8"
+        )
+        (Path(self.root) / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@e.com")
+        _git(self.root, "config", "user.name", "t")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init", "--no-verify")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _cli(self, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS / "vibe.py"), "review", self.root, "feat-x", *args],
+            capture_output=True, text=True,
+        )
+
+    def test_since_last_is_accepted_by_the_cli(self):
+        first = self._cli()
+        self.assertEqual(first.returncode, 0, first.stderr[-400:])
+        path = [l for l in first.stdout.splitlines() if "review-" in l][0].split(": ")[-1]
+        text = Path(path).read_text(encoding="utf-8").replace(
+            "> Decision-Record: pending", "> Decision-Record: " + "a" * 16
+        )
+        Path(path).write_text(text, encoding="utf-8")
+
+        (Path(self.root) / "a.py").write_text("x = 2\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "fix: 已删除旧守卫", "--no-verify")
+
+        second = self._cli("--since-last")
+        self.assertEqual(second.returncode, 0, second.stderr[-400:])
+        self.assertNotIn("unrecognized arguments", second.stderr)
+        material = Path([l for l in second.stdout.splitlines() if "review-" in l][-1].split(": ")[-1])
+        body = material.read_text(encoding="utf-8")
+        self.assertIn("## 上一轮结论", body)
+        self.assertIn("已删除旧守卫", body)
+
+    def test_missing_baseline_is_announced_not_silent(self):
+        """Committed work + no evidence: say WHY the probe section is absent."""
+        (Path(self.root) / "b.py").write_text("y = 1\n", encoding="utf-8")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "feat: add b", "--no-verify")
+        proc = self._cli()
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        self.assertIn("未包含「变异探针」节", proc.stdout)
+        self.assertIn("找不到基线", proc.stdout)
+
+    def test_baseline_with_nothing_after_it_says_so(self):
+        """REVERSE PROBE: "no baseline" and "nothing since baseline" are
+        different facts; conflating them produced a misleading message."""
+        first = self._cli()
+        path = [l for l in first.stdout.splitlines() if "review-" in l][0].split(": ")[-1]
+        text = Path(path).read_text(encoding="utf-8").replace(
+            "> Decision-Record: pending", "> Decision-Record: " + "a" * 16
+        )
+        Path(path).write_text(text, encoding="utf-8")
+        proc = self._cli("--since-last")
+        self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
+        self.assertIn("没有新的运行时改动", proc.stdout)
+        self.assertNotIn("找不到基线", proc.stdout)
