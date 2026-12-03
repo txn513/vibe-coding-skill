@@ -301,12 +301,6 @@ _GUARD_UNIQUE = [
 ]
 
 
-def _own_lines() -> set:
-    """本段**全部**行（用于「段内/未闭合段」的判定 —— 含通用 shell 行）"""
-    return {ln.strip() for ln in [BEGIN, END] + _GUARD_HEAD + _GUARD_TAIL
-            + ["    " + b for b in _OWN_BODY]}
-
-
 def _unique_own_lines() -> set:
     """本段**独有**行（段外出现也只可能是本 skill 的残留 → 可安全删除）"""
     return {ln.strip() for ln in [BEGIN, END] + _GUARD_UNIQUE
@@ -517,6 +511,7 @@ def cmd_doctor(root: pathlib.Path, cfg: dict) -> int:
 
 def cmd_uninstall(root: pathlib.Path) -> int:
     hd = hook_dir(root)
+    bad = 0
     # 🔴 只删自己写的子钩子（G-9）—— `commit-msg` 本体是 dispatcher / vibe 的 ✗
     for name in ("commit-msg.ledger", "pre-commit"):
         p = hd / name
@@ -525,42 +520,50 @@ def cmd_uninstall(root: pathlib.Path) -> int:
         raw = p.read_bytes().decode("utf-8", errors="surrogateescape")
         nl = "\r\n" if "\r\n" in raw else "\n"
         txt = raw.replace("\r\n", "\n")
-        own = _own_lines()          # 本段全部行（含通用 shell 行）
-        uniq = _unique_own_lines()  # 本段独有行（含 _MDL_SK / 我们特有的文案 / 标记 / body）
+        uniq = _unique_own_lines()
         stripped = {ln.strip() for ln in txt.split("\n")}
-        has_marker = (BEGIN.strip() in stripped) or (END.strip() in stripped)
-        if not has_marker and len(uniq & stripped) < 2:
-            print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
+        lines = txt.split("\n")
+        idx_b = [i for i, ln in enumerate(lines) if ln.strip() == BEGIN.strip()]
+        idx_e = [i for i, ln in enumerate(lines) if ln.strip() == END.strip()]
+        # 🔴 2026-12-03 评审 r4 blocking#1/#2：**只按标记区间精确删**，不对行内容做任何猜测。
+        #   之前按「连续本段行块」判（行集合 + 阈值）在两种真实布局下都出过事故：
+        #     · 分隔空行被删掉时，用户的 `if command -v python3 …` 被并进块里删掉 → 语法错
+        #     · 段被删到只剩两个标记时，块只有 2 行 < 阈值 → 标记不删却打印「已移除」
+        #   → 现在：成对标记 = 精确删区间；残缺/多段/顺序异常 = **一律不动 + 明确报错要人工处理**
+        #     （r1 原始期望就允许「明确报错要求人工处理」，只是不许谎报成功）
+        pairs, ok_pairs = [], True
+        for b in idx_b:
+            e = next((x for x in idx_e if x > b), None)
+            if e is None:
+                ok_pairs = False
+                break
+            pairs.append((b, e))
+        if not idx_b and not idx_e:
+            if len(uniq & stripped) < 2:
+                print(f"· {name}: 没有本 skill 段 ✓ 未动（不谎报「已移除」✗）")
+                continue
+            ok_pairs = False  # 有本段独有行但一个标记都没有 → 也是残缺，不猜
+        if not ok_pairs or len(pairs) != len(idx_b) or len(pairs) != len(idx_e):
+            print(f"✗ {name}: 检测到**残缺/异常的段标记**（BEGIN×{len(idx_b)} / END×{len(idx_e)}）"
+                  f"→ 为避免误删你自己的代码，**未改动该文件**", file=sys.stderr)
+            print(f"   请手工删除包含 `_MDL_SK` 的那几行（或先恢复成完整的 BEGIN/END 段再跑 uninstall）",
+                  file=sys.stderr)
+            bad += 1
             continue
-        # 🔴 2026-12-03 评审 r2/r3：手删半个标记（只剩 BEGIN 或只剩 END）时必须**两种极性都清干净**，
-        #   且**不能**碰用户自己的行 —— 段永远是**连续**的一段，所以按「连续的本段行块」处理：
-        #   · 一块 ≥3 行 **且** 含至少 1 行**本段独有**行 → 是本段 → 丢掉
-        #   · 否则（例如用户自己的 if/else/fi 恰好 3 行）→ 原样保留 ✓
-        out, buf = [], []
-
-        def _flush() -> None:
-            nonlocal buf
-            if buf:
-                if not (len(buf) >= 3 and any(ln.strip() in uniq for ln in buf)):
-                    out.extend(buf)
-                buf = []
-
-        for ln in txt.split("\n"):
-            if ln.strip() in own:
-                buf.append(ln)
-            else:
-                _flush()
-                out.append(ln)
-        _flush()
-        rest = "\n".join(out).strip()
-        # 只剩 shebang / 空白 **且确实见过本段** → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
-        if has_marker and (not rest or rest == "#!/usr/bin/env bash"):
+        for b, e in reversed(pairs):
+            del lines[b:e + 1]
+        rest = "\n".join(lines).strip()
+        # 只剩 shebang / 空白 → 这个文件本来就是本 skill 建的 → 整个删掉 ✓
+        if not rest or rest == "#!/usr/bin/env bash":
             p.unlink()
             print(f"✓ {name}: 只含本 skill 段 → 整个文件已删 ✓")
             continue
         p.write_bytes((rest + nl).encode("utf-8", errors="surrogateescape") if rest else b"")
         print(f"✓ {name}: 已移除本 skill 段落 ✓（其余部分未动 ✓）")
     print("· 若要彻底删除：再删 skill 目录 + " + CFG_REL + " ✓")
+    if bad:
+        print(f"\n✗ {bad} 个钩子有**残缺段**未清理（见上）→ 请手工处理 ✓", file=sys.stderr)
+        return 1
     return 0
 
 
