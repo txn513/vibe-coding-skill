@@ -3796,23 +3796,30 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     return cleaned, state
 
 
-def _reason_is_substantive(reason: str, min_chars: int = 8) -> bool:
+def _reason_is_substantive(reason: str, min_chars: int = 4) -> bool:
     """豁免理由是否含有可审计的实质内容。
 
-    判据故意宽松——不是要审查措辞，而是拦住「x」「.」「1」这类纯占位符：
-      · 去空白后至少 min_chars 个字符（中文一个字算一个）；
-      · 至少含一个非标点字符（避免 ``"......xxxx"`` 这种撑长度的写法）。
+    判据故意宽松——不是审查措辞，而是拦住纯占位符（`x`、`1`、`.`、`xxxx`）：
+      · 去空白后至少 min_chars 个字符；
+      · 至少含一个字母/数字/汉字；
+      · 不能是同一个字符重复（`xxxx`、`....` 这类撑长度的写法）。
 
-    为什么需要：`--no-spec-reason` 会跳过「业务代码必须有进行中 spec」这道硬门，
-    而它的理由只写进 `No-Spec-Reason` trailer 供人事后审计。单字符理由让
-    trailer 变成形式，`git log | grep No-Spec-Reason` 看不出任何东西。
-    docs/config 改动仍然不需要理由（本来就不触发该门禁）。
+    阈值为什么是 4 而不是 8：中英文信息密度不同。`线上故障先修` 只有 6 个字符
+    却是一个完整理由，`hotfix` 也只有 6。2026-12-04 首版用 8 字符，实测把
+    `紧急修复`(4)、`修线上`(3)、`hotfix`(6) 全部误拦 —— 比漏拦更糟，因为它
+    逼人写废话凑长度，trailer 反而更没信息。
+
+    为什么需要这道判定：`--no-spec-reason` 会跳过「业务代码必须有进行中 spec」
+    这道硬门，理由只写进 `No-Spec-Reason` trailer 供人事后审计。单字符理由
+    让 trailer 变成形式，`git log | grep No-Spec-Reason` 看不出任何东西。
     """
     text = (reason or "").strip()
     if len(text) < min_chars:
         return False
-    # 至少要有一个字母/数字/汉字，不能全是标点空白
-    return bool(re.search(r"[0-9A-Za-z\u4e00-\u9fff]", text))
+    if not re.search(r"[0-9A-Za-z\u4e00-\u9fff]", text):
+        return False
+    # 同一字符重复（xxxx / .... / ----）不算内容
+    return len(set(text)) > 1
 
 
 def _unreadable_message_file(argv: list[str]) -> str:

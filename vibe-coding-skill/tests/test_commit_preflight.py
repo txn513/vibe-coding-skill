@@ -291,8 +291,21 @@ class NoSpecReasonStrengthTests(unittest.TestCase):
         self.assertFalse(commit._reason_is_substantive("1"))
         self.assertFalse(commit._reason_is_substantive("........"))
         self.assertFalse(commit._reason_is_substantive("  a  "))
+        self.assertFalse(commit._reason_is_substantive("xxxx"))
         self.assertTrue(commit._reason_is_substantive("hotfix: 线上 500 先修"))
         self.assertTrue(commit._reason_is_substantive("docs-only refactor"))
+
+    def test_short_chinese_reason_is_accepted(self) -> None:
+        """首版 8 字符阈值把合理的中文理由全拦了（2026-12-04 实测）。
+
+        `紧急修复`(4 字)、`线上故障先修`(6 字)、`hotfix`(6) 都是完整理由；
+        拦下来只会逼人写废话凑长度，trailer 反而更没信息。
+        """
+        for reason in ("紧急修复", "线上故障先修", "hotfix", "紧急：修支付"):
+            self.assertTrue(
+                commit._reason_is_substantive(reason),
+                f"{reason!r} 是合理理由，不应被拒",
+            )
 
     def _repo(self) -> str:
         tmp = tempfile.TemporaryDirectory()
