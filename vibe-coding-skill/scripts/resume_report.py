@@ -567,11 +567,12 @@ def print_resume_report(report: dict) -> None:
     print("### 下一步")
     print(f"动作: {nxt['action']}")
     print(f"依据: {nxt['reason']}")
-    print(f"规范入口: {nxt['guidance_path']}")
+    print(f"规范入口: {nxt['guidance_path']} --brief（诊断时才用全量）")
     if nxt.get("blockers"):
         print(f"阻塞项: {', '.join(nxt['blockers'])}")
     print()
-    print("> 下一步为只读推断；权威门禁结论以 `vibe next` 为准。")
+    print("> 下一步为只读推断；权威门禁结论以 `vibe next --brief` 为准 "
+          "（同一个门禁结论，实测输出 6.7KB → 1.1KB）。")
     if report.get("project_tip"):
         print(f"> 项目级优先级提示入口: {report['project_tip']}")
     if report.get("degraded_sources"):

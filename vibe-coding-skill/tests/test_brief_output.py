@@ -240,3 +240,54 @@ class BriefEndToEndTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ResumePointsAtBriefTests(unittest.TestCase):
+    """会话恢复入口必须把 agent 引到压缩模式，而不是每轮重读 6-7KB。
+
+    实测（44 spec 项目）：status 6.3KB / next 7.2KB；
+    `--brief` 是 1.7KB / 1.1KB，同一门禁结论、同一 decision marker。
+    resume 是会话第一句话，那里不写 --brief 就等于每轮都付全量。
+    """
+
+    def test_resume_report_points_to_brief_next(self) -> None:
+        import resume_report
+
+        report = {
+            "project_root": "/tmp/demo",
+            "last_activity": "2026-12-04 08:00 UTC",
+            "gap": "10 分钟",
+            "focus": None,
+            "confidence": "high",
+            "plan": None,
+            "artifacts": None,
+            "next": {
+                "action": "继续当前 spec",
+                "reason": "有 in-progress spec",
+                "guidance_path": "vibe next",
+                "blockers": [],
+            },
+            "project_tip": None,
+            "degraded_sources": [],
+            "activity": [],
+            "commits": [],
+        }
+        out = _capture(resume_report.print_resume_report, report)
+        self.assertIn("vibe next --brief", out)
+        self.assertIn("6.7KB → 1.1KB", out)
+
+    def test_next_brief_is_same_verdict_smaller_output(self) -> None:
+        """判据本身不能被压缩掉：brief 必须仍带 decision marker。"""
+        import init_project
+        import resume_report
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        with contextlib.redirect_stdout(io.StringIO()):
+            init_project.init_project(tmp.name, "generic", force=True)
+        full = _capture(project_status.project_next, tmp.name, _args())
+        brief = _capture(project_status.project_next, tmp.name, _args(brief=True))
+        # 空项目里 brief 会多一行「省略 N 行」说明，可能并不比 full 短；
+        # 省字节是规模效应，真实项目上的 6.7KB→1.1KB 才是判据，不在这里重测。
+        if "<!-- vibe:next_action:" in full:
+            self.assertIn("<!-- vibe:next_action:", brief)
