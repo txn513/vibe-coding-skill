@@ -128,7 +128,19 @@ def run_preflight(
 
     runtime = _commit._runtime_files_by_extension(files, project_root=root)
 
-    # ── 1. spec 门禁（exit 1 的来源）────────────────
+    # ── 1. git index.lock 残留（提交会直接 fatal）──
+    lock = os.path.join(root, ".git", "index.lock")
+    if os.path.exists(lock):
+        blockers.append((
+            "git index.lock 残留：git 会直接拒绝任何写操作",
+            [
+                "先确认没有 git 进程在跑：pgrep -fl 'git (commit|add|status)'",
+                "确认无进程后再删：rm .git/index.lock",
+                "不要不看进程就直接删——可能删掉正在运行的 git 的锁",
+            ],
+        ))
+
+    # ── 2. spec 门禁（exit 1 的来源）────────────────
     bypass_doc = quick or trivial_kind or no_spec_reason.strip() or no_verify
     if runtime and not bypass_doc and _commit._no_spec_in_progress_block(
         root, commit_message, files=files
@@ -190,7 +202,31 @@ def run_preflight(
             skeleton,
         ))
 
-    # ── 5. 项目侧 hook（skill 无法预判）────────────
+    # ── 6. 提交范围 vs spec 涉及范围（范围蔓延）──────
+    # 复盘第 2 条：改了 scripts 下的 py 触发副本漂移检查，一次同步把提交
+    # 从 12 个文件涨到 21 个。这些文件是**工具自动带进来的**，作者往往没意识到，
+    # 而评审要点第一条就是「范围蔓延」。这里只报不拦——副本同步是合法行为。
+    try:
+        active = _commit._get_active_specs(root)
+    except Exception:  # noqa: BLE001
+        active = []
+    if len(active) == 1:
+        try:
+            import generate_review as _gr
+            declared = _gr._spec_scope_paths(root, active[0])
+        except Exception:  # noqa: BLE001
+            declared = []
+        if declared:
+            outside = [f for f in files if not _gr._pathspec_matches(f, declared)]
+            if outside:
+                advisories.append((
+                    f"本次提交有 {len(outside)} 个文件不在 spec `{active[0]}` 的涉及范围内",
+                    [f"· {f}" for f in outside[:10]]
+                    + (["· … 还有 %d 个" % (len(outside) - 10)] if len(outside) > 10 else [])
+                    + ["副本同步/工具自动带进来的文件属于这种情况，合法但要确认不是范围蔓延。"],
+                ))
+
+    # ── 7. 项目侧 hook（skill 无法预判）────────────
     hooks = _hooks_that_will_run(root)
     if hooks:
         advisories.append((

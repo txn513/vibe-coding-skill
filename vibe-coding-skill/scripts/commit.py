@@ -3215,6 +3215,25 @@ def commit(
         # over-broad use (e.g. Trivial-Kind: config on a 300-line diff).
         full_message += "\nTrivial-Kind: " + trivial_kind
 
+    # 2026-12-04: 空 message 会一路走到「Generic specs 自动补 spec: <name>」分支，
+    # 而那一刻 commit_message 是空串 → 结果是 "\n\nspec: <name>"，git 去掉前导
+    # 空行后**整条提交信息的 subject 就是 `spec: <name>`**。实测（第 4 组复盘
+    # §5）这类「垃圾 commit」真的发生过：作者以为 -F 的文件生效了，实际没有。
+    # 这里在写 COMMIT_EDITMSG 之前拦下：subject 只有自动补的那句 = 没有主题。
+    _probe_subject = next(
+        (ln.strip() for ln in (commit_message or "").splitlines() if ln.strip()), ""
+    )
+    if not _probe_subject or re.fullmatch(
+        r"spec:\s*[A-Za-z0-9._-]+", _probe_subject
+    ):
+        print("🔒 提交信息没有主题（只有自动补的 `spec: <name>`）。")
+        print("   常见原因：`-F <file>` 指向的文件不存在/不可读，或 `-m` 传了空串。")
+        print("   修法：给一条真实主题，例如")
+        print('     vibe commit <project> -m "fix(hook): 补齐 .ledger 断言"')
+        print("   （不自动替你编一个主题：那样的提交在 git log 里无法回溯）")
+        print("<!-- vibe:commit_empty_subject: blocked -->")
+        return 15
+
     # Write COMMIT_EDITMSG (lets pre-commit hooks read the full message)
     commit_editmsg_path = _resolve_commit_editmsg_path(project_root)
     try:
@@ -3758,6 +3777,36 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     return cleaned, state
 
 
+def _unreadable_message_file(argv: list[str]) -> str:
+    """返回 `-F/--file` 指向但读不到的文件路径（没有则空串）。
+
+    2026-12-04：`_extract_commit_message` 只认 `-m`，`-F` 从来没被解析，所以
+    `vibe commit . -F /tmp/typo.txt` 静默通过 step 1（marker 里 message 为空），
+    step 2 于是把「自动补的 spec: <name>」当成整条提交信息提交。实测复现。
+    git 本身对缺失的 -F 会 fatal，但我们的 argv 会先经过自己组装，不能指望它。
+    """
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        path = ""
+        if arg in ("-F", "--file") and i + 1 < len(argv):
+            path = argv[i + 1]
+            i += 2
+        elif arg.startswith("--file="):
+            path = arg[len("--file="):]
+            i += 1
+        elif arg.startswith("-F") and len(arg) > 2:
+            path = arg[2:]
+            i += 1
+        else:
+            i += 1
+            continue
+        # `-F -` 表示从 stdin 读，合法
+        if path and path != "-" and not os.path.isfile(path):
+            return path
+    return ""
+
+
 def run(argv: list[str]) -> int:
     """Entry point used by both the CLI and the vibe.py dispatcher.
 
@@ -3766,6 +3815,14 @@ def run(argv: list[str]) -> int:
     handling without spinning up a full commit flow.
     """
     argv, state = _parse_manual_argv(argv)
+    if len(argv) > 1:
+        _bad_msg_file = _unreadable_message_file(argv[1:])
+        if _bad_msg_file:
+            print(f"❌ 提交信息文件不存在或不可读: {_bad_msg_file}")
+            print("   `-F <file>` 指向的文件必须已存在——否则本次提交会没有主题，")
+            print("   而工具只会补一句 `spec: <name>`，在 git log 里无法回溯。")
+            print("   修法：先写出该文件，或直接用 `-m \"<主题>\"`。")
+            return 2
     if state.get("fatal"):
         # Parser already printed the reason (e.g. --review-summary-file
         # unreadable). Usage-error exit, consistent with missing argv.

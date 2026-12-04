@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import subprocess
 import sys
@@ -30,7 +31,9 @@ def _git(root: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
 
 
-class CommitPreflightTests(unittest.TestCase):
+class _PreflightHelpers:
+    """只提供夹具，不含测试 —— 继承它不会重复跑父类用例。"""
+
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = self._tmp.name
@@ -53,6 +56,8 @@ class CommitPreflightTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
+
+class CommitPreflightTests(_PreflightHelpers, unittest.TestCase):
     # ── 只读性 ────────────────────────────────────────
     def test_preflight_does_not_stage_or_mark(self) -> None:
         self._write("src/main.py")
@@ -140,3 +145,89 @@ class CommitPreflightTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreflightNewChecksTests(_PreflightHelpers, unittest.TestCase):
+    """复盘里被漏掉的三条：index.lock、空 message、范围蔓延。"""
+
+    def test_stale_index_lock_is_a_blocker(self) -> None:
+        """复盘 §1 第 6 条：git index.lock 残留导致提交直接失败。"""
+        self._write("docs/notes.md", "# n\n")
+        (Path(self.root) / ".git" / "index.lock").write_text("", encoding="utf-8")
+        rc, out = self._run()
+        self.assertEqual(rc, 1)
+        self.assertIn("index.lock", out)
+        self.assertIn("pgrep", out, "必须提醒先查进程再删，不能直接删")
+
+    def test_out_of_scope_files_are_reported(self) -> None:
+        """复盘 §1 第 2 条：副本同步让提交从 12 个文件涨到 21 个。"""
+        (Path(self.root) / ".agents" / "specs" / "feat-y.md").write_text(
+            "# feat-y\n\n> 状态: in-progress\n\n## 涉及范围\n\n"
+            "- **修改文件**: `src/a.py`\n",
+            encoding="utf-8",
+        )
+        self._write("src/a.py")
+        self._write("unrelated.txt", "x\n")
+        _rc, out = self._run()
+        self.assertIn("不在 spec `feat-y` 的涉及范围内", out)
+        self.assertIn("unrelated.txt", out)
+
+
+class EmptyMessageGuardTests(unittest.TestCase):
+    """空提交信息不能变成 `spec: <name>` 的垃圾 commit。
+
+    2026-12-04 实测（复盘 §5「一次错误提交」）：`-F` 指向不存在的文件时 step 1
+    静默通过，message 为空 → 自动补 `spec: <name>` → **整条提交信息的 subject
+    就是 `spec: feat-x`**。git log 里无法回溯这次提交干了什么。
+    """
+
+    def _repo(self) -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        with redirect_stdout(io.StringIO()):
+            init_project.init_project(root, "generic", force=True)
+        wf = Path(root) / ".agents" / "workflow.json"
+        data = json.loads(wf.read_text(encoding="utf-8"))
+        data.setdefault("commands", {})["verify_scope"] = [["true"]]
+        wf.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        (Path(root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: in-progress\n", encoding="utf-8"
+        )
+        (Path(root) / "src").mkdir(exist_ok=True)
+        (Path(root) / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "base", "--no-verify")
+        (Path(root) / "src" / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        return root
+
+    def test_missing_F_file_is_rejected_before_step1(self) -> None:
+        root = self._repo()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = commit.run([root, "-F", "/tmp/definitely-not-here-9x.txt"])
+        self.assertEqual(rc, 2)
+        self.assertIn("不存在或不可读", buf.getvalue())
+
+    def test_empty_message_does_not_produce_spec_only_subject(self) -> None:
+        root = self._repo()
+        with redirect_stdout(io.StringIO()):
+            commit.run([root])  # step 1，不带 message
+            rc = commit.run([
+                root, "--reviewed", "--review-summary", "src/a.py: L2 加一行",
+            ])
+        self.assertEqual(rc, 15, "空主题必须被拦，不能提交 `spec: feat-x`")
+        subject = _git(root, "log", "-1", "--pretty=%s").stdout.strip()
+        self.assertEqual("base", subject, "不应产生新提交")
+
+    def test_real_subject_still_commits(self) -> None:
+        root = self._repo()
+        with redirect_stdout(io.StringIO()):
+            commit.run([root])
+            rc = commit.run([
+                root, "--reviewed", "--review-summary", "src/a.py: L2 加一行",
+                "-m", "feat(src): 加一行",
+            ])
+        self.assertEqual(0, rc)
+        subject = _git(root, "log", "-1", "--pretty=%s").stdout.strip()
+        self.assertEqual("feat(src): 加一行", subject)
