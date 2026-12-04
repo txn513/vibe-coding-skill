@@ -709,7 +709,13 @@ project).
     a `vibe:digest-cascade` marker to every touched file. Dry-run default.
     ONLY for metadata/typo changes — if acceptance criteria actually
     changed, re-record evidence instead; the cascade marker makes every
-    touched file reviewable. Non-destructive amends cascade automatically.
+    touched file reviewable. **Nothing calls this automatically** (2026-12-04
+    correction): `spec_amend` archives evidence/reviews/plans on EVERY amend,
+    so cascading first would be wasted work — the old sentence claiming
+    "non-destructive amends cascade automatically" was a false promise and
+    is here corrected. For a hand-edited spec, run `vibe digest-cascade ...
+    --apply` explicitly; if acceptance criteria actually changed, re-record
+    evidence instead.
     46d. **Governance latency is observable (D2)**: vibe records wall
     time of budgeted ops (next/status/commit/...) into
     `.agents/.cache/latency.json`; `vibe status` ends with a
