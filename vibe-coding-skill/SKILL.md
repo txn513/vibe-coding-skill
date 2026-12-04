@@ -1167,6 +1167,20 @@ project).
     `vibe install-precommit-hook <project_root>`); the hook then
     blocks raw `git commit` for everyone working in the project.
 
+    **`--no-spec-reason "<reason>"` is the documented escape hatch for the
+    no-spec commit gate** (business code committed with no in-progress spec).
+    Like `--no-verify`, it writes an auditable `No-Spec-Reason:` trailer, and
+    since 2026-12-04 it has teeth: on RUNTIME code the reason must be
+    substantive (≥8 characters and containing at least one letter/digit/CJK
+    character), otherwise the commit is rejected with exit 16. Measured
+    2026-12-04: `--no-spec-reason "x"` let a "spec already done + edit business
+    code" commit through and left `No-Spec-Reason: x` in the trailer — the
+    trailer existed but carried no information, so a later `git log | grep
+    No-Spec-Reason` audit could not tell why the gate was bypassed. Docs /
+    config changes are unaffected (they never trigger the no-spec gate).
+    This flag was undocumented in SKILL.md until the same date — an escape
+    hatch nobody can read about is one that gets used blindly.
+
     A project that has not configured `workflow.json.commands.verify`
     cannot use `vibe commit` at all — the wrapper refuses with a
     clear message and the exact `workflow.json` snippet to add.

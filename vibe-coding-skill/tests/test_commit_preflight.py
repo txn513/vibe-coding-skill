@@ -23,6 +23,7 @@ SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import commit  # noqa: E402
+import set_status  # noqa: E402
 import commit_preflight  # noqa: E402
 import init_project  # noqa: E402
 
@@ -275,3 +276,103 @@ class EvidenceErrorQualityTests(unittest.TestCase):
             )
             self.assertNotIn("Traceback", proc.stdout + proc.stderr)
             self.assertIn("证据未记录", proc.stdout + proc.stderr)
+
+
+class NoSpecReasonStrengthTests(unittest.TestCase):
+    """--no-spec-reason 必须有实质理由，否则 trailer 只是形式。
+
+    2026-12-04 实测：`--no-spec-reason "x"` 让「spec 已 done + 改业务代码」
+    通过，trailer 只留 `No-Spec-Reason: x`。
+    """
+
+    def test_substantive_predicate(self) -> None:
+        self.assertFalse(commit._reason_is_substantive(""))
+        self.assertFalse(commit._reason_is_substantive("x"))
+        self.assertFalse(commit._reason_is_substantive("1"))
+        self.assertFalse(commit._reason_is_substantive("........"))
+        self.assertFalse(commit._reason_is_substantive("  a  "))
+        self.assertTrue(commit._reason_is_substantive("hotfix: 线上 500 先修"))
+        self.assertTrue(commit._reason_is_substantive("docs-only refactor"))
+
+    def _repo(self) -> str:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = tmp.name
+        with redirect_stdout(io.StringIO()):
+            init_project.init_project(root, "generic", force=True)
+        wf = Path(root) / ".agents" / "workflow.json"
+        data = json.loads(wf.read_text(encoding="utf-8"))
+        data.setdefault("commands", {})["verify_scope"] = [["true"]]
+        wf.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        (Path(root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: in-progress\n", encoding="utf-8"
+        )
+        (Path(root) / "src").mkdir(exist_ok=True)
+        (Path(root) / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+        _git(root, "add", "-A")
+        _git(root, "commit", "-qm", "base", "--no-verify")
+        (Path(root) / "src" / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            commit.run([root])  # step 1
+        # spec 收尾后，业务代码再改就是绕门禁
+        (Path(root) / ".agents" / "specs" / "feat-x.md").write_text(
+            "# feat-x\n\n> 状态: done\n", encoding="utf-8"
+        )
+        return root
+
+    def test_single_char_reason_is_rejected(self) -> None:
+        root = self._repo()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = commit.run([
+                root, "--reviewed", "--review-summary", "src/a.py: L2",
+                "--no-spec-reason", "x", "-m", "feat: 试绕过",
+            ])
+        self.assertEqual(16, rc, buf.getvalue())
+        self.assertIn("没有实质内容", buf.getvalue())
+
+    def test_substantive_reason_passes_and_lands_in_trailer(self) -> None:
+        root = self._repo()
+        with redirect_stdout(io.StringIO()):
+            rc = commit.run([
+                root, "--reviewed", "--review-summary", "src/a.py: L2",
+                "--no-spec-reason", "hotfix: 线上故障先修，spec 后续补",
+                "-m", "feat: 临时放行",
+            ])
+        self.assertEqual(0, rc)
+        body = _git(root, "log", "-1", "--pretty=%B").stdout
+        self.assertIn("No-Spec-Reason: hotfix", body)
+
+
+class SpecStatusNormalizationTests(unittest.TestCase):
+    """带注释后缀的状态不能被判成非法流转。
+
+    2026-12-04 实测：`> 状态: in-progress（评审返工）` + advance → review
+    → `❌ 不允许的状态流转: in-progress（评审返工） → review`
+    真实 spec 会带这种后缀（set_status 自己的注释就写了 `done（🔴 ...`）。
+    """
+
+    def test_annotated_status_is_not_illegal_transition(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(tmp, "generic", force=True)
+            reports = Path(tmp) / ".agents" / "reports"
+            reports.mkdir(exist_ok=True)
+            spec = Path(tmp) / ".agents" / "specs" / "feat-x.md"
+            spec.write_text(
+                "# feat-x\n\n> 状态: in-progress（评审返工）\n", encoding="utf-8"
+            )
+            # 走真实 CLI 入口（函数名与模块同名，直接调易与实现漂移）
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "vibe.py"), "advance",
+                 tmp, "feat-x", "review"],
+                capture_output=True, text=True, timeout=120,
+            )
+            out = proc.stdout + proc.stderr
+            self.assertNotIn("不允许的状态流转", out, out)
+
+    def test_status_reader_normalizes(self) -> None:
+        from common import spec_status
+        self.assertEqual("in-progress", spec_status("> 状态: in-progress（评审返工）"))
+        self.assertEqual("done", spec_status("> 状态: done（🔴 遗留）"))
+        self.assertEqual("review", spec_status("> 状态: Review"))

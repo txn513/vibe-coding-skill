@@ -2235,6 +2235,25 @@ def commit(
             print("<!-- vibe:commit_trivial_hook_mismatch -->")
 
     _commit_msg_for_gate = _resolve_gate_message(project_root, commit_argv)
+    # 2026-12-04: --no-spec-reason 原来只看「非空」，单字符就能绕过硬门。
+    # 与 --no-verify 的修法对齐：运行时代码要求理由有实质内容。
+    # 实测 `--no-spec-reason "x"` 会让「spec 已 done + 改业务代码」通过，
+    # trailer 只留 `No-Spec-Reason: x` —— 有形式、没信息，事后无法审计。
+    if no_spec_reason.strip() and not _reason_is_substantive(no_spec_reason):
+        _runtime_hits = _runtime_files_by_extension(
+            _gate_changed_files(project_root), project_root=project_root
+        )
+        if _runtime_hits:
+            print("🔒 --no-spec-reason 的理由没有实质内容（2026-12-04 起硬拦）：")
+            print(f"   收到: {no_spec_reason.strip()!r}")
+            print("   该参数会跳过「业务代码必须有进行中 spec」这道门，理由要能让")
+            print("   后来的人看懂为什么绕过，例如：")
+            print('     --no-spec-reason "hotfix: 线上 500，先修 playbook 再补 spec"')
+            for _f in _runtime_hits[:3]:
+                print(f"   涉及运行时代码: {_f}")
+            print("<!-- vibe:commit_no_spec_reason_weak -->")
+            return 16
+
     if (
         not no_spec_reason.strip()
         and not trivial_kind
@@ -3775,6 +3794,25 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
         "preflight": preflight,
     }
     return cleaned, state
+
+
+def _reason_is_substantive(reason: str, min_chars: int = 8) -> bool:
+    """豁免理由是否含有可审计的实质内容。
+
+    判据故意宽松——不是要审查措辞，而是拦住「x」「.」「1」这类纯占位符：
+      · 去空白后至少 min_chars 个字符（中文一个字算一个）；
+      · 至少含一个非标点字符（避免 ``"......xxxx"`` 这种撑长度的写法）。
+
+    为什么需要：`--no-spec-reason` 会跳过「业务代码必须有进行中 spec」这道硬门，
+    而它的理由只写进 `No-Spec-Reason` trailer 供人事后审计。单字符理由让
+    trailer 变成形式，`git log | grep No-Spec-Reason` 看不出任何东西。
+    docs/config 改动仍然不需要理由（本来就不触发该门禁）。
+    """
+    text = (reason or "").strip()
+    if len(text) < min_chars:
+        return False
+    # 至少要有一个字母/数字/汉字，不能全是标点空白
+    return bool(re.search(r"[0-9A-Za-z\u4e00-\u9fff]", text))
 
 
 def _unreadable_message_file(argv: list[str]) -> str:

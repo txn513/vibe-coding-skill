@@ -28,6 +28,7 @@ from common import (
     artifact_digest_matches,
     spec_ac_digest,
     spec_digest,
+    spec_status,
     strip_html_comments,
     text_digest,
     validate_artifact_name,
@@ -784,10 +785,16 @@ def set_status(
 
     # Extract current status (2026-11-15: strip comments + anchor — a
     # comment quoting `> 状态: ...` must never become the gate's input)
-    current = re.search(
-        r"^>\s*状态:\s*(\S+)", strip_html_comments(content), re.MULTILINE
-    )
-    current_status = current.group(1) if current else "draft"
+    # 2026-12-04: 改用集中解析器。真实 spec 头部会带注释后缀
+    # （`in-progress（评审返工）`、`done（🔴 ...）`），裸正则取 `(\S+)` 会
+    # 把这些整串当状态，于是 `ALLOWED_TRANSITIONS.get(整串)` 返回空集 →
+    # 合法流转被报成「不允许的状态流转」。实测：
+    #   > 状态: in-progress（评审返工） + advance → review
+    #   → ❌ 不允许的状态流转: in-progress（评审返工） → review
+    # 而同一仓里依赖检查（_dependency_done）与 preflight 各自写了 local
+    # workaround（re.sub 去非 ASCII）——三处三套。集中到 spec_status()：
+    # 它会 strip_html_comments + normalize_spec_status（取首个 ASCII 词）。
+    current_status = spec_status(content)
 
     if new_status is None:
         # Just show current status
