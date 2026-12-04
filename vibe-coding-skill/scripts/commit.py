@@ -2145,6 +2145,29 @@ def commit(
             print("ℹ️  worktree 已有 staged 改动；只 commit 已 staged 内容（精细拆分模式）。")
             print("   如要 commit 全部 dirty 改动，先 `git reset HEAD` 撤回 staged，再用 `vibe commit`。")
 
+    # 2026-12-04 (G-14): `$var` 紧跟非 ASCII 字符会被 bash 解析成 `var\xEF`
+    # 这类非法变量名（实测 bash 3.2.57），脚本于是输出非法 UTF-8。危害不在
+    # 脚本本身，而在下游：evidence 录制解码抛 UnicodeDecodeError → verify 被
+    # 记成 failed → 评审判证据假绿（第 4 组复盘里多花了一整轮）。
+    # 位置在 staging 之后、diff 展示之前：既能看到本次改的文件，又不让注定
+    # 失败的提交跑完整个评审。
+    try:
+        import check_shell_var_brace as _g14
+
+        # 棘轮：只拦本次新增/修改行。实测真实项目里已有 72 处历史写法散在
+        # 32 个文件，全量阻塞会迫使「改一行注释也得重写整个文件」。
+        _g14_added = _g14.added_lines_in_diff(project_root)
+        _g14_hits = _g14.scan_files(
+            [os.path.join(project_root, f) for f in _gate_changed_files(project_root)],
+            only_lines={os.path.join(project_root, k): v for k, v in _g14_added.items()},
+        )
+    except Exception:  # noqa: BLE001 — 检查器自身出错不得阻断提交
+        _g14_hits = []
+    if _g14_hits:
+        print(_g14.format_findings(_g14_hits))
+        print("<!-- vibe:commit_shell_var_brace: blocked -->")
+        return 14
+
     # 2026-11-14: no-spec commit gate (Rule 53 extension). Every commit
     # passes through vibe commit (R53 blocks raw git commit), so this is
     # the one choke point a flow-bypassing agent cannot skip. Business

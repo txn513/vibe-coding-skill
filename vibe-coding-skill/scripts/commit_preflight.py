@@ -164,7 +164,20 @@ def run_preflight(
             + ["修法: 走完整流程，或确认这些文件其实不是可执行代码"],
         ))
 
-    # ── 4. review-summary 覆盖清单（exit 8/9 的来源）──
+    # ── 4. G-14 变量紧跟非 ASCII（会产出非法 UTF-8）──
+    import check_shell_var_brace as _g14
+    shell_hits = _g14.scan_files([os.path.join(root, f) for f in files])
+    if shell_hits:
+        blockers.append((
+            f"G-14：{len(shell_hits)} 处 `$var` 紧跟非 ASCII 字符（会输出非法 UTF-8）",
+            [f"· {os.path.relpath(p, root)}:{n}  `${v}` → `${{{v}}}`"
+             for p, n, v, _line in shell_hits[:8]]
+            + ["bash 3.2 实测：`$x（` 把变量名解析成 `x\\xEF`；`${x}（` 才对。",
+               "为什么必须修：非法 UTF-8 会让下游解码抛异常（证据录制失败 → ",
+               "被判证据假绿），错误信息离现场很远。"],
+        ))
+
+    # ── 5. review-summary 覆盖清单（exit 8/9 的来源）──
     reviewable = [f for f in files if not _commit._is_governance_file(f)]
     if reviewable:
         skeleton: list[str] = []

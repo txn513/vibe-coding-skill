@@ -1294,6 +1294,40 @@ project).
     ordering, return-type widening) are NOT covered — type checkers catch
     those.
 
+64b. **`$var` immediately followed by a non-ASCII character corrupts shell
+    output (G-14)**: bash parses the multibyte character's first byte into the
+    variable name, so `echo "$x（说明）"` reads variable `x\xef` — with `set -u`
+    it aborts with `unbound variable`, without it the script emits **invalid
+    UTF-8** (`${x}（说明）` is correct). Measured on bash 3.2.57 (macOS system
+    bash): output bytes `274 210 说` — undecodable. The damage is indirect and
+    therefore expensive to trace: the invalid bytes travel downstream until
+    something decodes them, e.g. evidence recording raises
+    `UnicodeDecodeError`, `verify` is recorded as failed, and review calls the
+    evidence "false green" — a whole round is lost at a place far from the typo
+    (measured 2026-12-04, phase-4 retro). `vibe commit` blocks this as a
+    **ratchet**: only lines added/modified in the current commit are checked
+    (`scripts/check_shell_var_brace.py`), because one real project already had
+    72 pre-existing instances across 32 files — a full-blocking gate would force
+    rewriting whole files to touch one comment. Safe forms that are NOT flagged:
+    positional/special parameters (`$1`, `$?`, `$@`, `$$` — single character, no
+    byte absorption), single-quoted strings, `\$x`, and whole-line comments.
+
+64c. **A declared `ENFORCE:` action must exist in the enforcer, or it silently
+    does nothing**: `pi-extension/ENFORCE-SCHEMA.md` promises "change the rule in
+    one place (SKILL.md), the Extension syncs at startup", but the real dispatch
+    is a hand-written `if (id === "X" && rule.action === "Y")` chain — a
+    declaration whose `action` string has no matching branch **never runs**, and
+    there is no warning. Measured 2026-12-04: R62 declared
+    `action=block_unverified_call_sites` ("must grep call sites before commit")
+    while the extension implemented `check_call_sites` (warning only) — name
+    mismatch, so not even the warning fired; the rule reads as a hard block and
+    does nothing. 19 of 42 declarations were in this state.
+    `scripts/check_enforce_declarations.py` compares declarations against
+    implemented branches (including action-only generic handlers such as
+    `inject_prompt`, which must NOT be reported as dead); its baseline lists the
+    19 known-dead entries and any **new** drift fails the test suite. Do not add
+    new entries to that baseline — it is a debt list, not an exemption channel.
+
 65. **Bug inbox is an opt-in append-only ledger**: Projects MAY enable a `.agents/bug-inbox.md` ledger by setting `workflow.json.bugs.inbox = true` (default: `false`). When enabled, `vibe init` generates `.agents/bug-inbox.md` from `templates/bug-inbox.md` with a fresh append-only scaffold (header + risk-level matrix aligned with R10 + verification note format + closure rules + sync rules + speed-lookup commands). The inbox is the entry point for bugs that originate from scans, retro discoveries, or external reports; hotfixes (user-reported mid-session) MAY bypass the ledger but must reference the bug description in the commit message. Every inbox bug line MUST follow the format `- [ ] <risk>: <description> — <path:line> (<date>)` with at least one indented verification note (`- 验证 (date, actor): ✅/❌/⚠️ + concrete conclusion`). Closure flips `[ ]` to `[x]` and appends a `关闭 (date, actor): ✅/❌ <reason> — <commit-sha> (<spec-name> done)` line; rows are never deleted (append-only preserves audit trail). Two drift-detection surfaces enforce sync discipline without hard-blocking: (a) `vibe commit` emits an advisory when the commit message references `fix-<name>` (matches both `fix-name` and conventional-commits `fix(name)`) but the inbox still has an open `- [ ]` row for the same name — soft warning (仿 R53 soft_claim pattern, 不阻塞 commit); (b) `vibe doctor` emits a warning when any spec with status `done` or `released` has an open inbox row referencing its name — surfaces drift retroactively across past commits. Both run only when `workflow.json.bugs.inbox = true` so projects without inbox pay no cost. Projects that already have a `.agents/bug-inbox.md` (e.g. ones that adopted the pattern before this rule) are NOT overwritten by `vibe init`; their content is preserved verbatim so the ledger keeps continuity.
 <!-- ENFORCE: id=R66, hook=before_agent_start, action=inject_prompt, message=会话恢复后必须先运行 vibe resume（只读恢复简报）；需要权威门禁结论时再运行 vibe status + vibe next（status 与 next 两步都必须执行，不能只跑 status 跳过 next） -->
 
