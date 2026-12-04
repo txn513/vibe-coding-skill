@@ -382,6 +382,31 @@ def build_review_provenance(
     )
 
 
+_HEADER_CONCLUSION_RE = re.compile(
+    r"^\s*>\s[^\n]*?\|\s*结论:\s*([A-Za-z_-]+)", re.MULTILINE
+)
+
+
+def review_conclusion(review: str) -> str:
+    """评审的**结构化**结论：approved / changes-requested / pending / superseded。
+
+    2026-12-04：这是「同一份评审被四个解析器读出四个答案」的修法。
+    `record_review` 把结论写进文件头那一行的 `| 结论: X |`，并让 Decision-Record
+    的摘要覆盖它 —— 只有它是被写入方保证的。但 `plan_eval_approved` 当时是
+    **扫正文里最后一个 APPROVED / CHANGES_REQUESTED token**，于是：
+
+      · 头部 `结论: approved`、正文叙述里提「r1/r2/r3/r4 均 CHANGES_REQUESTED」
+        → 被判未通过（真实误杀，gate-kit 的 review-20261203-080213-945857.md）
+      · 反过来，把否决记录的末尾追加一句 VERDICT APPROVED 就能翻转判定
+        （Provenance-Digest 只覆盖 provenance 字段，不覆盖结论）
+
+    返回 "" 表示没有结构化字段（legacy 记录）——调用方必须走旧的正文扫描兜底，
+    不能把「读不到」当成「没通过」。
+    """
+    match = _HEADER_CONCLUSION_RE.search(review)
+    return match.group(1).strip().lower() if match else ""
+
+
 def review_provenance_status(review: str) -> str:
     """Classify a review file's provenance line.
 

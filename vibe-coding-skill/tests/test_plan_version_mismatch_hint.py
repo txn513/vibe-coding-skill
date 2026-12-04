@@ -94,3 +94,53 @@ class PlanVersionMismatchHintTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StructuredConclusionWinsTests(unittest.TestCase):
+    """结论只认文件头的结构化字段，不认正文里最后一个 verdict token。
+
+    2026-12-04 实测（gate-kit 真实记录）：
+      · `review-20261203-080213-945857.md` 头部 `结论: approved`，正文的
+        「结论依据」里写着「r1/r2/r3/r4 均 CHANGES_REQUESTED」—— 按正文扫描
+        会被判未通过，一份已通过的评审被误杀。
+      · 反向：把否决记录末尾追加一句 `VERDICT APPROVED` 就能翻转判定，
+        而 Provenance-Digest 只覆盖 provenance 字段、不覆盖结论。
+    """
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self._tmp.name)
+        (self.project / ".agents" / "reviews").mkdir(parents=True)
+        self.plan = "Plan-Version: v1\n"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def _write(self, header: str, body: str) -> None:
+        (self.project / ".agents" / "reviews" / "review-feat-x-plan-v1.md").write_text(
+            f"# Review\n\n> 规格: feat-x | 结论: {header} | 分支: main\n\n{body}\n",
+            encoding="utf-8",
+        )
+
+    def test_approved_header_survives_historical_mentions_in_body(self) -> None:
+        self._write(
+            "approved",
+            "- 结论依据: r1/r2/r3 均 CHANGES_REQUESTED，r4 已修，本轮通过。",
+        )
+        self.assertTrue(
+            advance_checklist.plan_eval_approved(str(self.project), "feat-x", self.plan)
+        )
+
+    def test_appended_approved_cannot_flip_a_rejected_record(self) -> None:
+        self._write("changes-requested", "- 有 2 条 blocking。\n\nVERDICT APPROVED")
+        self.assertFalse(
+            advance_checklist.plan_eval_approved(str(self.project), "feat-x", self.plan)
+        )
+
+    def test_legacy_record_without_header_still_uses_body(self) -> None:
+        (self.project / ".agents" / "reviews" / "review-feat-x-plan-v1.md").write_text(
+            "# Review\n\nAPPROVED\n", encoding="utf-8"
+        )
+        self.assertTrue(
+            advance_checklist.plan_eval_approved(str(self.project), "feat-x", self.plan)
+        )

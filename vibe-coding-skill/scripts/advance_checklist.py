@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from common import parse_spec_risk
+from common import parse_spec_risk, review_conclusion
 """Pre-advance action checklist for `vibe advance`.
 
 Before `vibe advance` runs the hard gate (per-spec risk profile + spec
@@ -284,6 +284,17 @@ def plan_eval_approved(project_root: str, spec_name: str, plan_content: str) -> 
             text = handle.read()
     except OSError:
         return False
+
+    # 2026-12-04：结构化结论优先。正文扫描（下面那段 legacy 兜底）会把
+    # 「结论依据」里的历史叙述当成本轮结论 —— 一份头部 approved、正文写到
+    # 「r1/r2/r3/r4 均 CHANGES_REQUESTED」的评审因此被判未通过；反过来，
+    # 在否决记录末尾追加一句 VERDICT APPROVED 就能翻转判定。结论只有一个
+    # 权威来源：`record_review` 写入并被 Decision-Record 覆盖的那个字段。
+    structured = review_conclusion(text)
+    if structured:
+        return structured == "approved"
+
+    # legacy（无结构化字段的旧记录）：保持原行为，绝不把「读不到」当「没通过」
     lowered = text.lower()
     not_approved_re = re.search(r"NOT\s+APPROVED|未通过|未批准", text, re.IGNORECASE)
     approved_positions = [
@@ -352,6 +363,31 @@ def plan_eval_version_mismatch_hint(
         f"(b) plan 内容确实改过 → 把 plan 头部 `> Plan-Version: v{plan_ver}` "
         f"改为 v{latest}（无 --bump 命令，手改这一行即可），再重跑 plan 评估"
     )
+
+
+def plan_eval_latest_conclusion(
+    project_root: str, spec_name: str, plan_content: str
+) -> tuple[str, str]:
+    """最新一版（且 Plan-Version 匹配的）plan 评估的结构化结论 + 文件名。
+
+    2026-12-04：阻断文案原来只说「至少 1 轮独立 APPROVED」，agent 无法区分
+    「根本没评过」和「评了但结论是 changes-requested」—— 前者写评估，后者再
+    跑一轮，动作完全不同。这里把机器实际读到的结论报出来。
+    """
+    versions = _plan_eval_files(project_root, spec_name)
+    if not versions:
+        return "", ""
+    latest = max(versions)
+    name = versions[latest]
+    if latest != _plan_version(plan_content):
+        return "", name
+    try:
+        with open(os.path.join(project_root, ".agents", "reviews", name),
+                  encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return "", name
+    return review_conclusion(text), name
 
 
 def plan_eval_required(

@@ -392,11 +392,18 @@ def collect_gate_findings(
                 ):
                     mismatch_hint = advance_checklist.plan_eval_version_mismatch_hint(
                         project_root, spec_name, plan_content)
+                    _conclusion, _eval_file = advance_checklist.plan_eval_latest_conclusion(
+                        project_root, spec_name, plan_content)
+                    _verdict_line = (
+                        f"\n   机器读到的结论: {_conclusion}（{_eval_file}）"
+                        if _conclusion else ""
+                    )
                     findings.append(GateFinding(
                         "plan-eval-missing",
                         "high/medium-risk spec 需要完成独立方案评估循环 (Rule 71)",
                         "   至少 1 轮独立 APPROVED；如有修改必须升 Plan-Version 后重评，\n"
                         "   直到 APPROVED 且无修改。评估记录: .agents/reviews/review-<spec>-plan-vN.md"
+                        + _verdict_line
                         + ("\n  " + mismatch_hint.lstrip("；") if mismatch_hint else ""),
                     ))
                 # Rule Skill-R-D-88 —— plan 的技术断言必须标 M/S/U。
