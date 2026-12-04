@@ -231,3 +231,47 @@ class EmptyMessageGuardTests(unittest.TestCase):
         self.assertEqual(0, rc)
         subject = _git(root, "log", "-1", "--pretty=%s").stdout.strip()
         self.assertEqual("feat(src): 加一行", subject)
+
+
+class EvidenceErrorQualityTests(unittest.TestCase):
+    """record_evidence 的校验失败必须给「下一步」，不能抛裸 traceback。
+
+    2026-12-04：复盘把「release 命令未配置」记成治理缺口而不是一条命令能解决的
+    事 —— 因为报错只说「项目未配置 release 命令」，既不给配置写法，也不说
+    「其实不配置也能手写录」。实测两条路都能产出同一份 release.md。
+    """
+
+    def test_unconfigured_command_error_states_both_paths(self) -> None:
+        import record_evidence
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(tmp, "generic", force=True)
+            (Path(tmp) / ".agents" / "specs" / "feat-x.md").write_text(
+                "# feat-x\n\n> 状态: review\n", encoding="utf-8"
+            )
+            with self.assertRaises(ValueError) as ctx:
+                record_evidence.record_evidence(
+                    tmp, "feat-x", "release", "passed", "说明",
+                    configured=True,
+                )
+            msg = str(ctx.exception)
+            self.assertIn("commands.release", msg, "必须给出配置路径")
+            self.assertIn("--configured", msg, "必须说明可不带它手写录")
+
+    def test_cli_prints_clean_error_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with redirect_stdout(io.StringIO()):
+                init_project.init_project(tmp, "generic", force=True)
+            (Path(tmp) / ".agents" / "specs" / "feat-x.md").write_text(
+                "# feat-x\n\n> 状态: review\n", encoding="utf-8"
+            )
+            # 用 vibe.py 的真实入口验证「无 traceback」（函数级测不到，
+            # 因为裸异常是在 CLI 层被转成可执行错误的）
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS / "vibe.py"), "evidence", tmp,
+                 "feat-x", "release", "passed", "x", "--configured"],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+            self.assertIn("证据未记录", proc.stdout + proc.stderr)

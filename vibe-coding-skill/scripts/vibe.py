@@ -1427,13 +1427,23 @@ def main() -> None:
             raise SystemExit(record_evidence._check_evidence_digest(
                 root, args.spec_name, args.phase, args.purpose,
             ))
-        result = record_evidence.record_evidence(
-            root, args.spec_name, args.phase, args.result, description_text,
-            args.actor, args.role, exec_command,
-            args.configured, args.purpose,
-            append_mode=args.append_mode,
-            force_overwrite=args.force_overwrite,
-        )
+        try:
+            result = record_evidence.record_evidence(
+                root, args.spec_name, args.phase, args.result, description_text,
+                args.actor, args.role, exec_command,
+                args.configured, args.purpose,
+                append_mode=args.append_mode,
+                force_overwrite=args.force_overwrite,
+            )
+        except ValueError as exc:
+            # 2026-12-04: record_evidence 的 8 处校验都用裸 ValueError（无效阶段/
+            # 说明为空/项目未配置 X 命令…）。裸抛的结果是一段 traceback，
+            # 读起来像「工具崩了」，而实际是「你少给了一个参数」或「配置缺一项」——
+            # 两者修法完全不同。这里统一转成可执行的错误输出（exit 2，无栈）。
+            print(f"❌ 证据未记录：{exc}")
+            print("   本次没有写入任何文件。修好上面这一条后重跑即可。")
+            print("   <!-- vibe:evidence_rejected -->")
+            return 2
         if result is None:
             raise SystemExit(1)
         # Verify passed → print a compact next-action hint (Rule 22 follow-through).

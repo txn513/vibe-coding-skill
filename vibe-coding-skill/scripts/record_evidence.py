@@ -373,7 +373,18 @@ def record_evidence(
     workflow, _ = ensure_workflow(project_root)
     commands = configured_commands(workflow, phase) if configured else []
     if configured and not commands:
-        raise ValueError(f"项目未配置 {phase} 命令")
+        # 2026-12-04: 原来只说「项目未配置 release 命令」。复盘里这条被记成
+        # 「治理缺口」而不是「一条命令能解决的事」——因为报错没给修法，也没说
+        # 「其实不配置也能录」。两种补法都必须写出来。
+        raise ValueError(
+            f"项目未配置 {phase} 命令（--configured 要求 workflow.json 里有它）\n"
+            f'   补法一（推荐，标准路径）: 在 .agents/workflow.json 的 '
+            f'commands.{phase} 里加命令，例如\n'
+            f'     {{"commands": {{"{phase}": [["bash", "-c", "make {phase}"]]}}}}\n'
+            f"   补法二（无需配置）: 去掉 --configured，手写说明直接录——\n"
+            f'     vibe evidence <project> <spec> {phase} <result> "<做了什么、结果如何>"\n'
+            f"   两条都能产生同一份 .agents/evidence/<spec>/{phase}.md。"
+        )
     # 2026-07-21g: show expected commands so agent knows what to run
     if configured and commands:
         for cmd in commands:
