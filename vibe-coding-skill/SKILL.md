@@ -991,6 +991,25 @@ project).
        skips the gate entirely (no marker required) for docs-only /
        low-risk commits; `--no-verify` skips both gates for
        emergencies.
+
+       **Run `vibe commit --preflight` before step 1.** It is
+       read-only (no staging, no verify, no marker) and reports EVERY
+       skill-side blocker at once — the no-spec gate, bare
+       `--no-verify` on runtime code, `--trivial-kind` vs executable
+       files — plus the exact review-summary skeleton with per-file
+       line ranges, and which project hooks will run next. It shares
+       the gate's own judgement functions rather than a copy, so
+       "preflight clean" means the gate passes. Rationale (measured
+       2026-12-04): six commit-time refusals in one task cost 35% of
+       a 9.5-hour run, and not one of them needed information that
+       was unavailable before the attempt. Two related facts this
+       command makes explicit: a hook refusal does NOT consume the
+       step-1 marker (only a successful commit, a 30-minute TTL, or
+       a different project directory invalidates it — so retry step 2
+       directly after fixing, and re-run step 1 only when it truly
+       expired); and project-side hooks cannot be predicted from
+       here, so their raw output is the thing to read first, not the
+       skill's gate message.
        
        Before the review gate, the wrapper runs an advisory
        evidence-grep pass that highlights sensitive patterns in the

@@ -344,7 +344,9 @@ def _business_code_files(project_root: str, files: list[str]) -> list[str]:
     return [f for f in files if any(f.startswith(p) for p in prefixes)]
 
 
-def _no_spec_in_progress_block(project_root: str, commit_message: str = "") -> bool:
+def _no_spec_in_progress_block(
+    project_root: str, commit_message: str = "", files: list[str] | None = None
+) -> bool:
     """True when the commit contains business code but no spec is active for it.
 
     Projects without .agents/specs/ don't use the spec flow and are
@@ -365,10 +367,18 @@ def _no_spec_in_progress_block(project_root: str, commit_message: str = "") -> b
     specs_dir = os.path.join(project_root, ".agents", "specs")
     if not os.path.isdir(specs_dir):
         return False
-    rc, out, _ = _run(["git", "diff", "--cached", "--name-only"], project_root)
-    if rc != 0 or not out.strip():
-        return False
-    staged = [f.strip() for f in out.strip().splitlines() if f.strip()]
+    if files is None:
+        rc, out, _ = _run(["git", "diff", "--cached", "--name-only"], project_root)
+        if rc != 0 or not out.strip():
+            return False
+        staged = [f.strip() for f in out.strip().splitlines() if f.strip()]
+    else:
+        # 2026-12-04: `vibe commit --preflight` 是只读的，不能靠暂存来凑这个
+        # 前置条件。允许调用方传入「本次会提交的文件集合」，让预检与真门禁
+        # 共用同一个判定函数 —— 判据分叉正是这类门禁反复失效的根因。
+        staged = list(files)
+        if not staged:
+            return False
     if not _business_code_files(project_root, staged):
         return False
     # ① 本次提交声明的 spec 处于 active（in-progress / review）→ 放行
@@ -3592,6 +3602,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
     paths: list[str] = []
     review_summary = ""
     no_spec_reason = ""
+    preflight = False
     cleaned: list[str] = []
     i = 0
     while i < len(argv):
@@ -3607,6 +3618,10 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
             if i < len(argv) and not argv[i].startswith("-"):
                 no_verify_reason = argv[i]
                 i += 1
+            continue
+        if a == "--preflight":
+            preflight = True
+            i += 1
             continue
         if a == "--no-spec-reason":
             # 2026-11-14: exemption for the no-spec commit gate. The
@@ -3715,6 +3730,7 @@ def _parse_manual_argv(argv: list[str]) -> tuple[list[str], dict]:
         "paths": paths,
         "review_summary": review_summary,
         "no_spec_reason": no_spec_reason,
+        "preflight": preflight,
     }
     return cleaned, state
 
@@ -3744,6 +3760,22 @@ def run(argv: list[str]) -> int:
     review_summary = state["review_summary"]
     no_spec_reason = state["no_spec_reason"]
 
+
+    if state.get("preflight"):
+        # 只读预检：报出所有会拦的东西，不暂存、不跑 verify、不写 marker。
+        import commit_preflight
+        return commit_preflight.run_preflight(
+            argv[0] if argv else ".",
+            staged_only=staged_only,
+            paths=paths or None,
+            commit_message=_extract_commit_message(argv),
+            no_verify=no_verify,
+            no_verify_reason=no_verify_reason,
+            quick=quick,
+            trivial_kind=trivial_kind,
+            no_spec_reason=no_spec_reason,
+            full_verify=full_verify,
+        )
 
     if not argv:
         print("Usage: vibe commit <project_root> [--staged | --paths p1,p2] "

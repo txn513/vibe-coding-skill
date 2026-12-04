@@ -47,6 +47,10 @@ import record_review
 # only to make them discoverable; the real parsing stays in commit.py.
 _COMMIT_MANUAL_FLAGS = """\
 vibe-specific flags (parsed by commit.py, must come BEFORE git args):
+  --preflight           Read-only: report EVERY blocker at once (spec gate,
+                        --no-verify reason, trivial-kind vs runtime code) plus
+                        the exact review-summary skeleton with line ranges.
+                        Does not stage, verify, or write a marker.
   --trivial-kind {docs|config|agents-md}  Fast lane: no spec/plan/independent
                         review. Rejected for runtime code (executable extensions).
   --no-verify [reason]  Escape hatch: skip verify. Runtime code REQUIRES a
