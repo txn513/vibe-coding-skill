@@ -19,6 +19,86 @@ from common import (
 )
 
 
+def _extract_blocking(text: str) -> tuple[list[str], str]:
+    """上一轮材料的 blocking 条目 + 一句「我读到了几条、怎么读的」。
+
+    2026-12-04 实测：旧实现只认 `BLK-N`，但真实材料把 blocking 写成
+    `r1 两条 blocking：B1（…）、B2（…）`（gate-kit 8/8 份 BLK=0）。
+    于是 `--since-last` 一律打印「（上一轮没有记录 blocking 条目）」——
+    **把「有 3 条」说成「没有」**，复审者想核也没东西核，只能靠人写
+    「只看 B3」这句话来补。假阴性比沉默更糟：它看起来像「已收敛」。
+
+    三档命中，按可靠性排序：
+      1. `BLK-1` / `BLK_1` 编号行（结构化写法，未来 reviewer skill 要求）
+      2. `B1（…）` / `B1: …` 编号条目 —— 真实材料的主流写法
+      3. 记录里的 `- Blocking: N` 计数（只有数字，没有内容）——
+         用来和 1/2 对账，数字对不上就明说，绝不静默当 0。
+    """
+    items: list[str] = []
+
+    def _scan(block: str) -> list[str]:
+        found: list[str] = []
+        for line in block.splitlines():
+            stripped = line.strip()
+            if len(stripped) <= 12:
+                continue
+            if re.search(r"\bBLK[-_ ]?\d+\b", stripped, re.I):
+                found.append(stripped)
+        if not found:
+            for mm in re.finditer(
+                r"^[ \t]*(?:[-*]\s*)?\*{0,2}B(\d+)\*{0,2}\s*[:：（(]\s*([^\n]{6,})",
+                block,
+                re.M,
+            ):
+                desc = mm.group(2).strip()
+                # 续行会把后面几轮的叙述一起吞进来（"…）。r2 一条 blocking B3…"）。
+                # 描述在第一个右括号/句号处收口，避免把历史回顾当成本条内容。
+                desc = re.split(r"）。|\)。|。", desc)[0]
+                found.append(f"B{mm.group(1)}: {desc}")
+        return found
+
+    # 先用「必须修复的问题」这一节：那是本轮的待办清单。
+    section = ""
+    m = re.search(
+        r"^[-*]\s*必须修复的问题[^\n]*\n(.*?)(?=^[-*]\s*已核对的验证证据|^>|^##|\Z)",
+        text, re.M | re.S,
+    )
+    if m:
+        section = m.group(1)
+    if section.strip() and not re.search(r"无\s*blocking|无\s*阻塞", section, re.I):
+        items = _scan(section)
+
+    # 退化：有些材料把 blocking 追加在文件末尾（BLK-1 …），不在任何小节里。
+    # 全文扫时必须剔除「结论依据」那几行 —— 那里写的是**历史回顾**
+    # （"r1 两条 blocking：B1…、B2…，r3 确认三条均真修"），条目早已闭环，
+    # 当成待办就会让复审者去核一堆已经修好的东西。
+    if not items:
+        # 整段剔除「结论依据」：从该字段起，直到下一个**已知字段名**为止。
+        # 用白名单而不是「下一个 - xxx:」——`- BLK-1 边界情况没处理` 没有冒号，
+        # 泛匹配会把它一起吞掉（既有测试就靠这种写法）。
+        body = re.sub(
+            r"^[-*]\s*结论依据[^\n]*"
+            r"(?:\n(?![-*]\s*(?:必须修复的问题|已核对的验证证据|Blocking:|结论依据))"
+            r"[\s\S])*",
+            "",
+            text,
+            flags=re.M,
+        )
+        items = _scan(body)
+    declared = re.search(r"^-\s*Blocking:\s*(\d+)", text, re.M)
+    declared_n = int(declared.group(1)) if declared else None
+    if items:
+        note = f"（从「必须修复的问题」提取到 {len(items)} 条）"
+        if declared_n is not None and declared_n != len(items):
+            note = (f"（材料自报 Blocking: {declared_n}，但提取到 "
+                    f"{len(items)} 条 —— 按提取到的为准，差额需人工补看）")
+        return items[:12], note
+    if declared_n:  # 0 或 None 都不算「有」
+        return [], (f"（材料自报 Blocking: {declared_n} 条，但「必须修复的问题」段"
+                    f"没有可解析的 B<n>/BLK-n 编号 —— 逐条核对时请直接读上一轮材料）")
+    return [], "（上一轮没有记录 blocking 条目）"
+
+
 def _last_decision(project_root: str, spec_name: str | None) -> dict | None:
     """Latest decided review for this spec: {path, commit, blocking[], decision}.
 
@@ -31,6 +111,7 @@ def _last_decision(project_root: str, spec_name: str | None) -> dict | None:
     if not os.path.isdir(reviews_dir):
         return None
     best = None
+    candidates: list[tuple[str, str]] = []
     for name in sorted(os.listdir(reviews_dir)):
         if not name.startswith("review-") or not name.endswith(".md"):
             continue
@@ -44,18 +125,32 @@ def _last_decision(project_root: str, spec_name: str | None) -> dict | None:
             continue
         if "Decision-Record" not in text:
             continue
+        candidates.append((name, path))
+
+    # 取「有时间戳里最新的那一份」。旧实现边遍历边覆盖，靠的是 listdir 顺序 +
+    # 文件名恰好单调；`review-feat-xxx-code-r2.md` 这类无时间戳的名字会把它带偏，
+    # 结果把 r1 当上一轮，复审就核错对象。
+    def _stamp(path: str) -> tuple[int, str]:
+        base = os.path.basename(path)
+        m = re.match(r"review-(\d{8})-(\d{6})", base)
+        if m:
+            return (1, m.group(1) + m.group(2))
+        try:
+            return (1, f"{os.path.getmtime(path):020.0f}")
+        except OSError:
+            return (0, base)
+
+    for name, path in sorted(candidates, key=lambda item: _stamp(item[1])):
+        text = open(path, encoding="utf-8", errors="replace").read()
         commit = re.search(r"^>\s*Commit:\s*([0-9a-f]{7,40})", text, re.M)
         decision = re.search(r"^>\s*Decision-Record:\s*(\S+)", text, re.M)
-        blocking = [
-            line.strip()
-            for line in text.splitlines()
-            if re.search(r"\bBLK-\d+\b", line) and len(line.strip()) > 12
-        ]
+        blocking, blocking_note = _extract_blocking(text)
         best = {
             "path": path,
             "commit": commit.group(1) if commit else "",
             "decision": decision.group(1) if decision else "",
-            "blocking": blocking[:12],
+            "blocking": blocking,
+            "blocking_note": blocking_note,
         }
     return best
 
@@ -156,7 +251,13 @@ def _prior_section(project_root: str, last: dict) -> tuple[str, str]:
     full round. What a re-review actually lacks is context: the previous round's
     blocking findings and a narrowed mandate. Those are what this adds.
     """
-    blocking = "\n".join(f"- {b}" for b in last["blocking"]) or "- (上一轮没有记录 blocking 条目)"
+    note = last.get("blocking_note", "")
+    if last["blocking"]:
+        blocking = "\n".join(f"- {b}" for b in last["blocking"])
+        if note:
+            blocking += f"\n\n> 提取口径{note}"
+    else:
+        blocking = f"- {note or '（上一轮没有记录 blocking 条目）'}"
     claims, claim_note = _claims_since(project_root, last["commit"])
     if claims:
         claim_lines = "\n".join(

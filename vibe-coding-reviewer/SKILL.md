@@ -44,6 +44,14 @@ Evaluate, at minimum, these. Be specific. "Looks good" is not a finding.
 
 ## Recording the Decision
 
+Write every blocking finding on its own line, numbered `BLK-1`, `BLK-2`, … under
+`- 必须修复的问题`. The next round's `--since-last` material is built by parsing
+this file: only `BLK-<n>` lines are lifted machine-readably, so a blocking
+written as prose ("B3 那条还没修") reaches the next reviewer as *nothing* — the
+material then says「上一轮没有记录 blocking 条目」and the finding quietly
+disappears from the loop. Numbers must survive across rounds: if you re-raise an
+unfixed finding, keep its original number.
+
 Use the provided script. Do not modify the review file directly.
 
 ```sh

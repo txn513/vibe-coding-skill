@@ -293,3 +293,87 @@ class CliReachabilityTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr[-400:])
         self.assertIn("没有新的运行时改动", proc.stdout)
         self.assertNotIn("找不到基线", proc.stdout)
+
+
+class BlockingExtractionTests(unittest.TestCase):
+    """上一轮 blocking 必须能被机械提取 —— 否则复审等于没有清单。
+
+    2026-12-04 实测：gate-kit 8 份 decided 材料里 `BLK-` 编号出现 **0 次**，
+    真实写法是 `结论依据: … r1 两条 blocking：B1（工具未登记 registry …）、
+    B2（AC3 两条 claim 零证据 …）`。旧实现只认 `BLK-N`，于是每轮都打印
+    「（上一轮没有记录 blocking 条目）」——把「有 3 条」说成「没有」。
+    """
+
+    def _parse(self, body: str):
+        return generate_review._extract_blocking(body)
+
+    def test_reads_chinese_paren_B_items(self) -> None:
+        text = (
+            "> Decision-Record: abc123\n"
+            "- 结论依据: 第 3 轮终审 APPROVED。r1 两条 blocking："
+            "B1（工具未登记 registry → gk check 从绿变红）、"
+            "B2（AC3 两条 claim 零证据）。\n"
+            "- 必须修复的问题 (引用具体文件和行号):\n\n"
+            "  B1（工具未登记 registry → gk check 从绿变红）\n"
+            "  B2（AC3 两条 claim 零证据，测试无 AC3 用例）\n\n"
+            "- 已核对的验证证据: x\n"
+            "- Blocking: 2\n"
+        )
+        items, note = self._parse(text)
+        self.assertEqual(len(items), 2, items)
+        self.assertTrue(any("registry" in i for i in items))
+        self.assertIn("2 条", note)
+
+    def test_historical_narrative_is_not_treated_as_todo(self) -> None:
+        """终审材料的结论依据会回顾历史 blocking（已闭环），那不是待办。"""
+        text = (
+            "> Decision-Record: abc123\n"
+            "- 结论依据: 第 3 轮终审 APPROVED（3 轮收敛）。r1 两条 blocking："
+            "B1（工具未登记 registry）、B2（AC3 零证据）。r3 确认三条均真修。\n"
+            "- 必须修复的问题 (引用具体文件和行号):\n\n"
+            "  无 blocking。r1 的 N1~N8 均按收敛原则记 follow-up。\n\n"
+            "- 已核对的验证证据: x\n"
+            "- Blocking: 0\n"
+        )
+        items, note = self._parse(text)
+        self.assertEqual(items, [], items)
+
+    def test_declared_count_without_parseable_items_is_said_out_loud(self) -> None:
+        """自报 3 条却提取不到 —— 必须明说，不能静默当 0。"""
+        text = (
+            "> Decision-Record: abc123\n"
+            "- 必须修复的问题:\n\n  见附件（没有编号）\n\n"
+            "- 已核对的验证证据: x\n- Blocking: 3\n"
+        )
+        items, note = self._parse(text)
+        self.assertEqual(items, [])
+        self.assertIn("3", note)
+        self.assertIn("直接读上一轮材料", note)
+
+    def test_blk_style_still_works(self) -> None:
+        text = (
+            "> Decision-Record: abc123\n"
+            "- 必须修复的问题:\n\n  - BLK-1 边界情况没处理\n  - BLK-2 没有回归测试\n\n"
+            "- Blocking: 2\n"
+        )
+        items, _ = self._parse(text)
+        self.assertEqual(len(items), 2)
+
+    def test_latest_material_wins_by_timestamp(self) -> None:
+        """无时间戳的 `review-feat-x-code-r1.md` 不能挤掉带时间戳的较新一份。"""
+        with tempfile.TemporaryDirectory() as root:
+            reviews = Path(root) / ".agents" / "reviews"
+            reviews.mkdir(parents=True)
+            older = reviews / "review-20261204-010000-000001.md"
+            newer = reviews / "review-20261204-020000-000002.md"
+            body = (
+                "> 规格: feat-x\n> Commit: {c}\n> Decision-Record: abc\n"
+                "- 必须修复的问题:\n\n  无 blocking。\n- Blocking: 0\n"
+            )
+            older.write_text(body.format(c="a" * 8), encoding="utf-8")
+            newer.write_text(body.format(c="b" * 8), encoding="utf-8")
+            (reviews / "review-feat-x-code-r1.md").write_text(
+                body.format(c="c" * 8), encoding="utf-8"
+            )
+            picked = generate_review._last_decision(root, "feat-x")
+            self.assertEqual(Path(picked["path"]).name, newer.name)

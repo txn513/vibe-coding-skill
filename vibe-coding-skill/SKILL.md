@@ -666,6 +666,12 @@ project).
     blocking + 审查本次 diff」, explicitly telling the reviewer not to reopen
     design trade-offs the plan review already settled. Without a usable prior
     record it says so and falls back to a full round — never silently.
+    The prior findings are lifted from the material by parsing `BLK-<n>` lines;
+    a blocking written as free prose is NOT recognised, and a material whose
+    `- Blocking: N` count disagrees with what was parsed says so explicitly
+    instead of reporting zero (2026-12-04: 8/8 decided materials on a real
+    project had zero `BLK-` lines, so every re-review printed「上一轮没有记录
+    blocking 条目」while the round had actually raised 3).
     46b-2. **A criterion that cannot go red proves nothing (B 类)**: `vibe
     probe <project> <spec> [--base <sha>]` reverts each changed runtime file in
     a throwaway `git worktree` (the working tree is never touched, uncommitted
