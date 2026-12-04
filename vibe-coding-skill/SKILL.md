@@ -1113,7 +1113,11 @@ project).
     speed matters, the review should be faster (parallel prep), not
     absent. Every `--no-verify` usage must carry a reason via the
     `--no-verify "<reason>"` form and that reason must be
-    acknowledged in the spec's retro. The escape hatch is
+    acknowledged in the spec's retro. Since 2026-12-04 this has teeth:
+    a bare `--no-verify` on RUNTIME code is rejected (exit 13) before
+    git runs — measured 9/40 bypass commits carried no reason at all
+    while this sentence only produced an advisory. Docs / config / test
+    changes stay backward-compatible. The escape hatch is
     intentionally an explicit flag, not a default behaviour, so
     casual use of `vibe commit` does not silently skip the gate. A
     user who wants strict enforcement can install a git pre-commit

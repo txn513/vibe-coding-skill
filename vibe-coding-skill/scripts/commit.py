@@ -991,6 +991,23 @@ def _bypass_lane_violation(
     return None
 
 
+def _bare_no_verify_runtime_hits(project_root: str) -> list[str]:
+    """`--no-verify` 没写理由时，本次改动里碰到的运行时文件。
+
+    2026-12-04 量的漏检：skill 仓库 40 条 `--no-verify` 里 9 条是空理由，
+    而 SKILL.md 明写「Every --no-verify usage must carry a reason」——
+    声明了但没牙（commit.py:3586 明确写着 bare form remains valid）。
+
+    只拦运行时代码；docs / config / 测试文件保持向后兼容（快道已经覆盖了
+    docs-only 的省时需求，没必要让历史自动化脚本为文档改动补理由）。
+    判定复用 `_runtime_files_by_extension`，不在这里另写扩展名表 ——
+    两份表漂移正是这类门禁反复失效的根因。
+    """
+    return _runtime_files_by_extension(
+        _gate_changed_files(project_root), project_root=project_root
+    )
+
+
 def _check_rule53b_runtime_bypass(project_root: str, quick: bool, no_verify: bool, no_verify_reason: str) -> None:
     """Rule 53b advisory: --quick / --no-verify should not be used for runtime code.
 
@@ -3750,6 +3767,22 @@ def run(argv: list[str]) -> int:
     _reset_stale_editmsg(project_root)
 
     if no_verify:
+        # 2026-12-04: bare `--no-verify` on runtime code is now BLOCKING.
+        # Measured: 9/40 bypass commits had no reason at all, while SKILL.md
+        # requires one — an escape hatch with no audit trail. Docs/config/tests
+        # stay backward-compatible; runtime code must say why it skipped verify.
+        if not no_verify_reason.strip():
+            _hits = _bare_no_verify_runtime_hits(project_root)
+            if _hits:
+                print("🔒 --no-verify 必须带理由才能提交运行时代码（2026-12-04 起硬拦）：")
+                for _f in _hits[:5]:
+                    print(f"   · {_f}")
+                if len(_hits) > 5:
+                    print(f"   · … 还有 {len(_hits) - 5} 个")
+                print("   用法: vibe commit --no-verify '<具体原因>' <git commit args...>")
+                print("   理由会写进 Vibe-Commit trailer，doctor / retro 可追溯。")
+                print("<!-- vibe:commit_no_verify_reason_reject -->")
+                return 13
         # Rule 53b advisory: check if runtime code is being committed with --no-verify
         _check_rule53b_runtime_bypass(project_root, quick=False, no_verify=True, no_verify_reason=no_verify_reason)
         # Direct hand-off, no gate. Documented escape hatch. Stage
