@@ -798,6 +798,24 @@ def _audit_docs(project_root: str, warnings: list[str]) -> None:
         )
 
 
+def _audit_skill_blind_spots(warnings: list[str]) -> None:
+    """Skill 自身的结构性盲区（2026-12-04 六维枚举的常驻版）。
+
+    与 `check_skill_version_drift(SKILL_DIR)` 同属 maintainer-side 检查：
+    消费项目的流程本身没问题，但**装在这个项目上的 Skill**可能已经漂移出
+    新的盲区（文档引用失效、ENFORCE 新增死声明、状态裸正则扩散、
+    flag 测试覆盖新增空白、逃生舱缺理由强度）。
+
+    检查器用 ratchet：存量进 BASELINE，只报新增，否则 doctor 每次都吵，
+    人就会学会忽略 —— 那正是要防的盲区。只读，advisory，不阻塞。
+    """
+    try:
+        import skill_blind_spot_audit as _blind
+        warnings.extend(_blind.collect(SKILL_DIR))
+    except Exception as exc:  # noqa: BLE001 — 自检失败不得影响 doctor 主流程
+        warnings.append(f"[skill-audit] 自检无法运行: {exc}")
+
+
 def doctor(project_root: str, budget_s: float | None = None, verbose: bool = False) -> dict:
     """Run all doctor audits.
 
@@ -870,6 +888,7 @@ def doctor(project_root: str, budget_s: float | None = None, verbose: bool = Fal
         ("test-setdefault", lambda: _audit_test_setdefault(project_root, warnings)),
         ("ghost-tests", lambda: _audit_ghost_tests(project_root, warnings)),
         ("rule-bloat", lambda: _audit_rule_bloat(project_root, warnings)),
+        ("skill-blind-spots", lambda: _audit_skill_blind_spots(warnings)),
     ]
     _started = time.monotonic()
     _skipped: list[str] = []
