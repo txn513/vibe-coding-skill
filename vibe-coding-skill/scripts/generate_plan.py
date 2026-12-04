@@ -107,45 +107,6 @@ def _extract(spec: str, field: str) -> str:
     return ""
 
 
-if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Generate implementation plan")
-    p.add_argument("project_root", help="Project root directory")
-    p.add_argument("spec_name", help="Spec name (without .md)")
-    p.add_argument("--force", action="store_true", help="Overwrite an existing plan")
-    p.add_argument(
-        "--refresh-context",
-        action="store_true",
-        help=(
-            "Refresh an existing plan's context digest and spec digest "
-            "after adopted rules or other project guidance change; keeps the "
-            "same plan file and archives the previous version."
-        ),
-    )
-    p.add_argument(
-        "--refresh-digest-only",
-        action="store_true",
-        help=(
-            "Patch only the spec and context digest header lines on an "
-            "existing plan; preserves the Agent-entered plan body. Works "
-            "regardless of spec status (unlike --refresh-context which "
-            "requires spec-ready or in-progress because it re-renders the "
-            "full plan from template). Use after a small spec edit only "
-            "changed the digest, not the scope."
-        ),
-    )
-    args = p.parse_args()
-    result = generate_plan(os.path.abspath(args.project_root), args.spec_name, args.force)
-    if getattr(args, "refresh_digest_only", False):
-        result = refresh_plan_digests_only(
-            os.path.abspath(args.project_root), args.spec_name
-        )
-    elif getattr(args, "refresh_context", False):
-        result = refresh_plan_context(
-            os.path.abspath(args.project_root), args.spec_name
-        )
-    sys.exit(0 if result else 1)
-
-
 def refresh_plan_context(project_root: str, spec_name: str) -> str | None:
     """Re-render an existing plan with fresh spec and project-context digests.
 
@@ -281,3 +242,42 @@ def refresh_plan_digests_only(project_root: str, spec_name: str) -> str | None:
     print(f"   {plan_file}")
     print("   body 未动 (仅修改 规格摘要 / 上下文摘要 两行 header)")
     return plan_file
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description="Generate implementation plan")
+    p.add_argument("project_root", help="Project root directory")
+    p.add_argument("spec_name", help="Spec name (without .md)")
+    p.add_argument("--force", action="store_true", help="Overwrite an existing plan")
+    p.add_argument(
+        "--refresh-context",
+        action="store_true",
+        help=(
+            "Refresh an existing plan's context digest and spec digest "
+            "after adopted rules or other project guidance change; keeps the "
+            "same plan file and archives the previous version."
+        ),
+    )
+    p.add_argument(
+        "--refresh-digest-only",
+        action="store_true",
+        help=(
+            "Patch only the spec and context digest header lines on an "
+            "existing plan; preserves the Agent-entered plan body. Works "
+            "regardless of spec status (unlike --refresh-context which "
+            "requires spec-ready or in-progress because it re-renders the "
+            "full plan from template). Use after a small spec edit only "
+            "changed the digest, not the scope."
+        ),
+    )
+    args = p.parse_args()
+    result = generate_plan(os.path.abspath(args.project_root), args.spec_name, args.force)
+    if getattr(args, "refresh_digest_only", False):
+        result = refresh_plan_digests_only(
+            os.path.abspath(args.project_root), args.spec_name
+        )
+    elif getattr(args, "refresh_context", False):
+        result = refresh_plan_context(
+            os.path.abspath(args.project_root), args.spec_name
+        )
+    sys.exit(0 if result else 1)

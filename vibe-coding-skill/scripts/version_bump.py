@@ -225,5 +225,24 @@ def bump() -> int:
     return 0
 
 
+def main(argv: list[str] | None = None) -> int:
+    """Entry point. Arguments are REJECTED, not ignored.
+
+    2026-12-04: this module used to call `bump()` on any invocation, so
+    `python3 version_bump.py --help` (or `--dry-run`) performed a real
+    version bump AND a git commit. A flag that reads as "show me" must
+    never write.
+    """
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv:
+        print("usage: version_bump.py    (no arguments)", file=sys.stderr)
+        print(f"拒绝的参数: {' '.join(argv)}", file=sys.stderr)
+        print("本命令会真的改 VERSION 并提交；不接受任何 flag。"
+              "要看用法请读本文件头注释或用 `vibe version-bump --help`。",
+              file=sys.stderr)
+        return 2
+    return bump()
+
+
 if __name__ == "__main__":
-    raise SystemExit(bump())
+    raise SystemExit(main())

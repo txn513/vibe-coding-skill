@@ -160,3 +160,104 @@ class EnforceDeclarationContractTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BareFlagContractTest(unittest.TestCase):
+    """散文里的裸 flag（`` `--future-session` ``）也要能被解析。
+
+    2026-12-04：R67 教人用 `--future-session` 做紧急逃生，但**任何子命令都没有
+    这个 flag** —— 真需要时照抄会得到 unrecognized arguments。旧测试只扫
+    「同一段里带 vibe 的命令」，这类散文裸 flag 全漏。
+    """
+
+    # 外部工具（git / pytest / pi）的 flag，不是 vibe 的
+    _FOREIGN = {
+        "--grep", "--stat", "--oneline", "--reverse", "--short", "--soft",
+        "--cached", "--allowed", "--maxfail", "--print", "--no-session",
+        "--no-extensions", "--no-tools", "--no-skills", "--summary-re",
+    }
+
+    def test_bare_flags_exist_on_some_subcommand(self) -> None:
+        import subprocess
+
+        help_out = subprocess.run(
+            [sys.executable, str(VIBE), "--help"], capture_output=True, text=True
+        ).stdout
+        subs = re.search(r"\{([a-z0-9,\-]+)\}", help_out).group(1).split(",")
+        known: set[str] = set()
+        for sub in subs:
+            r = subprocess.run(
+                [sys.executable, str(VIBE), sub, "--help"],
+                capture_output=True, text=True,
+            )
+            known |= set(_FLAG_RE.findall(r.stdout + r.stderr))
+
+        missing = []
+        for path in _doc_files():
+            text = path.read_text(encoding="utf-8")
+            for m in re.finditer(r"`(--[a-z][a-z0-9-]+)`", text):
+                flag = m.group(1)
+                if flag in self._FOREIGN or flag in known:
+                    continue
+                line = text[: m.start()].count("\n") + 1
+                missing.append(f"{path.name}:{line}  {flag}")
+        self.assertEqual(
+            [], missing,
+            "文档里的裸 flag 不属于任何子命令（照抄会 unrecognized arguments）：\n"
+            + "\n".join(missing),
+        )
+
+
+class CommitHelpDiscoverabilityTest(unittest.TestCase):
+    """快道 flag 必须出现在 `vibe commit --help` 里。
+
+    它们由 commit.py 手工解析（argparse.REMAINDER 会吞掉），所以能用在
+    `--help` 里看到。只看 help 的 agent 会以为没有快道。
+    """
+
+    def test_manual_flags_are_listed(self) -> None:
+        import subprocess
+
+        out = subprocess.run(
+            [sys.executable, str(VIBE), "commit", "--help"],
+            capture_output=True, text=True,
+        ).stdout
+        for flag in ("--trivial-kind", "--no-spec-reason", "--review-summary-file"):
+            self.assertIn(flag, out, f"`vibe commit --help` 未列出 {flag}")
+
+
+class NoWriteOnHelpTest(unittest.TestCase):
+    """带副作用的脚本不能把 `--help` 当动作执行。
+
+    2026-12-04：version_bump.py 不解析 argv，`--help` 会真的改 VERSION 并提交。
+    """
+
+    def test_version_bump_rejects_arguments(self) -> None:
+        import subprocess
+
+        script = SKILL_ROOT / "scripts" / "version_bump.py"
+        r = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("拒绝的参数", r.stderr)
+
+
+class StandaloneEntryTest(unittest.TestCase):
+    """脚本的独立入口不能因为 `__main__` 块位置而 NameError。
+
+    2026-12-04：generate_plan.py 的 `if __name__ == "__main__"` 在 110 行，
+    而它调用的两个函数定义在 149/164 行 —— `vibe plan` 正常，独立入口必崩。
+    """
+
+    def test_generate_plan_main_block_is_last(self) -> None:
+        from pathlib import Path as _P
+
+        text = (_P(SKILL_ROOT) / "scripts" / "generate_plan.py").read_text(encoding="utf-8")
+        main_at = text.index('if __name__ == "__main__":')
+        for fn in ("def refresh_plan_context(", "def refresh_plan_digests_only("):
+            self.assertLess(
+                text.index(fn), main_at,
+                f"{fn} 定义在 __main__ 块之后 → 独立入口会 NameError",
+            )

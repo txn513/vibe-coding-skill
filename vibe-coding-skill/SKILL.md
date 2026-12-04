@@ -173,8 +173,12 @@ project).
     the last builder actor equals the current session, the
     advance is blocked. Non-Pi agents without session context
     are skipped with a warning (not blocked). To bypass in
-    solo-session emergencies, use `--role override_approver`
-    with `--future-session` (R67).
+    solo-session emergencies, use `--actor <identity>
+    --role override_approver --reason "<why>"` (R67). There is
+    no --future-session flag — it was documented here until
+    2026-12-04 but never existed on any subcommand, so the
+    documented escape hatch failed with "unrecognized
+    arguments" exactly when someone needed it.
 
     5d. **Review must use independent session (hard gate)**:
     When executing `vibe advance review` or `vibe commit

@@ -40,6 +40,22 @@ import record_evidence
 import workflow_state
 import record_review
 
+# 2026-12-04: `vibe commit` parses these in commit.py's _parse_manual_argv
+# (argparse.REMAINDER swallows them otherwise), so they never appeared in
+# `--help` — an agent that discovers the CLI through help would never find
+# the trivial lane or the no-spec exemption. Listed here, one line each,
+# only to make them discoverable; the real parsing stays in commit.py.
+_COMMIT_MANUAL_FLAGS = """\
+vibe-specific flags (parsed by commit.py, must come BEFORE git args):
+  --trivial-kind {docs|config|agents-md}  Fast lane: no spec/plan/independent
+                        review. Rejected for runtime code (executable extensions).
+  --no-verify [reason]  Escape hatch: skip verify. Runtime code REQUIRES a
+                        reason since 2026-12-04 (exit 13 otherwise).
+  --no-spec-reason [r]  Exemption for the no-spec gate; the reason lands in a
+                        No-Spec-Reason trailer.
+  --reviewed --review-summary / --review-summary-file
+                        Step 2 of the two-step flow; records the review claim.
+"""
 # 2026-07-10 (09f candidate 2): surfaced in `vibe evidence --help` so
 # agents that DO read help get the correct --command invocation
 # pattern. R36 misplaced_vibe_options catches the wrong case (vibe
@@ -834,7 +850,7 @@ def main() -> None:
 
     commit_cmd = sub.add_parser(
         "commit",
-        epilog=getattr(commit, "REVIEW_SUMMARY_TEMPLATE", ""),
+        epilog=_COMMIT_MANUAL_FLAGS + "\n\n" + getattr(commit, "REVIEW_SUMMARY_TEMPLATE", ""),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     commit_cmd.add_argument("project_root")
