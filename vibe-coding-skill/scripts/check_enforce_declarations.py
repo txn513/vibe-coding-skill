@@ -31,13 +31,11 @@ from pathlib import Path
 
 # 历史存量：声明存在但扩展里没有对应分支。逐条要人决定「补实现」还是
 # 「改声明强度」——机器无法判断某条规则的**真实**意图是 block 还是 notify。
+# 2026-12-04：R22/R5b/R68/R68e/R-D-77 五条已判定为「CLI 层已有硬门、扩展声明
+# 是重复承诺」，声明已从 SKILL.md 删除，故从本清单移除。
 # 新出现的漂移一律视为回归（exit 1），不再往这里加。
 KNOWN_DEAD = {
-    ("R5b", "block_self_review_session"),
-    ("R22", "block_gate_violation"),
     ("R62", "block_unverified_call_sites"),
-    ("R68", "block_spec_state"),
-    ("R68e", "block_spec_state"),
     ("R28b", "block_no_user_evidence"),
     ("R29b", "block_no_review_doc"),
     ("R30b", "block_no_changelog"),
@@ -50,7 +48,6 @@ KNOWN_DEAD = {
     ("Skill-R-D-75", "check_followup_format"),
     ("Skill-R-D-76", "verify_independent_session"),
     ("Skill-R-D-76-fallback", "check_fallback_justification"),
-    ("R-D-77", "block_grep_fallback_for_medium_high"),
     ("Skill-R-D-79", "check_diagnosis_rounds"),
 }
 

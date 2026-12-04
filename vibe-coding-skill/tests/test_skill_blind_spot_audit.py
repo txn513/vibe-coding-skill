@@ -122,8 +122,8 @@ class FullEnumerationTests(unittest.TestCase):
         lines = blind.collect(SKILL_ROOT, full=True)
         text = " ".join(lines)
         # 与 2026-12-04 手动六维枚举的数字逐项对齐
-        self.assertIn("ENFORCE 声明 42 条", text)
-        self.assertIn("无分支存量 19 条", text)
+        self.assertIn("ENFORCE 声明 37 条", text)
+        self.assertIn("无分支存量 14 条", text)
         self.assertIn("从未被任何测试触碰: 31 个", text)
         self.assertIn("自己写状态正则的脚本 17 个", text)
         self.assertIn("走 CLI 入口的", text)

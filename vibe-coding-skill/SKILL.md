@@ -162,8 +162,6 @@ project).
    cannot replace configured command evidence.
 <!-- ENFORCE: id=R5, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+next.*review, action=check_identity, message=review 必须与 builder 不同身份，禁止 self-review -->
 
-<!-- ENFORCE: id=R5b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+next.*review, action=block_self_review_session, message=reviewer 必须是不同 session 或 sub-agent，禁止同一 session self-review -->
-
 <!-- ENFORCE: id=R5d, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+(advance.*review|commit.*--reviewed), action=block_same_session_review, message=review 必须用独立 session，推荐独立 subagent/session（Pi 主 Agent 用 reviewer subagent，其他 Agent 用自身 subagent）或 codex exec 启动 reviewer，禁止同一 session self-review -->
 
     5b. **Review session separation (hard gate)**: When advancing
@@ -330,7 +328,6 @@ project).
     candidates require explicit human review and a boundary audit.
 21. Do not silently expand into deployment orchestration, monitoring, issue
     tracking, or business-domain knowledge. Integrate external systems instead.
-<!-- ENFORCE: id=R22, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+next, action=block_gate_violation, message=gate 条件不满足不能推进，先修复 gate 问题 -->
 22. **Stage-transition gate**: Before advancing any spec's status, the Agent must
     run `vibe next` (or equivalent check) to confirm all gates for the target
     status are satisfied. After advancing, the Agent must run `vibe status` (or
@@ -954,7 +951,6 @@ project).
     (no hash in the subject — subject ↔ SHA is a chicken-and-egg loop
     better left unsolved; VERSION content is the drift source of truth).
 
-
     53. **Pre-commit verification gate**: Every `git commit` must be wrapped
     in the `vibe commit` wrapper, not invoked as raw `git commit`.
     The wrapper enforces three discipline steps that agents otherwise
@@ -1205,7 +1201,6 @@ project).
     impossible). Failure to provide a summary is treated as
     equivalent to skipping the review.
 
-
 54. **Doctor warnings must be acted on, not just displayed**: When
     `vibe doctor` or `vibe next`/`vibe status` surface warnings
     (stale context, missing rules, Skill version drift, stage-stall,
@@ -1279,7 +1274,6 @@ project).
 
 <!-- ENFORCE: id=R62, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+commit.*reviewed, action=block_unverified_call_sites, message=commit 前必须 grep 所有受影响调用点，没查不能 commit -->
 62. **Call-site grep gate (Rule 59/61 enforcement)**: Rules 59 and 61 are advisory without enforcement — this rule binds them to hard gates. (a) **Spec-ready gate**: a spec with a `## 调用点 (Call Sites)` section that has no concrete call-site entries and no explicit N/A sentinel cannot advance to `spec-ready` (enforced via validate_spec Rule 59 warning blocking the transition). (b) **Commit verify gate**: projects MAY configure `commands.call_site_check` in `workflow.json` — if configured, `vibe commit` runs these commands after verify and rejects the commit on failure (exit 8). This is optional; projects that don't configure it are not affected. Example configuration: `{"commands": {"call_site_check": [["bash", "-c", "grep -rn 'parse_link(' backend/ | wc -l | grep -q 6"]]}}`. (c) **Retro gate**: `python scripts/retro_gap_scan.py <project> --check-call-site-coverage` scans retros that mention call-site keywords and flags those missing a grep-generated call-site list with 4-state classification (active / pending / latent / n/a). This is advisory, not a hard gate — retros are reflective documents, not commit blockers. The commit review gate (reviewer independent grep) remains a text-level MUST under Rule 59; this rule does not add a mechanical enforcement for it because reliably parsing review content is unreliable.
-
 
 63. **AGENTS.md phase-gates template is versioned and merge-safe**: The Skill ships a `templates/agents-phase-gates.md` template containing the `## 阶段强制规范（Phase Gates）` section with 9-phase hard gates (Discover → Done), per-phase mandatory checkpoints, allowed-skip conditions, and prohibited-skip conditions. When a project is initialised (`vibe init`) or onboarded (`python scripts/onboard_project.py <project_root>`), the project's AGENTS.md is generated from this template. When the Skill updates the template, `vibe update-agents <project_root>` replaces the phase-gates section in the project's AGENTS.md while preserving all project-specific content (tech stack, architecture constraints, etc.). The section is versioned with a `<!-- vibe:phase-gates-version: <hash> -->` marker; `vibe context-refresh` checks this marker and auto-updates when drift is detected. Projects MAY declare overrides in a `## 阶段覆盖声明（Phase Gates Override）` section; during merge, project overrides take precedence over Skill defaults and the merged section annotates the override. The template must never contain project-specific knowledge; it is a governance skeleton only.
 
@@ -1358,9 +1352,6 @@ project).
     Claude, Cursor) that lack session IDs are unaffected - the gate
     only enforces when session context is available.
 
-<!-- ENFORCE: id=R68, hook=tool_call, tool=write, action=block_spec_state, message=写业务代码前 spec 必须 in-progress，禁止跳过流程直接写代码 -->
-<!-- ENFORCE: id=R68e, hook=tool_call, tool=edit, action=block_spec_state, message=写业务代码前 spec 必须 in-progress，禁止跳过流程直接写代码 -->
-
 <!-- ENFORCE: id=R28b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*done, action=block_no_user_evidence, message=advance to done 需要用户感知证据，不能只有 pytest -->
 
     28b. **User-perceivable evidence gate**: When advancing a spec
@@ -1371,9 +1362,14 @@ project).
 
 <!-- ENFORCE: id=R29b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*review, action=block_no_review_doc, message=advance to review 需要先写 review 文档 -->
 
-    29b. **Review document gate**: When advancing to review,
-    a review document must exist in .agents/reviews/.
-    Bypass: --force.
+    29b. **Review document gate (direction corrected 2026-12-04)**:
+    A review document is the OUTPUT of the review stage, not its
+    precondition — advancing `in-progress -> review` cannot require one
+    (the reviewer has not written it yet). The enforced gate is the
+    opposite direction and lives in `vibe advance`: `review -> done`
+    requires an `approved` review record for the current spec version.
+    An earlier version of this rule stated the impossible direction; the
+    extension never implemented it because it contradicts the flow.
 
 <!-- ENFORCE: id=R30b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*released, action=block_no_changelog, message=advance to released 需要 changelog -->
 
@@ -1387,10 +1383,13 @@ project).
     If `.gitignore` shields `.agents/archive/` or similar, changes
     to those files are invisible to normal `git add -A`.
 
-
-    30b. **Changelog gate**: When advancing to released, a
-    changelog entry must exist. Bypass: --force --skip-changelog.
-
+    30b. **Changelog gate (behaviour updated 2026-12-04)**:
+    `vibe advance <spec> released` AUTO-GENERATES the changelog entry as
+    part of the transition; it does not require one to pre-exist.
+    `--skip-changelog` turns that auto-generation OFF (it is not a
+    "bypass the gate" flag). An earlier version of this rule described a
+    "must already exist" gate that the CLI never implemented — the
+    declaration and the code had drifted apart in opposite directions.
 
     68. **Write-gate: spec state precondition**: Before writing business
     code (files under `src/`, `backend/`, `frontend/`, `lib/`, `app/`,
@@ -1436,7 +1435,6 @@ project).
 
 <!-- ENFORCE: id=R30c, hook=tool_call, tool=bash, match=^(?![\s\S]*--configured)[\s\S]*vibe(?:\.py)?\s+evidence\b[\s\S]*\bobserve\b, action=block_observe_no_configured, message=observe evidence 必须带 --configured，否则 Command-Digests 为 N/A -->
 
-
     53c. **Governance batch review gate**: When committing, if the
     staged set includes both business code (src/, backend/,
     frontend/) and governance files (.agents/ files), and the
@@ -1473,14 +1471,12 @@ project).
 <!-- ENFORCE: id=R-D-68, hook=tool_call, action=block_direct_spec_status_edit, message=禁止直接改spec状态行，必须用vibe advance让门禁检查evidence/review -->
 <!-- ENFORCE: id=R66, hook=tool_call, action=block_no_vibe_status, message=修改性操作（vibe commit/advance/amend/evidence/review-decision、git commit）前必须先恢复上下文：vibe resume（或 vibe status+vibe next），禁止凭记忆继续；纯探索命令不阻断 -->
 
-
     60f. **Retro follow-up resolution gate**: When advancing a
     spec to done, if the retro contains a `[follow-up: <id>]`
     item, a draft spec `.agents/specs/<id>.md` MUST exist.
     Follow-ups without corresponding specs signal forgotten
     work. The draft spec must be created in the same commit or
     before advancing to done.
-
 
     53b. **Review-then-commit enforcement**: `vibe commit --reviewed`
     MUST NOT be used unless a prior `vibe commit` (step 1, without
@@ -1523,8 +1519,6 @@ to push a spec to
     nor reported stale by `vibe doctor` / `vibe status`. Without this,
     one guidance edit rewrote every plan in the repo (2026-10-17:
     273 files, 261 belonging to done specs).
-
-
 
 ## Rule Skill-R-D-59: Independent Review Must Be Genuinely Independent
 
@@ -1799,8 +1793,6 @@ If the medium/high-risk spec cannot run an independent session due to environmen
 
 Source: 2026-07-25 medium-risk-must-use-pi-agent candidate (feat-dev-seed-and-cleanup lost 3 user bookmarks + 94 cost_log rows due to grep fallback missing runtime issues).
 
-<!-- ENFORCE: id=R-D-77, hook=tool_call, tool=bash, match=record_review.*--reviewer.*grep-independent-review-fallback.*--risk.*(medium|high), action=block_grep_fallback_for_medium_high, message=medium/high-risk spec 禁止 grep fallback, 必须真独立 session. 拒绝 advance. -->
-
 ## Rule Skill-R-D-79: Bug Diagnosis "Three-Layer Evidence Method"
 
 When debugging a bug, agents MUST follow an evidence-driven (not hypothesis-driven) diagnostic flow. The 7-step framework below prevents wasted rounds (observed: 56 → 7, ~8x speedup) and identifies the binary split point within 5 rounds.
@@ -2045,14 +2037,6 @@ registry format.
 
 Source: 2026-07-27 提案 (项目文档定期维护 + 联动 tidy/init/upgrade/doctor).
 
-
-
-
-
-
-
-
-
 ## Rule Skill-R-D-88: Plan Technical Claims Must Carry an Evidence Grade (M / S / U)
 
 Every technical claim in a plan MUST be labeled with how it was established:
@@ -2267,8 +2251,6 @@ branches") can only be sampled by category.
 attributed"; 89f asks "did the assertion cover every site it claims to cover". A suite can satisfy
 all five and still be green over a real regression.
 
-
-
 Source: 2026-11-25 three independent reviews —
 `feat-checkin-tz-anomaly` (89c), `feat-user-tz-reminder-day-boundary` (89a + 89b).
 89f: 2026-12-02 `feat-post-size-limit-and-concurrency-gate` (19 green tests over a per-item
@@ -2313,7 +2295,6 @@ reset and a deleted `break`).
 
 **已知漏检**：等价改写的枚举不可能完备（图灵完备语言里「同一语义」有无穷种写法）；
 本规则只要求「想到的都要测」，不要求穷举。
-
 
 ## State Model
 
@@ -2385,7 +2366,6 @@ not listed here. Each piece of information has exactly one canonical location
   - 拒绝原因: 模式观察而非具体代码缺陷，无修复方案
   ```
 
-
 ## 目标归属（Goal Anchor）
 
 一次提出「一套 N 个 spec」的目标时，压缩会丢掉「这 N 个是一套、做到第几个」。
@@ -2421,7 +2401,6 @@ archived ──(目标复活)──> active    git mv 回来 + 状态改回
 
 **门槛**：≥2 个 spec 才建 goal；单 spec 只写 `> 目标归属: 单 spec`。
 **归档不是硬门禁**：由脚本 / 压缩提示 / 场景表三层提醒，不拦提交。
-
 
 ## Project-Level Doctor Auto-Discovery (2026-07-20a)
 
