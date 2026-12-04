@@ -82,10 +82,17 @@ class IncrementalReviewTests(unittest.TestCase):
         self.assertNotIn("未改动部分不再内联", text)
 
     def test_full_round_is_unchanged_behaviour(self):
+        """首轮（没有上一轮 decided）仍是全量 —— 这部分行为不变。
+
+        2026-12-04 改了默认值：有上一轮就自动增量。所以「不传 flag 就全量」
+        只在首轮成立；复审的全量要用 `--full`（见 AutoDeltaTests）。
+        """
         self._decided_review("某问题")
         text = self._material(since_last=False)
-        self.assertNotIn("## 上一轮结论", text)
-        self.assertIn("## 变更内容 (git diff", text)
+        self.assertIn("## 上一轮结论", text)  # 默认已是增量
+        full = generate_review.generate_review(self.root, "feat-x", full=True)
+        self.assertNotIn("## 上一轮结论", Path(full).read_text(encoding="utf-8"))
+        self.assertIn("## 变更内容 (git diff", Path(full).read_text(encoding="utf-8"))
 
     def test_no_prior_record_degrades_loudly(self):
         buf = io.StringIO()
@@ -377,3 +384,44 @@ class BlockingExtractionTests(unittest.TestCase):
             )
             picked = generate_review._last_decision(root, "feat-x")
             self.assertEqual(Path(picked["path"]).name, newer.name)
+
+
+class AutoDeltaTests(IncrementalReviewTests):
+    """复审默认增量，不再依赖 agent 记得加 --since-last。
+
+    2026-12-04：`--since-last` 是 opt-in，所以复审有没有上一轮清单，全看
+    agent 记不记得传 flag —— 这正是「把机制的事交给语言约束」。改成默认：
+    有上一轮 decided 就增量，没有就静默全量；`--full` 强制全量。
+    """
+
+    def test_second_round_is_delta_by_default(self) -> None:
+        self._decided_review("边界没处理")
+        text = self._material(since_last=False)  # 不传任何 flag
+        self.assertIn("## 上一轮结论", text)
+        self.assertIn("BLK-1 边界没处理", text)
+        self.assertIn("本轮为增量复审", text)
+
+    def test_first_round_is_full_and_quiet(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            path = generate_review.generate_review(self.root, "feat-x")
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertNotIn("## 上一轮结论", text)
+        self.assertNotIn("本轮为增量复审", text)
+        # 没有上一轮不是异常，不该吵
+        self.assertNotIn("没找到可用的上一轮记录", buf.getvalue())
+
+    def test_full_flag_forces_a_full_round(self) -> None:
+        self._decided_review("某问题")
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            path = generate_review.generate_review(self.root, "feat-x", full=True)
+        text = Path(path).read_text(encoding="utf-8")
+        self.assertNotIn("## 上一轮结论", text)
+        self.assertIn("全量评审", text)
+
+    def test_explicit_since_last_still_warns_when_unavailable(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            generate_review.generate_review(self.root, "feat-x", since_last=True)
+        self.assertIn("没找到可用的上一轮记录", buf.getvalue())

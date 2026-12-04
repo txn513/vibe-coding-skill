@@ -420,7 +420,13 @@ def main() -> None:
             command.add_argument(
                 "--since-last",
                 action="store_true",
-                help="增量复审：带上上一轮 blocking + 作者声明映射，只审本轮 diff",
+                help="增量复审：带上上一轮 blocking + 作者声明映射，只审本轮 diff"
+                     "（默认在存在上一轮 decided 材料时自动启用，无需显式传）",
+            )
+            command.add_argument(
+                "--full",
+                action="store_true",
+                help="强制全量评审：当改动已超出「局部修补」（重写实现 / 范围变了）时用",
             )
         if name == "plan":
             command.add_argument(
@@ -1107,6 +1113,7 @@ def main() -> None:
             session_file=getattr(args, "session_file", ""),
             token_summary=getattr(args, "token_summary", ""),
             since_last=getattr(args, "since_last", False),
+            full=getattr(args, "full", False),
         )
     elif args.operation in {"ui-contract", "ui-redesign-contract"}:
         result = create_ui_contract.create_ui_contract(

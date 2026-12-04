@@ -299,6 +299,7 @@ def generate_review(
     session_file: str = "",
     token_summary: str = "",
     since_last: bool = False,
+    full: bool = False,
 ) -> str | None:
     if spec_name:
         spec_name = validate_artifact_name(spec_name, "规格名称")
@@ -351,14 +352,26 @@ def generate_review(
     # range fallbacks below: the previous round's `Commit:` is the only baseline
     # available when the work is already committed and no evidence was recorded.
     last = _last_decision(project_root, spec_name) if spec_name else None
-    if since_last:
+    # 2026-12-04: `--since-last` used to be opt-in, so whether a re-review got
+    # the prior findings depended on the agent remembering a flag — the exact
+    # "language constraint where a mechanism belongs" shape. Now the default is
+    # AUTO: a decided prior round exists -> delta; none -> full. `--full` forces
+    # a full round for the cases where the change outgrew "local patching"
+    # (rewritten implementation, scope changed), and explicit `--since-last`
+    # keeps its loud fallback warning.
+    auto_delta = bool(last) and not full
+    effective_delta = since_last or auto_delta
+    if effective_delta:
         if last:
             _section, _instruction = _prior_section(project_root, last)
             delta_section = _section
             delta_instruction = (_instruction + "\n\n" + delta_instruction).strip()
-        else:
+        elif since_last:
             # Never silently degrade to a normal round: say why.
             print("⚠️  --since-last: 没找到可用的上一轮记录（或缺 Commit），本轮按完整评审生成。")
+            effective_delta = False
+        else:
+            effective_delta = False
 
     # 2026-12-04: B-class failures (47% of one 172-min incident) were criteria
     # that stayed green no matter what. `vibe probe` answers it mechanically, but
@@ -460,6 +473,24 @@ def generate_review(
         )
 
     gen_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # 模式声明：reviewer 必须知道自己这轮的授权范围，否则「只审增量」和
+    # 「审全量」在他眼里长得一样 —— 他可能放过增量外的旧问题，也可能重开
+    # 已定的设计取舍。两种错都发生过。
+    if effective_delta and last:
+        mode_note = (
+            f"> **本轮为增量复审**（上一轮材料 `{os.path.basename(last['path'])}`，"
+            f"基线 `{(last.get('commit') or '')[:8] or '未记录'}`）。授权只看两件事："
+            "上一轮 blocking 是否真修、本轮声明是否落到 hunk。\n"
+            "> 若你认为本次改动已超出「局部修补」（重写了实现 / 范围变了），"
+            "不要勉强按增量审——说明理由，让作者用 `vibe review --full` 重出全量材料。\n\n"
+        )
+    elif full:
+        mode_note = (
+            "> **本轮为全量评审**（`--full`）。需覆盖 spec 全部验收标准，"
+            "不假定上一轮的任何结论仍然成立。\n\n"
+        )
+    else:
+        mode_note = ""
     content = f"""# Code Review — {now}
 
 > 规格: {spec_name or 'N/A'} | 规格摘要: {spec_version} | 上下文摘要: {context_digest} | 结论: pending | 分支: {branch}
@@ -486,7 +517,7 @@ def generate_review(
 
 ## 审查要点
 
-请独立审查以下方面（不要受实现 Agent 的上下文影响）:
+{mode_note}请独立审查以下方面（不要受实现 Agent 的上下文影响）:
 
 {delta_instruction}
 
@@ -692,7 +723,10 @@ if __name__ == "__main__":
                    help="Reviewer session transcript path (B4 provenance; "
                         "fallback env VIBE_REVIEW_SESSION_FILE)")
     p.add_argument("--since-last", action="store_true",
-                   help="增量评审：只审自上一轮以来的改动 + 核对上一轮 blocking")
+                   help="增量评审：只审自上一轮以来的改动 + 核对上一轮 blocking"
+                        "（默认在存在上一轮 decided 材料时自动启用）")
+    p.add_argument("--full", action="store_true",
+                   help="强制全量评审（改动超出「局部修补」时用）")
     p.add_argument("--token-summary", default="",
                    help="Token usage summary string (B4 provenance; "
                         "fallback env VIBE_REVIEW_TOKEN_SUMMARY)")
@@ -701,4 +735,5 @@ if __name__ == "__main__":
         os.path.abspath(args.project_root), args.spec_name, args.reviewer,
         session_file=args.session_file, token_summary=args.token_summary,
         since_last=args.since_last,
+        full=getattr(args, "full", False),
     )
