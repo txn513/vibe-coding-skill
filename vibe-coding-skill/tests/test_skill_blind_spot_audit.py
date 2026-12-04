@@ -115,6 +115,28 @@ class BlindSpotDetectionTests(unittest.TestCase):
         self.assertTrue(any(flag in f for f in found), found)
 
 
+class FullEnumerationTests(unittest.TestCase):
+    """全量模式：把手动多维度扫描的量化结论一次打全（含存量）。"""
+
+    def test_full_mode_reports_the_same_quantities_as_manual_scan(self) -> None:
+        lines = blind.collect(SKILL_ROOT, full=True)
+        text = " ".join(lines)
+        # 与 2026-12-04 手动六维枚举的数字逐项对齐
+        self.assertIn("ENFORCE 声明 42 条", text)
+        self.assertIn("无分支存量 19 条", text)
+        self.assertIn("从未被任何测试触碰: 31 个", text)
+        self.assertIn("自己写状态正则的脚本 17 个", text)
+        self.assertIn("走 CLI 入口的", text)
+
+    def test_full_mode_does_not_count_itself(self) -> None:
+        """检测器自身的注释里含有要检的模式串，不能被计成样本。"""
+        text = " ".join(blind.collect(SKILL_ROOT, full=True))
+        self.assertNotIn("skill_blind_spot_audit.py(2)", text)
+
+    def test_ratchet_mode_stays_quiet_at_baseline(self) -> None:
+        self.assertEqual([], blind.collect(SKILL_ROOT, full=False))
+
+
 class DoctorIntegrationTests(unittest.TestCase):
     def test_doctor_runs_skill_blind_spot_audit(self) -> None:
         """doctor 必须真的调用这项 audit —— 只写在列表里不算。"""

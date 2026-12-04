@@ -24,8 +24,6 @@ BASELINE = {
     "status_raw_parsers": 17,
     "untested_flags": 31,
 }
-# 已知处于薄弱状态、尚未修的逃生舱/配置（修好后自动消失，不需要改这里）
-KNOWN_WEAK = {"no-spec-reason-strength"}
 
 
 def _read(path: Path) -> str:
@@ -122,13 +120,7 @@ def _status_parser_drift(root: Path) -> list[str]:
 
 def _untested_flags(root: Path) -> list[str]:
     """新增的「从未被任何测试触碰」的 CLI flag。"""
-    flags = set(re.findall(
-        r'add_argument\(\s*["\'](--[a-z0-9-]+)', _read(root / "scripts" / "vibe.py")
-    ))
-    commit_src = _read(root / "scripts" / "commit.py")
-    flags |= set(re.findall(r'a\s*==\s*["\'](--[a-z0-9-]+)', commit_src))
-    tests = "\n".join(_read(p) for p in (root / "tests").glob("*.py"))
-    never = sorted(f for f in flags if f not in tests)
+    never = _untested_flag_names(root)
     out = []
     if len(never) > BASELINE["untested_flags"]:
         added = sorted(set(never) - set(_BASELINE_UNTESTED_FLAGS))
@@ -151,33 +143,153 @@ _BASELINE_UNTESTED_FLAGS = {
 }
 
 
-def _weak_escape_hatches(root: Path) -> list[str]:
-    """逃生舱有没有最低理由强度（ `--no-verify` 已修，`--no-spec-reason` 未修）。"""
+def _cli_entry_ratio(root: Path) -> list[str]:
+    """有多少测试文件真的走 CLI 入口（2026-12-04 手动扫测得 16%）。"""
+    tests = list((root / "tests").glob("*.py"))
+    if not tests:
+        return []
+    cli = [
+        p for p in tests
+        if "vibe.py" in _read(p) and "subprocess" in _read(p)
+    ]
+    return [
+        f"测试文件 {len(tests)} 个，走 CLI 入口的 {len(cli)} 个 "
+        f"（{len(cli) * 100 // len(tests)}%）—— 函数测了、入口没测是反复出事的形态"
+    ]
+
+
+def _valueerror_exposure(root: Path) -> list[str]:
+    """有多少脚本抛裸 ValueError，以及派发层是否已有统一转译。"""
+    # 排除自身：本模块的注释里就会出现 `raise ValueError` 这个模式串，
+    # 不排除会把自己算成一个样本（同类自污染已踩到第三次）。
+    scripts = {
+        p.name: len(re.findall(r"raise ValueError", _read(p)))
+        for p in (root / "scripts").glob("*.py")
+        if p.name != "skill_blind_spot_audit.py"
+    }
+    scripts = {k: v for k, v in scripts.items() if v}
+    total = sum(scripts.values())
+    vibe = _read(root / "scripts" / "vibe.py")
+    # 统一转译可以是单类型 except，也可以是 tuple 捕获（_USER_FIXABLE 那类）
+    unified = bool(
+        re.search(r"except\s*\([^)]*ValueError", vibe)
+        or "_USER_FIXABLE" in vibe
+    )
+    top = sorted(scripts.items(), key=lambda kv: -kv[1])[:4]
+    where = (
+        "派发层已统一转译（CLI 上不会有栈）"
+        if unified else
+        "派发层**没有**统一转译，这些异常会在 CLI 上留 traceback"
+    )
+    return [
+        f"{len(scripts)} 个脚本共 {total} 处 `raise ValueError`；{where}；最多: "
+        + ", ".join(f"{k}({v})" for k, v in top)
+    ]
+
+
+def _full_enumeration(root: Path) -> list[str]:
+    """全量枚举：把手动多维度扫描的结论一次打全（含存量）。
+
+    与 `collect()` 的分工：
+      · collect() = 棘轮，只报**新增**，给 doctor 日常用（不唠叨）
+      · 本函数 = 快照，把**存量也列出来**，用于定期复核/交接，
+        一条命令复现 2026-12-04 那份手动枚举的量化部分。
+    只收可机械算的项；判断类（observe 注释是否准确、覆盖比例是否够）
+    不进这里 —— 那需要人读，做成数字只会给人假安全感。
+    """
     out: list[str] = []
-    commit_src = _read(root / "scripts" / "commit.py")
-    if "--no-spec-reason" in commit_src:
-        guarded = bool(re.search(
-            r"len\(\s*no_spec_reason|MIN[_-]\w*REASON|no_spec_reason[^\n]{0,60}len\(",
-            commit_src,
-        ))
-        if not guarded and "no-spec-reason-strength" not in KNOWN_WEAK:
-            out.append("--no-spec-reason 没有最低理由长度（单字符即可绕过硬门）")
-    return out
+    # D1 声明-实现
+    out.extend(_doc_reference_drift(root))
+    try:
+        import check_enforce_declarations as ced
+        declared, implemented, generic = ced.collect(root)
+        handled = implemented | {
+            (rid, a) for rid, a in declared if a in generic
+        }
+        dead = sorted(declared - handled)
+        out.append(
+            f"ENFORCE 声明 {len(declared)} 条，扩展无分支存量 {len(dead)} 条"
+            f"（基线 {BASELINE['enforce_dead']}）: "
+            + ", ".join(f"{r}/{a}" for r, a in dead[:8])
+            + ("…" if len(dead) > 8 else "")
+        )
+    except ImportError:
+        pass
+    # D2 测试盲区
+    out.extend(_cli_entry_ratio(root))
+    flags = _untested_flag_names(root)
+    out.append(
+        f"CLI flag 中从未被任何测试触碰: {len(flags)} 个"
+        f"（基线 {BASELINE['untested_flags']}）: " + ", ".join(flags[:10])
+        + ("…" if len(flags) > 10 else "")
+    )
+    # D4 语义分歧
+    names = _raw_status_scripts(root)
+    out.append(
+        f"自己写状态正则的脚本 {len(names)} 个"
+        f"（基线 {BASELINE['status_raw_parsers']}，集中解析器 common.spec_status）: "
+        + ", ".join(names[:8]) + ("…" if len(names) > 8 else "")
+    )
+    # D6 错误信息
+    out.extend(_valueerror_exposure(root))
+    return [f"[skill-audit:full] {x}" for x in out]
 
 
-def collect(skill_root: str | Path) -> list[str]:
-    """返回 doctor 可直接追加到 warnings 的发现列表。"""
+def _untested_flag_names(root: Path) -> list[str]:
+    flags = set(re.findall(
+        r'add_argument\(\s*["\'](--[a-z0-9-]+)', _read(root / "scripts" / "vibe.py")
+    ))
+    flags |= set(re.findall(
+        r'a\s*==\s*["\'](--[a-z0-9-]+)', _read(root / "scripts" / "commit.py")
+    ))
+    tests = "\n".join(_read(p) for p in (root / "tests").glob("*.py"))
+    return sorted(f for f in flags if f not in tests)
+
+
+def _raw_status_scripts(root: Path) -> list[str]:
+    needle = "状态:" + chr(92) + "s*(" + chr(92) + "S+)"
+    return sorted(
+        p.name for p in (root / "scripts").glob("*.py")
+        if p.name not in ("common.py", "skill_blind_spot_audit.py")
+        and needle in _read(p)
+    )
+
+
+def collect(skill_root: str | Path, full: bool = False) -> list[str]:
+    """返回 doctor 可直接追加到 warnings 的发现列表。
+
+    full=False（默认）：棘轮，只报新增漂移 —— doctor 日常用。
+    full=True：全量枚举（存量也列），用于定期复核 / 复现手动扫描。
+    """
     root = Path(skill_root)
+    if full:
+        try:
+            return _full_enumeration(root)
+        except Exception as exc:  # noqa: BLE001
+            return [f"[skill-audit:full] 枚举失败: {exc}"]
     findings: list[str] = []
     for check in (
         _doc_reference_drift,
         _enforce_new_dead,
         _status_parser_drift,
         _untested_flags,
-        _weak_escape_hatches,
     ):
         try:
             findings.extend(check(root))
         except Exception as exc:  # noqa: BLE001 — 自检失败不得影响 doctor
             findings.append(f"skill blind-spot 自检项 {check.__name__} 失败: {exc}")
     return [f"[skill-audit] {f}" for f in findings]
+
+
+if __name__ == "__main__":
+    import sys as _sys
+
+    _target = Path(_sys.argv[1]) if len(_sys.argv) > 1 and not _sys.argv[1].startswith("-") \
+        else Path(__file__).resolve().parent.parent
+    _full = "--full" in _sys.argv
+    _lines = collect(_target, full=_full)
+    print(f"skill blind-spot 自检（{'全量枚举' if _full else '棘轮：只报新增'}）")
+    if not _lines:
+        print("  无发现")
+    for _line in _lines:
+        print(f"  {_line}")

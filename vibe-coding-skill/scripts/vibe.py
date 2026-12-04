@@ -1630,8 +1630,24 @@ def _print_cheatsheet(filter_kw: str = "") -> None:
 if __name__ == "__main__":
     import time as _time
     _t0 = _time.monotonic()
+    # 2026-12-04: 派发层统一异常转译。各子模块的输入校验用裸 ValueError /
+    # FileNotFoundError（policy_sources 11 处、record_review 13 处、common 4 处…），
+    # 裸抛的结果是一段 traceback —— 读起来像工具崩了，实际是「参数/配置不对」。
+    # 2026-12-04 实测 `vibe policy-override-add . id --reason ""` 就是这样。
+    # 只捕获用户可修复的那几类；真正的内部错误仍然原样抛，避免掩盖 bug。
+    # 需要栈时用 VIBE_DEBUG=1。
+    _USER_FIXABLE = (ValueError, FileNotFoundError, FileExistsError,
+                     IsADirectoryError, PermissionError, NotADirectoryError)
     try:
         main()
+    except _USER_FIXABLE as _exc:
+        if os.environ.get("VIBE_DEBUG"):
+            raise
+        print(f"❌ 未完成：{_exc}")
+        print("   这是参数/配置层面的拒绝，不是工具内部错误（没有栈是故意的）。")
+        print("   需要完整调用栈时加 VIBE_DEBUG=1 重跑。")
+        print("<!-- vibe:dispatch_error: rejected -->")
+        sys.exit(2)
     finally:
         # D2 (audit 2026-11-04): governance latency budget — record wall
         # time (imports + dispatch) for budgeted ops. Silent on failure.
