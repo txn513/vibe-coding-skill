@@ -20,7 +20,7 @@ from pathlib import Path
 
 # 当前存量（2026-12-04 实测）。只在确认「有意保留」时才增加，不是豁免通道。
 BASELINE = {
-    "enforce_dead": 14,
+    "enforce_dead": 13,
     "status_raw_parsers": 17,
     "untested_flags": 31,
 }

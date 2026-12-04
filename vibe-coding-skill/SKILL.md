@@ -1354,11 +1354,20 @@ project).
 
 <!-- ENFORCE: id=R28b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*done, action=block_no_user_evidence, message=advance to done 需要用户感知证据，不能只有 pytest -->
 
-    28b. **User-perceivable evidence gate**: When advancing a spec
-    to done, the evidence directory must contain at least one
-    non-pytest artifact (screenshot, recording, HTTP capture).
-    Pure unit-test evidence is insufficient for verifying
-    user-facing behavior. Bypass: --force.
+    28b. **User-perceivable evidence gate (scope corrected 2026-12-04)**:
+    UI/front-end acceptance criteria need user-visible evidence, not
+    backend-only output. The enforceable form of this rule is narrower than
+    "every done spec needs a screenshot": `record_evidence.py`
+    `_check_ui_evidence_mismatch()` fires only when the spec's AC section
+    mentions UI/页面/前端/渲染/etc. AND the evidence text shows no UI signal
+    (截图/playwright/浏览器/DOM/…). It is ADVISORY, not blocking.
+
+    Why not a hard gate: "user-perceivable" cannot be decided mechanically.
+    A backend API shape change, a CLI output tweak, or a scheduled-job fix
+    have no screenshot to take — a keyword gate over them would block
+    legitimate completions while a lenient one would have no teeth. The
+    earlier wording ("must contain at least one non-pytest artifact") was
+    never implemented as written and would have misfired on those cases.
 
 <!-- ENFORCE: id=R29b, hook=tool_call, tool=bash, match=vibe(?:\.py)?\s+advance.*review, action=block_no_review_doc, message=advance to review 需要先写 review 文档 -->
 
@@ -1526,9 +1535,17 @@ When a review claims `--reviewer independent`, the enforcer-log MUST contain evi
 
 Use the Pi `reviewer` subagent only when the current agent is Pi: inside Pi say `用 reviewer 评审 <spec/diff/evidence>`; if you need to launch Pi non-interactively for that Pi-side review, use `pi --print --no-session "用 reviewer 评审 <prompt>"` and do not pass `--no-extensions` because it disables the `subagent` tool. On non-Pi agents, do not force a Pi CLI: prefer their own independent subagent/delegation. Keep `codex exec` and `spawn_reviewer.sh` as portable fallbacks when no native subagent is available.
 
-This prevents the failure mode where an agent claims independent review but actually self-reviews in the same session. The enforcer-log is the single source of truth for session identity.
+This prevents the failure mode where an agent claims independent review but actually self-reviews in the same session.
 
-<!-- ENFORCE: id=Skill-R-D-59, hook=tool_call, tool=bash, match=(record_review\.py.*--reviewer|vibe(?:\.py)?\s+(commit.*--reviewed|advance.*review)), action=block_fake_independent_review, message=声称独立review但enforcer-log无独立session记录，请先用独立 subagent/session（Pi 用 reviewer subagent，其他 Agent 用自身 subagent）或 codex exec启动独立review -->
+**Where the gate actually lives (2026-12-04)**: `record_review.py`
+`_enforce_independent_session()` — it RAISES when the claim has no valid
+session artifact, so the block is real. Note the mechanism is NOT an
+enforcer-log grep: that older approach had three measured holes (an
+unrelated old line mentioning `subagent` passed; a failed `action=block`
+line passed; and the block message itself contained the words it looked
+for). Evidence now comes from `.agents/reviews/sessions/<spec>-<UTC>.md`
+via `vibe session-record`. The extension-layer `ENFORCE` declaration was
+removed because the Python gate is stricter and already runs.
 
 ## Rule Skill-R-D-69: Retro Self-Proof (Substantive Compliance)
 

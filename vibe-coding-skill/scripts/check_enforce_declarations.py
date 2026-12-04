@@ -33,6 +33,8 @@ from pathlib import Path
 # 「改声明强度」——机器无法判断某条规则的**真实**意图是 block 还是 notify。
 # 2026-12-04：R22/R5b/R68/R68e/R-D-77 五条已判定为「CLI 层已有硬门、扩展声明
 # 是重复承诺」，声明已从 SKILL.md 删除，故从本清单移除。
+# 同日：Skill-R-D-59 的实现在 record_review._enforce_independent_session（raise，真硬拦），
+# 扩展层声明同样冗余，一并删除。
 # 新出现的漂移一律视为回归（exit 1），不再往这里加。
 KNOWN_DEAD = {
     ("R62", "block_unverified_call_sites"),
@@ -41,7 +43,6 @@ KNOWN_DEAD = {
     ("R30b", "block_no_changelog"),
     ("R69", "check_ignored_agents"),
     ("R66", "block_no_vibe_status"),
-    ("Skill-R-D-59", "block_fake_independent_review"),
     ("Skill-R-D-71", "check_ghost_tests"),
     ("Skill-R-D-72", "check_degradation_coverage"),
     ("Skill-R-D-73", "check_ac_numeric_grep"),
