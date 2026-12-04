@@ -1818,6 +1818,7 @@ The spec's "涉及范围" section is **locked** once the spec reaches `in-progre
 | plan generation | Plan must cite spec scope section. Tasks touching out-of-scope files = spec amend trigger. |
 | commit step 1 | Advisory: spec scope vs `git diff --cached` files. Mismatch = soft warning. |
 | advance to done | retro must mention any spec amend that occurred during execute. |
+| review (delta) | `vibe review` uses scope + spec artifacts as the diff boundary, so a re-review shows ONLY this spec's changes. A spec with an empty `## 涉及范围` cannot be filtered and falls back to the full diff — the material says so explicitly (2026-12-04: a real r3 material carried two other specs' proposal docs, 12.6 KB of diff of which part belonged to no one in the room). |
 
 This rule eliminates the "Plan realized new file needed → spec amend + re-verify + re-review" wasted cycle (observed: 5+ minutes per occurrence).
 

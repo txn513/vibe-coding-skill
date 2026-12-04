@@ -1770,7 +1770,7 @@ class WorkflowTests(unittest.TestCase):
         (self.project / "untracked.txt").write_text(
             "untracked content\n", encoding="utf-8"
         )
-        diff = generate_review._git_diff(str(self.project))
+        diff, _report = generate_review._git_diff(str(self.project))
         self.assertIn("staged content", diff)
         self.assertIn("untracked.txt", diff)
 

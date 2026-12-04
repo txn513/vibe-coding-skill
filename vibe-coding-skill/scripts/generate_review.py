@@ -125,6 +125,12 @@ def _last_decision(project_root: str, spec_name: str | None) -> dict | None:
             continue
         if "Decision-Record" not in text:
             continue
+        # 待决材料的模板本身就带 `> Decision-Record: pending` —— 只查字段名会
+        # 把刚生成、还没人评审的材料当「上一轮已决」，基线随即取到它的 Commit
+        # （实测把基线指到了一个 pending 材料上）。必须要求真实值。
+        deciding = re.search(r"^>\s*Decision-Record:\s*(\S+)", text, re.M)
+        if not deciding or deciding.group(1).strip().lower() in {"pending", "none", "-"}:
+            continue
         candidates.append((name, path))
 
     # 取「有时间戳里最新的那一份」。旧实现边遍历边覆盖，靠的是 listdir 顺序 +
@@ -316,7 +322,42 @@ def generate_review(
     session_file = session_file or os.environ.get("VIBE_REVIEW_SESSION_FILE", "")
     token_summary = token_summary or os.environ.get("VIBE_REVIEW_TOKEN_SUMMARY", "")
 
-    diff = _git_diff(project_root)
+    # 先定位上一轮 decided 材料：增量复审要用它的 Commit 当 diff 基线，
+    # 否则「上一轮之后已提交的改动」根本不在材料里（HEAD..worktree 只看得见
+    # 未提交部分），reviewer 只能核「说的修好」却看不到改动本身。
+    last = _last_decision(project_root, spec_name) if spec_name else None
+    # 2026-12-04: `--since-last` used to be opt-in, so whether a re-review got
+    # the prior findings depended on the agent remembering a flag — the exact
+    # "language constraint where a mechanism belongs" shape. Now the default is
+    # AUTO: a decided prior round exists -> delta; none -> full. `--full` forces
+    # a full round for the cases where the change outgrew "local patching"
+    # (rewritten implementation, scope changed), and explicit `--since-last`
+    # keeps its loud fallback warning.
+    auto_delta = bool(last) and not full
+    effective_delta = since_last or auto_delta
+    scope_paths: list[str] = []
+    if effective_delta and last:
+        # 增量 = 「本 spec 在上一轮之后又改了什么」，两个维度缺一不可：
+        # 基线（上一轮 Commit）+ 边界（本 spec 涉及范围）。
+        #
+        # 边界解析不出来（spec 没写 ## 涉及范围，或里面没有反引号路径）时
+        # **必须不过滤**：只用「自带产物」当边界会把真正的代码改动全部排除，
+        # 材料于是显示「边界内没有改动」——那是最坏的一种假阴性。
+        declared = _spec_scope_paths(project_root, spec_name)
+        if declared:
+            scope_paths = declared + _spec_own_artifacts(spec_name)
+        else:
+            # 边界为空 = 无法界定「哪些改动属于本 spec」。宁可不筛（看多）
+            # 也不能筛错（看漏）。但必须说出来——reviewer 与作者都要知道
+            # 这份材料没过滤，且原因在 spec 缺 `## 涉及范围`。
+            print("ℹ️  本 spec 未声明 `## 涉及范围`，复审 diff 不做边界过滤"
+                  "（无法界定归属；补上范围可显著缩小后续轮次的材料）")
+    diff, diff_report = _git_diff(
+        project_root,
+        base=(last["commit"] if effective_delta and last and last.get("commit") else ""),
+        scope=scope_paths or None,
+        scope_missing=bool(effective_delta and last and not scope_paths),
+    )
     branch = _git_branch(project_root)
     agents_md = _read(os.path.join(project_root, "AGENTS.md"))
     # 2026-12-03: AGENTS.md used to be embedded verbatim here. Measured on a
@@ -352,15 +393,6 @@ def generate_review(
     # range fallbacks below: the previous round's `Commit:` is the only baseline
     # available when the work is already committed and no evidence was recorded.
     last = _last_decision(project_root, spec_name) if spec_name else None
-    # 2026-12-04: `--since-last` used to be opt-in, so whether a re-review got
-    # the prior findings depended on the agent remembering a flag — the exact
-    # "language constraint where a mechanism belongs" shape. Now the default is
-    # AUTO: a decided prior round exists -> delta; none -> full. `--full` forces
-    # a full round for the cases where the change outgrew "local patching"
-    # (rewritten implementation, scope changed), and explicit `--since-last`
-    # keeps its loud fallback warning.
-    auto_delta = bool(last) and not full
-    effective_delta = since_last or auto_delta
     if effective_delta:
         if last:
             _section, _instruction = _prior_section(project_root, last)
@@ -379,6 +411,10 @@ def generate_review(
     # no mechanism — so the material itself demands the verdict.
     runtime_files = _runtime_files_in_diff(diff)
     probed_range = "工作区改动"
+    if diff_report.get("base"):
+        probed_range = f"{diff_report['base'][:8]}..当前" + (
+            "（已按 spec 边界过滤）" if diff_report.get("filtered") else ""
+        )
     _base = ""
     _absence = ""
     if not runtime_files:
@@ -394,9 +430,15 @@ def generate_review(
         _base = _base or (last or {}).get("commit", "")
         if _base:
             try:
+                # 同一套边界必须用在这里：否则 probe 清单会把别的 spec 的
+                # 运行时文件也算进来（基线一换就会发生），reviewer 被要求
+                # 回滚一堆与本次无关的东西。
+                _committed_args = ["git", "-C", project_root, "diff", "--binary",
+                                   f"{_base}..HEAD", "--"]
+                if scope_paths:
+                    _committed_args += scope_paths
                 _committed = subprocess.run(
-                    ["git", "-C", project_root, "diff", "--binary", f"{_base}..HEAD", "--"],
-                    capture_output=True, text=True, timeout=15,
+                    _committed_args, capture_output=True, text=True, timeout=15,
                 ).stdout
             except (OSError, subprocess.SubprocessError):
                 _committed = ""
@@ -509,7 +551,7 @@ def generate_review(
 
 {spec_content if spec_content else '(未指定规格文件)'}
 
-{delta_section}{probe_section}{churn_section}## 变更内容 (git diff，全量参考)
+{delta_section}{probe_section}{churn_section}{_scope_note(diff_report)}## 变更内容 (git diff，全量参考)
 
 ```diff
 {diff if diff else '(无变更)'}
@@ -637,7 +679,164 @@ def _truncate_diff_by_file(out: str) -> str:
     return "\n\n".join(rendered) + "\n".join(index)
 
 
-def _git_diff(root: str) -> str:
+_SCOPE_INCLUDE_LABELS = ("新增文件", "修改文件", "删除文件", "提交既有修改")
+# 这些段写的是「本 spec 不该碰的东西」，当成边界会把无关文件全收进来。
+_SCOPE_EXCLUDE_HINTS = ("不动文件", "无影响", "跨仓", "不修改", "禁止修改")
+
+
+def _spec_scope_paths(project_root: str, spec_name: str) -> list[str]:
+    """spec 自述的改动边界：`## 涉及范围` 里声明过的文件路径。
+
+    2026-12-04：评审材料原来给的是「工作区全部改动」，不分 spec。真实项目上
+    一份 r3 材料 13 KB 的 diff 里混着两个 `docs/proposal-*.md` —— 那是**另一个
+    spec** 的在途工作。reviewer 每次都在读别人的东西，这才是独立评审慢的
+    具体来源（不是材料总大小）。
+
+    只取「新增/修改/删除/提交既有修改」几条下的反引号路径；
+    「不动文件 / 无影响 / 跨仓」写的是禁区，收进来会把边界撑成全集。
+
+    返回 [] 表示解析不出边界 —— 调用方必须退回全量，不能悄悄过滤成空。
+    """
+    spec_path = os.path.join(project_root, ".agents", "specs", f"{spec_name}.md")
+    try:
+        with open(spec_path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return []
+    section = re.search(r"^##\s*涉及范围(.*?)(?=^##\s|\Z)", text, re.M | re.S)
+    if not section:
+        return []
+    paths: list[str] = []
+    active = False
+    for line in section.group(1).splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        label_hit = re.match(r"^[-*]\s*\*{0,2}([^*:：（(]+)", stripped)
+        if label_hit:
+            label = label_hit.group(1)
+            if any(h in label for h in _SCOPE_EXCLUDE_HINTS):
+                active = False
+                continue
+            active = any(lbl in label for lbl in _SCOPE_INCLUDE_LABELS)
+            if not active:
+                continue
+        elif not active:
+            continue
+        for token in re.findall(r"`([^`]+)`", stripped):
+            # 只去掉明确的 `./` 前缀。`lstrip("./")` 会把 `.agents/...` 削成
+            # `agents/...`（它删集合里能匹配的所有前导字符），边界随即失配。
+            token = token.strip()
+            while token.startswith("./"):
+                token = token[2:]
+            if not token or " " in token:
+                continue
+            # 只要看起来像路径的：带目录分隔，或带扩展名。
+            # 误收无害（git 对不存在/无匹配的 pathspec 静默忽略），漏收才有害。
+            if "/" in token or re.search(r"\.[A-Za-z0-9]{1,6}$", token):
+                paths.append(token)
+    seen: set[str] = set()
+    return [p for p in paths if not (p in seen or seen.add(p))]
+
+
+def _spec_own_artifacts(spec_name: str) -> list[str]:
+    """本 spec 的治理产物：改了它们也算「本次改动」，必须留在边界内。
+
+    用 `*<spec>*` 而不是 `<dir>/` 目录前缀 —— 实测后者会把
+    `plans/feat-ledger-gate-generalize.md`（另一个 spec 的 plan）收进来。
+    """
+    return [
+        f".agents/specs/{spec_name}.md",
+        f".agents/intents/{spec_name}.md",
+        f".agents/plans/*{spec_name}*",
+        f".agents/evidence/{spec_name}/",
+        f".agents/changelogs/*{spec_name}*",
+    ]
+
+
+def _pathspec_matches(path: str, specs: list[str]) -> bool:
+    """单个文件是否落在 pathspec 集合内（含 git 的 glob 语义）。"""
+    import fnmatch
+
+    for spec in specs:
+        if spec.endswith("/"):
+            if path.startswith(spec):
+                return True
+            continue
+        if any(ch in spec for ch in "*?["):
+            if fnmatch.fnmatch(path, spec):
+                return True
+            continue
+        if path == spec or path.startswith(spec.rstrip("/") + "/"):
+            return True
+    return False
+
+
+def _scope_note(report: dict) -> str:
+    """把「这份 diff 是怎么筛出来的」写进材料，绝不静默。
+
+    过滤不告知 = reviewer 以为自己看到了全部，实际只看到一段 —— 那比不过滤
+    更危险。这里必须同时说清三件事：基线是什么、边界是什么、哪些改动被排除。
+    """
+    lines: list[str] = []
+    if report.get("filtered"):
+        base = report.get("base") or ""
+        lines.append("> **本次 diff 已按 spec 边界过滤**"
+                     + (f"，基线为上一轮评审提交 `{base[:8]}`" if base else "") + "。")
+        lines.append("> 边界取自 spec 的 `## 涉及范围` + 本 spec 自带产物"
+                     "（spec/intent/plan/evidence/changelog）。")
+        excluded = report.get("excluded") or []
+        if excluded:
+            # 受管产物（activity/changelog/别的 spec 的 evidence…）逐条列出来
+            # 只是把省下的字节还回去，reviewer 也不可能逐个去看 —— 报数量即可。
+            # 非 .agents/ 的文件才是「可能属于本 spec 却被排除」的候选，必须点名。
+            managed = [n for n in excluded if n.startswith(".agents/")]
+            outside = [n for n in excluded if not n.startswith(".agents/")]
+            if outside:
+                lines.append(f"> 边界外另有 {len(outside)} 个改动**未内联**（不属于本 spec）：")
+                for name in outside[:8]:
+                    lines.append(f">   - `{name}`")
+                if len(outside) > 8:
+                    lines.append(f">   - … 还有 {len(outside) - 8} 个")
+            if managed:
+                lines.append(
+                    f"> 另有 {len(managed)} 个 `.agents/` 受管产物（activity / changelog / "
+                    "其他 spec 的 evidence 等）未内联。"
+                )
+            if outside or managed:
+                lines.append("> 如果你认为上面某个其实属于本 spec，说明理由并要求作者补进涉及范围，"
+                             "不要默认它无害。")
+        if report.get("base_note"):
+            lines.append(f"> ⚠️ {report['base_note']}")
+    elif (report.get("excluded") or []):
+        lines.append("> 本次 diff 未过滤（首轮 / --full）。以下改动不在 spec 涉及范围内，"
+                     "可能是别的 spec 的在途工作：")
+        for name in report["excluded"][:12]:
+            lines.append(f">   - `{name}`")
+    if report.get("scope_missing"):
+        lines.append("> ⚠️ 本 spec 没写 `## 涉及范围`，所以无法按边界过滤 —— "
+                     "上面这些「不属于本 spec」的判定只是启发式。补上范围后，"
+                     "后续复审会自动缩小到本 spec 的改动。")
+    return ("\n".join(lines) + "\n\n") if lines else ""
+
+
+def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
+              scope_missing: bool = False) -> tuple[str, dict]:
+    """本次要审的 diff + 一份「边界报告」。
+
+    2026-12-04：新增 `base` 与 `scope` 两个维度。
+      · `base`：增量复审时用上一轮评审的 Commit，而不是 HEAD ——
+        否则「上一轮之后已提交的改动」根本不在材料里（`HEAD..worktree` 只
+        看得见未提交部分），reviewer 无从核验「说的修好」。
+      · `scope`：本 spec 的改动边界。没有它，材料里会混进别的 spec 的在途工作，
+        reviewer 花时间读无关内容，还会把别人的改动当成本次评审对象。
+
+    两个维度都带兜底：base 解析不出来就退回 HEAD；scope 为空就不过滤。
+    **绝不静默** —— 返回的 report 里写明用了哪个 base、排除了哪些文件。
+    """
+    report: dict = {"base": "", "scope": [], "excluded": [], "filtered": False,
+                    "scope_missing": bool(scope_missing)}
+    pathspec = list(scope or [])
     try:
         inside = subprocess.run(
             ["git", "-C", root, "rev-parse", "--is-inside-work-tree"],
@@ -646,43 +845,86 @@ def _git_diff(root: str) -> str:
             timeout=5,
         )
         if inside.returncode != 0:
-            return "(当前目录不是 Git 工作区)"
+            return "(当前目录不是 Git 工作区)", report
 
-        has_head = subprocess.run(
-            ["git", "-C", root, "rev-parse", "--verify", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        ).returncode == 0
-        if has_head:
+        def _rev_ok(sha: str) -> bool:
+            if not sha:
+                return False
+            return subprocess.run(
+                ["git", "-C", root, "cat-file", "-e", f"{sha}^{{commit}}"],
+                capture_output=True, text=True, timeout=5,
+            ).returncode == 0
+
+        if base and not _rev_ok(base):
+            report["base_note"] = f"基线 {base[:8]} 已不可解析，退回工作区对比"
+            base = ""
+
+        # ── 已跟踪改动 ────────────────────────────────
+        if base:
+            report["base"] = base
             tracked = subprocess.run(
-                ["git", "-C", root, "diff", "--binary", "HEAD", "--"],
-                capture_output=True,
-                text=True,
-                timeout=15,
+                ["git", "-C", root, "diff", "--binary", base, "--", *pathspec],
+                capture_output=True, text=True, timeout=15,
             ).stdout.strip()
+        elif _rev_ok("HEAD"):
+            if pathspec:
+                tracked = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "HEAD", "--", *pathspec],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
+            else:
+                tracked = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "HEAD", "--"],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
         else:
-            staged = subprocess.run(
-                ["git", "-C", root, "diff", "--binary", "--cached", "--"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            ).stdout.strip()
-            unstaged = subprocess.run(
-                ["git", "-C", root, "diff", "--binary", "--"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            ).stdout.strip()
+            tracked = ""
+            if pathspec:
+                staged = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "--cached", "--", *pathspec],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
+                unstaged = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "--", *pathspec],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
+            else:
+                staged = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "--cached", "--"],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
+                unstaged = subprocess.run(
+                    ["git", "-C", root, "diff", "--binary", "--"],
+                    capture_output=True, text=True, timeout=15,
+                ).stdout.strip()
             tracked = "\n\n".join(part for part in (staged, unstaged) if part)
 
+        # ── 未跟踪文件（新增文件常在这里）────────────────
         untracked_result = subprocess.run(
             ["git", "-C", root, "ls-files", "--others", "--exclude-standard"],
-            capture_output=True,
-            text=True,
-            timeout=10,
+            capture_output=True, text=True, timeout=10,
         )
-        untracked = [line for line in untracked_result.stdout.splitlines() if line]
+        untracked_all = [line for line in untracked_result.stdout.splitlines() if line]
+        if pathspec:
+            untracked = [f for f in untracked_all if _pathspec_matches(f, pathspec)]
+            report["excluded"].extend(
+                f for f in untracked_all if f not in untracked
+            )
+        else:
+            untracked = untracked_all
+
+        # ── 边界报告：全量改动里哪些被排除了 ─────────────
+        if pathspec:
+            report["filtered"] = True
+            report["scope"] = pathspec
+            all_changed = subprocess.run(
+                ["git", "-C", root, "diff", "--name-only", base or "HEAD", "--"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.splitlines()
+            for f in all_changed:
+                if f.strip() and not _pathspec_matches(f.strip(), pathspec):
+                    if f.strip() not in report["excluded"]:
+                        report["excluded"].append(f.strip())
 
         parts = []
         if tracked:
@@ -692,10 +934,15 @@ def _git_diff(root: str) -> str:
                 "未跟踪文件（内容未自动嵌入，请在审查时逐一检查）:\n"
                 + "\n".join(f"- {name}" for name in untracked)
             )
+        if not parts and report["filtered"]:
+            parts.append(
+                "(本 spec 边界内没有改动 —— 上一轮之后它没有被再修改；"
+                "边界外的改动见上方说明)"
+            )
         out = "\n\n".join(parts) or "(无未提交的变更)"
-        return _truncate_diff_by_file(out)
+        return _truncate_diff_by_file(out), report
     except Exception as e:
-        return f"(git diff 失败: {e})"
+        return f"(git diff 失败: {e})", report
 
 
 def _git_branch(root: str) -> str:
