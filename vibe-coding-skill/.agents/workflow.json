@@ -41,8 +41,6 @@
   "commands": {
     "verify": [
       [
-        "python3",
-        "-m",
         "pytest",
         "tests/",
         "-q"
@@ -52,30 +50,17 @@
     "observe": [],
     "verify_scope": [
       [
-        "python3",
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "tests",
-        "-p",
-        "test_*.py",
-        "-t",
-        "."
+        "pytest",
+        "tests/",
+        "-q",
+        "-x"
       ]
     ],
     "verify_full": [
       [
-        "python3",
-        "-m",
-        "unittest",
-        "discover",
-        "-s",
-        "tests",
-        "-p",
-        "test_*.py",
-        "-t",
-        "."
+        "pytest",
+        "tests/",
+        "-q"
       ]
     ]
   },
