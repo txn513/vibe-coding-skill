@@ -559,7 +559,8 @@ def generate_review(
 
 ## 审查要点
 
-{mode_note}请独立审查以下方面（不要受实现 Agent 的上下文影响）:
+{mode_note}请独立审查以下方面（不要受实现 Agent 的上下文影响）。
+动手查之前，先用一句话列出这份 diff 的风险点（最多 5 条），再逐项核查——先列后查比边读边找更容易发现跨文件影响。
 
 {delta_instruction}
 
@@ -583,13 +584,43 @@ def generate_review(
 - 性能是否有明显退化？
 - 依赖是否合理？
 
+## 审查纪律
+
+以下五条约束的是**结论怎么下**，不是"还要查什么"。违反它们比漏查更糟：
+漏查可能被下一轮发现，错误的结论会被当成已核实。
+
+1. **有界搜索找不到 ≠ 不存在**。grep / 搜索只覆盖你查过的范围，没匹配到
+   不能推出"没有"。要么扩大范围确认，要么写明"未找到，范围限于 X"。
+2. **源码里有测试 ≠ 测试跑过**。看到 test 文件不代表它执行过；执行记录
+   只对它记录的 revision 和环境有效。
+3. **证据分层**。区分：代码支持的事实 / 作者声称 / 你的推断 / 实际观察到的
+   执行结果 / 仍未解决。不要把"作者说修了"当成"已修复"。
+4. **不要为每个维度都编一个结论**。没有发现就写"未发现"；用"无明显问题"
+   逐项填充，会让"填满了"看起来像"覆盖了"。
+5. **找不到缺陷 ≠ 覆盖完整**。通过只说明"在这份材料范围内没发现问题"，
+   不等于代码正确。
+
 ## 审查结论与依据
 
 > Rule 55: 审查必须检查内容，不能只确认存在。"看起来没问题"不是有效审查。
 > 结论依据必须引用至少一个具体的 diff 观察、spec 条款或验收标准。
 
-- 结论依据 (必须引用具体 diff hunk / spec 条款 / AC 编号):
-- 必须修复的问题 (引用具体文件和行号):
+每条发现都要带**证据锚**，用一个标记开头：
+
+- `[diff]` — 能指向 diff 里的具体行（最强，优先用这个）
+- `[spec]` — 引用 spec 条款或 AC 编号
+- `[推断]` — 以上都做不到，只是你的判断。**允许写，但必须标出来**
+
+证据不足时请"标 `[推断]` 并写下"，不要"因为不确定就省略"——
+被静默省略的真实问题，没有人会知道它被丢掉过。留一条错的代价只是几秒注意力，
+丢一条对的代价是一个永远不会被发现的缺陷。
+
+**保护主题**：diff 涉及以下任一项时，不能用"未见问题"结案，必须指出具体行，
+或明确写"未核到，原因是 X"：内存安全 / 并发与锁 / 声明与定义一致性 /
+行为或兼容性变更 / 参数接收但未使用。这些主题上"我觉得没问题"不算证据。
+
+- 结论依据 (每条带 [diff]/[spec]/[推断] 标记):
+- 必须修复的问题 (引用具体文件和行号，带标记):
 - 已核对的验证证据 (引用 AC 编号和对应的测试/截图/交互记录):
 """
     atomic_write(review_file, content)
@@ -820,6 +851,51 @@ def _scope_note(report: dict) -> str:
     return ("\n".join(lines) + "\n\n") if lines else ""
 
 
+
+# ── 2026-12-05: 敏感与无审查价值的路径不进 review 材料 ───────────────
+# 起因：实测 `_git_diff` 会把误提交的私钥原文整段写进 review 文档
+# （review 文档会入库、会被送给 LLM 审查）。这不是"省时间"问题，是泄露。
+# 只排除两类确定不该看的：凭据、锁文件。
+# 刻意不排除：测试文件（测试本身的假绿要靠 review 发现）、生成代码
+# （可能被手改过）、二进制（去掉 --binary 后它只显示一行摘要，
+# "这个文件变了"本身是有效信息）。
+_SENSITIVE_BASENAMES = {
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    ".netrc", "_netrc", ".npmrc", ".pypirc", ".dockercfg",
+    "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+    "poetry.lock", "Cargo.lock", "go.sum", "uv.lock",
+}
+_SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks")
+_SENSITIVE_DIRS = (".ssh", ".aws")
+_SENSITIVE_PREFIXES = (".env",)   # .env / .env.local / .env.production
+
+_SENSITIVE_EXCLUDES = (
+    [f":(exclude,glob)**/{n}" for n in sorted(_SENSITIVE_BASENAMES)]
+    + [f":(exclude,glob)**/*{sx}" for sx in _SENSITIVE_SUFFIXES]
+    + [f":(exclude,glob)**/{d}/**" for d in _SENSITIVE_DIRS]
+    + [f":(exclude,glob)**/{px}" for px in _SENSITIVE_PREFIXES]
+    + [f":(exclude,glob)**/{px}*" for px in _SENSITIVE_PREFIXES]
+)
+
+
+def _is_sensitive_path(name: str) -> bool:
+    """凭据 / 锁文件：不进材料，也不在材料里留原文。
+
+    判定用 basename 精确匹配 + 后缀/前缀，不依赖 glob 的 `**` 语义
+    （fnmatch 的 `**` 不是递归通配，和 git pathspec 不一致）。
+    """
+    base = name.rsplit("/", 1)[-1]
+    if base in _SENSITIVE_BASENAMES:
+        return True
+    if base.endswith(_SENSITIVE_SUFFIXES):
+        return True
+    if any(seg in _SENSITIVE_DIRS for seg in name.split("/")[:-1]):
+        return True
+    if base.startswith(_SENSITIVE_PREFIXES):
+        return True
+    return False
+
+
 def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
               scope_missing: bool = False) -> tuple[str, dict]:
     """本次要审的 diff + 一份「边界报告」。
@@ -835,8 +911,11 @@ def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
     **绝不静默** —— 返回的 report 里写明用了哪个 base、排除了哪些文件。
     """
     report: dict = {"base": "", "scope": [], "excluded": [], "filtered": False,
-                    "scope_missing": bool(scope_missing)}
+                    "scope_missing": bool(scope_missing), "sensitive": []}
     pathspec = list(scope or [])
+    # git 命令用的路径集：始终附上敏感排除。scope 的布尔判断仍用 pathspec，
+    # 否则 `if pathspec:` 会恒真，破坏 untracked 过滤与边界报告。
+    git_paths = (pathspec or ["."]) + _SENSITIVE_EXCLUDES
     try:
         inside = subprocess.run(
             ["git", "-C", root, "rev-parse", "--is-inside-work-tree"],
@@ -863,38 +942,38 @@ def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
         if base:
             report["base"] = base
             tracked = subprocess.run(
-                ["git", "-C", root, "diff", "--binary", base, "--", *pathspec],
+                ["git", "-C", root, "diff", base, "--", *git_paths],
                 capture_output=True, text=True, timeout=15,
             ).stdout.strip()
         elif _rev_ok("HEAD"):
             if pathspec:
                 tracked = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "HEAD", "--", *pathspec],
+                    ["git", "-C", root, "diff", "HEAD", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
             else:
                 tracked = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "HEAD", "--"],
+                    ["git", "-C", root, "diff", "HEAD", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
         else:
             tracked = ""
             if pathspec:
                 staged = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "--cached", "--", *pathspec],
+                    ["git", "-C", root, "diff", "--cached", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
                 unstaged = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "--", *pathspec],
+                    ["git", "-C", root, "diff", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
             else:
                 staged = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "--cached", "--"],
+                    ["git", "-C", root, "diff", "--cached", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
                 unstaged = subprocess.run(
-                    ["git", "-C", root, "diff", "--binary", "--"],
+                    ["git", "-C", root, "diff", "--", *git_paths],
                     capture_output=True, text=True, timeout=15,
                 ).stdout.strip()
             tracked = "\n\n".join(part for part in (staged, unstaged) if part)
@@ -905,6 +984,11 @@ def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
             capture_output=True, text=True, timeout=10,
         )
         untracked_all = [line for line in untracked_result.stdout.splitlines() if line]
+        # 敏感文件即便未跟踪也不列进材料（文件名本身可能暴露用途）
+        _sens_untracked = [f for f in untracked_all if _is_sensitive_path(f)]
+        if _sens_untracked:
+            report["sensitive"].extend(_sens_untracked)
+            untracked_all = [f for f in untracked_all if f not in _sens_untracked]
         if pathspec:
             untracked = [f for f in untracked_all if _pathspec_matches(f, pathspec)]
             report["excluded"].extend(
@@ -925,6 +1009,16 @@ def _git_diff(root: str, base: str = "", scope: list[str] | None = None,
                 if f.strip() and not _pathspec_matches(f.strip(), pathspec):
                     if f.strip() not in report["excluded"]:
                         report["excluded"].append(f.strip())
+
+        # 敏感文件（已从 diff 中排除）单独记录，便于 reviewer 知道"这里少看了什么"
+        if not report["sensitive"]:
+            _all_names = subprocess.run(
+                ["git", "-C", root, "diff", "--name-only", base or "HEAD", "--"],
+                capture_output=True, text=True, timeout=10,
+            ).stdout.splitlines()
+            report["sensitive"] = sorted(
+                {n.strip() for n in _all_names if n.strip() and _is_sensitive_path(n.strip())}
+            )
 
         parts = []
         if tracked:
