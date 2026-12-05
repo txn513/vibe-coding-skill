@@ -226,6 +226,19 @@ def run_preflight(
                     + ["副本同步/工具自动带进来的文件属于这种情况，合法但要确认不是范围蔓延。"],
                 ))
 
+    # ── 6b. 判据段漂移（D 类，advisory）────────────
+    # 2026-12-05：改判据描述去适配缩水的脚本，是复盘里 r3/r6 各犯一次的动作。
+    # stale 判断早就存在，只是只挂在 `vibe amend` 上；这里把它提前暴露出来。
+    # 预检永不因此失败：任何异常都吞掉，未装/未初始化时就是空列表。
+    try:
+        for spec_name, stale in _commit._spec_ac_drift_candidates(root, files):
+            advisories.append((
+                f"判据段被改，但 evidence 仍是旧的（spec: {spec_name}）",
+                _commit._spec_ac_drift_lines(root, spec_name, stale),
+            ))
+    except Exception:  # noqa: BLE001
+        pass
+
     # ── 7. 项目侧 hook（skill 无法预判）────────────
     hooks = _hooks_that_will_run(root)
     if hooks:

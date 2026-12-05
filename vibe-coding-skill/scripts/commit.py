@@ -39,6 +39,7 @@ from common import (
     spec_is_active,
     spec_is_terminal,
     spec_status,
+    stale_evidence_files,
     strip_html_comments,
 )
 from workflow_state import (
@@ -1316,19 +1317,56 @@ def _specs_with_ac_changes(full_diff: str) -> list[str]:
     return sorted(names)
 
 
-def _warn_spec_ac_changes(project_root: str, full_diff: str) -> None:
-    """Say what changing an AC will cost, at the step where it is still cheap."""
-    names = _specs_with_ac_changes(full_diff)
+def _warn_spec_ac_changes(
+    project_root: str, full_diff: str, files: list[str] | None = None
+) -> None:
+    r"""一次说清改 AC 的代价，并指出「你是不是把标准改低了」。
+
+    2026-12-04 首版：只从 diff 文本判断「AC 行变了」，提示 evidence/review 会失效。
+    2026-12-05 合并：gate-kit 复盘（POSTMORTEM-20261205-toothless-checks 的 D 类）
+    显示真实失败模式是「判据过不了 → 改判据描述 → 报告变绿」，而首版对此只说成本、
+    不说性质。同时首版的文本检测有两处不准：
+
+      · 漏：AC 写法不带 `AC\d` 也不是 checkbox 时，改了也检测不到；
+      · 多：正文里顺带提到 `AC3` 的散文行也会命中。
+
+    所以名字来源改成两路并集 —— diff 文本（覆盖「还没有 evidence」的情形）
+    ∪ 真实摘要失配（`_spec_ac_drift_candidates`，覆盖「改了但写法不像 AC」）。
+    输出仍是一段，按 spec 分三种情形，避免同一件事打两遍：
+
+      drifted   → 判据改了、evidence 还是旧的：要人回答 a 需求变了 / b 标准改低了
+      declared  → 随同提交 `<spec>-amendments.md`：这是显式声明，只提醒重记 evidence
+      其余      → 沿用首版：告知 evidence/review 会失效及补救动作
+    """
+    names = set(_specs_with_ac_changes(full_diff))
+    staged = files if files is not None else _staged_files(project_root)
+    drifted = dict(_spec_ac_drift_candidates(project_root, staged))
+    names |= set(drifted)
     if not names:
         return
+    ordered = sorted(names)
     print()
-    print("⚠️  本次改动了验收标准（AC 行）：" + "、".join(names))
-    print("   evidence 与 review 都绑定 `规格摘要`（整份 spec 的哈希），改了 AC 它们就失效：")
-    print("   · 提交本身可以通过（这里只查 review-summary）")
-    print("   · 但推进到 review 时会要求按当前规格重跑 verify，并重做评审")
-    print("   若这是有意改判据：提交后先 `vibe verify` 补证据，再推进；只改措辞请避免动 AC 行。")
-    print("<!-- vibe:commit_spec_ac_changed: " + ",".join(names) + " -->")
+    print("⚠️  本次改动了验收标准（AC 行）：" + "、".join(ordered))
+    for name in ordered:
+        stale = drifted.get(name)
+        if stale:
+            print(f"   · spec {name}: evidence 仍是旧的，摘要与当前 spec 对不上")
+            for line in _spec_ac_drift_lines(project_root, name, stale):
+                print(f"     {line}")
+            print(f"     <!-- vibe:spec_ac_drift: {name} -->")
+        elif f".agents/specs/{name}-amendments.md" in {
+            (f[2:] if f.startswith("./") else f) for f in staged
+        }:
+            print(f"   · spec {name}: 已随同提交 amendment 记录（相当于声明需求变更）")
+            print("     记得重记 evidence —— 否则推进到 review 仍会要求重跑 verify。")
+        else:
+            print("   evidence 与 review 都绑定判据摘要，改了 AC 它们就失效：")
+            print("   · 提交本身可以通过（这里只查 review-summary）")
+            print("   · 但推进到 review 时会要求按当前规格重跑 verify，并重做评审")
+            print("   若这是有意改判据：提交后先 `vibe verify` 补证据，再推进；只改措辞请避免动 AC 行。")
+    print("<!-- vibe:commit_spec_ac_changed: " + ",".join(ordered) + " -->")
     print()
+
 
 def _check_rule53e_path_advisories(project_root: str) -> None:
     """Rule 53e: trigger context-sensitive advisories based on staged file paths.
@@ -1829,6 +1867,69 @@ def _staged_files(project_root: str) -> list[str]:
     if rc != 0:
         return []
     return [line.strip() for line in out.splitlines() if line.strip()]
+
+
+_SPEC_FILE_RE = re.compile(r"^(?:\./)?\.agents/specs/([^/]+)\.md$")
+
+
+def _spec_ac_drift_candidates(project_root: str, files: list[str]) -> list[tuple[str, list[str]]]:
+    """判据段被改、evidence 却还是旧的 —— 返回 [(spec_name, [stale evidence 文件名])]。
+
+    2026-12-05，来自 gate-kit 复盘 `POSTMORTEM-20261205-toothless-checks` 的 D 类形态：
+    r3 / r6 两次都是同一个动作 —— 判据过不了，就去改判据描述，于是报告变绿。
+
+    `common.spec_ac_digest` + `common.stale_evidence_files` 早就能算出这个变化，
+    但全仓唯一调用点是 `spec_amend.py`（只挂在 `vibe amend` 上）。直接编辑
+    `.agents/specs/<name>.md` 不经过它 —— 算得出来，没人调用，静默通过。
+
+    这里没有新建任何判定逻辑：摘要算法、过期判断、`<name>-amendments.md` 的
+    文件约定都是现成的，只是换了个触发点（提交时）。两个条件同时成立才报：
+
+      1. 本次提交动了该 spec 的**判据段**（否则 stale 为空）；
+      2. 该 spec 没有随同提交 amendment 记录。
+
+    advisory，不阻断。需求真变了是合法的，只有人知道是哪一种。
+
+    **覆盖边界（写在代码里，免得以后被当成全能门禁）**：只看 spec 侧。
+    只改判据脚本（`ac_checks.sh` 里的标题、断言）而不动 spec 不会触发 ——
+    摘要只哈希 spec 的目标/验收标准/涉及范围三段。要覆盖那一侧得把脚本也纳入
+    摘要，会让全部历史 evidence 一次性失效，代价不成比例。
+    """
+    staged = {(f[2:] if f.startswith("./") else f) for f in files}
+    found: list[tuple[str, list[str]]] = []
+    for rel in sorted(staged):
+        match = _SPEC_FILE_RE.match(rel)
+        if not match:
+            continue
+        spec_name = match.group(1)
+        if spec_name.endswith("-amendments"):
+            continue
+        # 有随同的 amendment 记录 = 明确声明「需求变了」，不再提示
+        if f".agents/specs/{spec_name}-amendments.md" in staged:
+            continue
+        try:
+            stale = stale_evidence_files(project_root, spec_name)
+        except Exception:  # noqa: BLE001 - advisory 绝不能因为读文件失败挡住提交
+            continue
+        if stale:
+            found.append((spec_name, stale))
+    return found
+
+
+def _spec_ac_drift_lines(project_root: str, spec_name: str, stale: list[str]) -> list[str]:
+    """把一条漂移候选格式化成给人看的几行（commit 与 preflight 共用）。"""
+    return (
+        [f"· 过期 evidence: .agents/evidence/{spec_name}/{fn}" for fn in stale[:5]]
+        + (["· … 还有 %d 个" % (len(stale) - 5)] if len(stale) > 5 else [])
+        + [
+            "只有你知道属于哪种情况：",
+            f"  a) 需求真变了 → `vibe amend {project_root} {spec_name} "
+            "-m \"<变更理由>\"` 留变更记录，再重记 evidence",
+            "  b) 判据过不了、把标准改低了 → 这不是修复：改回判据，或补实现",
+            "覆盖边界：只看 spec 侧；只改 ac_checks.sh 不改 spec 不会触发"
+            "（摘要只哈希 目标/验收标准/涉及范围 三段）。",
+        ]
+    )
 
 
 def _all_changed_are_governance(project_root: str, changed_files: list[str]) -> bool:
@@ -2358,7 +2459,7 @@ def commit(
     _diff_folded = False
     if full_diff and full_diff != "(no tracked changes)":
         _diff_folded = _print_diff_for_review(full_diff, show_all=print_full_diff)
-    _warn_spec_ac_changes(project_root, full_diff or "")
+    _warn_spec_ac_changes(project_root, full_diff or "", _staged_files(project_root))
     # Rule 53e: path-based context-sensitive advisories
     _check_rule53e_path_advisories(project_root)
     # Rule 53 review declaration gate: Agent must confirm it
