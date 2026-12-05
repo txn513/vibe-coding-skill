@@ -877,6 +877,15 @@ def _maybe_prompt_retro_gap_closure(
         return
     print()
     print(retro_gap_scan.format_candidates(candidates))
+    # 2026-12-05 (PROPOSAL-20261205-tty-guard): 非交互环境不要等输入。
+    # `except EOFError` 只挡「stdin 已关闭」，挡不住第三种情况 —— stdin 是
+    # 一个已打开但永远不会产出的管道（pre-commit hook / 父进程持有管道）。
+    # 那时 input() 永久阻塞且无任何提示，实测挂到外层 1800s 超时才被杀。
+    # isatty() 只读不阻塞，语义精确；环境变量开关不行（调用方不知道要设它，
+    # 正是本 bug 的成因）。
+    if not sys.stdin.isatty():
+        print("   （非交互环境：跳过交互确认。上面的 gap 候选供你手动处理。）")
+        return
     try:
         answer = input("   选择 (Y/n/skip-all): ").strip().lower()
     except (EOFError, KeyboardInterrupt):
