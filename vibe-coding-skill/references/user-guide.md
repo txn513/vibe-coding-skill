@@ -117,6 +117,7 @@ vibe ui-redesign-contract <spec> --source-type opendesign --source-artifacts des
 | `这个功能涉及缓存过期，验证一下` | 触发 TTL/过期验证规则 |
 | `这个改动要不要同步台账 / 图 / 契约` | 检查 `## 真相源影响清单`，逐项列出变更证据或“不变 + 理由”；同步门禁按预期变更集校验，不用“任一来源变过”放行（Skill-R-D-87） |
 | `这个治理源扫描器不识别, 我手动声明保留` | 跑 `vibe policy-override-add <root> <source_id> --reason "..." --actor <you>`, 把 `manifest_override: true` + reason + actor 写进 manifest + audit.md, doctor 不再报 missing warning |
+| `这是我的账还是别人的账` | 发现自己造成的欠账（自己写的 follow-up 标签 / 自己的 TODO / 该建的记录 / 自己写错的证据）→ **当轮闭掉再报**，不递选择题。判据：责任人能不能填成自己（IC7） |
 | `项目有自己的阶段规范覆盖` | 在 AGENTS.md 中添加 `## 阶段覆盖声明（Phase Gates Override）` 章节，声明覆盖的阶段、标准规则、覆盖为、生效条件。`vibe update-agents` 合并时保留项目覆盖 |
 
 ---

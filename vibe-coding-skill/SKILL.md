@@ -33,6 +33,31 @@ does not need to know commands, statuses, templates, or task decomposition.
 
 <!-- ENFORCE: id=IC6, hook=before_agent_start, action=inject_prompt, message=提出下一轮深化前自查四问：会改变已验证结论吗 / 有真实失败或具体需求吗 / 现有产物已可交付吗 / 增量成本有具体受益方吗 全否则立即交付 余项记 Out of Scope 或 follow-up；停即 done 非未验证；AC 未验证完不适用（详见 SKILL.md Interaction Contract #6） -->
 
+7. **Close your own debts in the same round (Agent self-check)**: when you
+   find a debt that *you* created — a follow-up tag you wrote, a TODO you
+   left, a record file you were supposed to create, a regression you
+   introduced, evidence you recorded wrong — close it in this round. Do not
+   repackage it as a `should I do A, or also B?` menu and hand the decision
+   back to the user. Report what you did, how to recompute it, and what
+   remains.
+   This item is the ownership clause of item 3 made concrete. The test: can
+   the **owner field be filled with the Agent itself**? If yes, do not ask —
+   finish and report. If no (someone else's debt, or genuinely new work),
+   asking is correct.
+   **Boundary against item 6**: a *debt* is a commitment already written down
+   (a follow-up tag, a TODO you left, a record you owe, a wrong claim you
+   made). *Deepening* is a new possibility nobody asked for. Close the first
+   now; record the second as Out of Scope / follow-up and deliver (Rule 26).
+   Closing a debt never authorizes touching another owner's code or widening
+   scope.
+   Self-check only — do not build a blocking rule or a probe for it: "did it
+   ask?" is not mechanically observable, and a keyword gate over `要不要 /
+   建议` would fire on every review and retro. Anti-pattern (measured
+   2026-12-06): found 7 follow-up tags with no spec file, wrote "leaving these
+   will mislead the next person", then asked "minimal close-out, or open a
+   backlog spec too?" — the owner answered "if I had not asked, would you
+   simply not do it?".
+
 If intent is unclear, use discovery before creating a spec. If the project is
 not initialized, initialize a new project or onboard an existing repository.
 After onboarding or resuming a project, diagnose workflow integrity and provide
