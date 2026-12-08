@@ -248,3 +248,63 @@ class Step2MarkerFallbackTests(unittest.TestCase):
             commit._no_spec_in_progress_block(self.root, msg),
             "review 态 + marker 里的 trailer → 必须放行（step 2 的真实场景）",
         )
+
+
+class TerminalSpecReopenHintTests(unittest.TestCase):
+    """终态 spec 被拦时，文案必须给出**能跑通**的重开命令（2026-12-08）。
+
+    事故形态：门禁原文案说「属于该 spec 的返工 → 先 vibe advance <name>
+    in-progress 再提交」，但 done/cancelled/superseded 在 ALLOWED_TRANSITIONS
+    里没有出口，这条命令必然失败（`❌ 不允许的状态流转` + `当前可流转到: 无`）。
+    agent 照做被拒，只能退回 `--no-spec-reason` —— 实测某项目 85 条绕过里
+    29 条正是这个场景（理由写着「spec 已 done，业务提交单独走」）。
+
+    这条测试锁两件事：
+      ① 文案里那句错命令不能再出现；
+      ② 必须给出 `--role override_approver`（唯一能真正重开的形态）。
+    """
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="terminal-reopen-hint-")
+        os.makedirs(os.path.join(self.root, ".agents", "specs"))
+        os.makedirs(os.path.join(self.root, "src"))
+        with open(os.path.join(self.root, ".agents", "workflow.json"), "w") as f:
+            f.write('{"risk_profiles": {"medium": {}}}')
+        with open(os.path.join(self.root, ".agents", "specs", "demo.md"), "w") as f:
+            f.write("# demo\n\n> 状态: done\n")
+        with open(os.path.join(self.root, "src", "a.py"), "w") as f:
+            f.write("x = 1\n")
+        _git(self.root, "init", "-q")
+        _git(self.root, "config", "user.email", "t@t")
+        _git(self.root, "config", "user.name", "t")
+        _git(self.root, "add", "-A")
+        _git(self.root, "commit", "-qm", "init")
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _run_commit(self):
+        vibe = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "scripts", "vibe.py"
+        )
+        with open(os.path.join(self.root, "src", "a.py"), "a") as f:
+            f.write("y = 2\n")
+        _git(self.root, "add", "src/a.py")
+        return subprocess.run(
+            [sys.executable, vibe, "commit", ".", "-m", "fix: x\n\nspec: demo"],
+            cwd=self.root, capture_output=True, text=True, timeout=120,
+        )
+
+    def test_hint_gives_a_command_that_actually_works(self):
+        proc = self._run_commit()
+        out = proc.stdout + proc.stderr
+        self.assertEqual(proc.returncode, 11, f"应停在 no-spec 门禁，实际 {proc.returncode}")
+        self.assertIn(
+            "--role override_approver", out,
+            "终态 spec 的重开必须给出 --force + override_approver（唯一生效形态）",
+        )
+        self.assertNotIn(
+            "先 vibe advance <name> in-progress 再提交", out,
+            "那条命令对终态必然失败，不能再让 agent 照做",
+        )

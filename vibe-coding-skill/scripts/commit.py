@@ -2377,7 +2377,17 @@ def commit(
             if _gate_spec in ("done", "cancelled", "superseded"):
                 print("   该 spec 已经收尾，它的工作已完成；此时再改业务代码说明：")
                 print("   ① 改动属于新工作 → 请新建 spec 并 advance 到 in-progress;")
-                print("   ② 属于该 spec 的返工 → 先 vibe advance <name> in-progress 再提交。")
+                # 2026-12-08: 原文案写的是 `vibe advance <name> in-progress`，
+                # 但 done/cancelled/superseded 是终态，那条命令必然失败
+                # （实测: ❌ 不允许的状态流转 / 当前可流转到: 无）。agent 照做被拒，
+                # 只能退回 --no-spec-reason —— 实测 gemkeep 85 条绕过里 29 条是这个场景。
+                # 这里给能真正跑通的那条（--force + override_approver，会留痕）。
+                print("   ② 属于该 spec 的返工 → 重开它（终态 spec 需显式重开）:")
+                print(f"        vibe advance . {_gate_name} in-progress \\")
+                print("          --force --actor <你的身份> --role override_approver \\")
+                print('          --reason "<为什么返工>"')
+                print("      重开写进 .agents/activity.md (actor/role) 与 .agents/audit.md (理由)。")
+                print("      改代码后旧评审的 git 快照会失配，通常要重新评审再收尾。")
             elif _gate_spec is None:
                 print("   该 spec 文件不存在 —— trailer 写错了，或 spec 还没创建。")
                 print("   修复: 确认名字（vibe status . 看 spec 列表）或新建 spec 后再提交。")

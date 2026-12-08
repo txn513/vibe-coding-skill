@@ -155,7 +155,9 @@ def run_preflight(
             + [
                 "修法（三选一）：",
                 "  a) 补流程：vibe intent → vibe spec → 推进到 in-progress",
-                "  b) 已有 spec 但状态是 done：那份工作已收尾，再改代码请开新 spec",
+                "  b) 已有 spec 但状态是 done：开新 spec，或重开它再提交 ——",
+                "     vibe advance . <name> in-progress --force --actor <你的身份> \\",
+                "       --role override_approver --reason \"<为什么返工>\"（会留痕）",
                 "  c) 确认与代码无关：--no-spec-reason \"<原因>\"（会写进 trailer 供审计）",
             ],
         ))
